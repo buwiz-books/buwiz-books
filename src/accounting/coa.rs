@@ -955,6 +955,34 @@ fn assign_accounts<'a>(
     assigned
 }
 
+fn lacks_subtype(account: &ExistingAccountRow) -> bool {
+    account.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
+}
+
+/// The accounts without a subtype that are a line's own account, with the subtype of that line. A line's own account is
+/// one that it claims by its name, or by a link when the account also has its name.
+fn missing_subtypes(
+    preset: CoaPreset,
+    specs: &[AccountSpec],
+    links: &LineLinks,
+    accounts: &[ExistingAccountRow],
+) -> (Vec<CoaPresetPlannedFillSubtype>, Vec<(Uuid, String)>) {
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let line = claimed_account(spec, is_strict_line(preset, spec.number), true, links, accounts)?;
+            let is_the_line = line.matched_by == "name" || has_line_name(&line.account.name, spec.name);
+            (is_the_line && lacks_subtype(line.account)).then(|| {
+                let planned = CoaPresetPlannedFillSubtype {
+                    name: line.account.name.clone(),
+                    subtype: spec.subtype.to_string(),
+                };
+                (planned, (line.account.id, spec.subtype.to_string()))
+            })
+        })
+        .unzip()
+}
+
 /// The active or deactivated account that a line claims by a link or by its name.
 fn claimed_account<'a>(
     spec: &AccountSpec,
@@ -1098,7 +1126,7 @@ async fn build_preset_plan(
 
     let specs = preset_specs(preset);
 
-    let existing_accounts: Vec<ExistingAccountRow> = db::query!(
+    let mut existing_accounts: Vec<ExistingAccountRow> = db::query!(
         "SELECT id, account_number, name, account_type, subtype, is_system, is_active, vat_classification,
                 is_vat_exempt, bir_income_category, default_atc_code
          FROM accounts
@@ -1115,11 +1143,6 @@ async fn build_preset_plan(
     )
     .select_as()
     .await?;
-
-    let by_number: HashMap<&str, &ExistingAccountRow> = existing_accounts
-        .iter()
-        .map(|a| (a.account_number.as_str(), a))
-        .collect();
 
     let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
         "SELECT code, tax_type, is_active, account_id
@@ -1140,11 +1163,9 @@ async fn build_preset_plan(
 
     let mut will_create = Vec::new();
     let mut will_reuse = Vec::new();
-    let mut will_fill_subtype = Vec::new();
     let mut conflicts = Vec::new();
     let mut warnings = Vec::new();
     let mut create_specs = Vec::new();
-    let mut fill_subtype_ids = Vec::new();
     let mut resolved_spec_accounts: HashMap<&'static str, PlannedAccountTarget> = HashMap::new();
     let mut explained_numbers: HashSet<&'static str> = HashSet::new();
 
@@ -1187,6 +1208,20 @@ async fn build_preset_plan(
         let accounts = mapped_account(mapping).into_iter().chain(codes).chain(named);
         links.vat_accounts.extend(accounts.map(|id| (number, id)));
     }
+
+    // Every line judges an account with the subtype that this plan gives it, so that applying the list again decides the
+    // same.
+    let (will_fill_subtype, fill_subtype_ids) = missing_subtypes(preset, &specs, &links, &existing_accounts);
+    for (id, subtype) in &fill_subtype_ids {
+        if let Some(account) = existing_accounts.iter_mut().find(|a| a.id == *id) {
+            account.subtype = Some(subtype.clone());
+        }
+    }
+    let by_number: HashMap<&str, &ExistingAccountRow> = existing_accounts
+        .iter()
+        .map(|a| (a.account_number.as_str(), a))
+        .collect();
+
     let preset_codes = preset_tax_codes(preset);
     let has_no_account = |code: &TaxCodeSpec| {
         existing_tax_codes
@@ -1242,18 +1277,10 @@ async fn build_preset_plan(
             matched_by,
         }) = assigned.get(spec.number)
         {
-            let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
+            let lacks_subtype = lacks_subtype(existing);
             let has_another_use = has_other_use(existing, spec.name, spec.subtype);
             let other_use = matched_by == "number" && has_another_use;
-            let is_the_line = matched_by != "link" || has_line_name(&existing.name, spec.name);
-            if existing.is_active && is_the_line && lacks_subtype && !spec.subtype.is_empty() && !other_use {
-                will_fill_subtype.push(CoaPresetPlannedFillSubtype {
-                    name: existing.name.clone(),
-                    subtype: spec.subtype.to_string(),
-                });
-                fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
-            }
-            if existing.is_active && lacks_subtype && !is_the_line {
+            if existing.is_active && lacks_subtype && matched_by == "link" {
                 match linked_without_subtype.iter_mut().find(|(a, _)| a.id == existing.id) {
                     Some(entry) if existing.account_number == spec.number => entry.1 = spec.name,
                     Some(_) => {}
@@ -1423,7 +1450,7 @@ async fn build_preset_plan(
     }
 
     for (account, line_name) in linked_without_subtype {
-        if !explained_subtypes.contains(&account.id) && fill_subtype_ids.iter().all(|(id, _)| *id != account.id) {
+        if !explained_subtypes.contains(&account.id) {
             warnings.push(format!(
                 "{} ({}) is not {line_name} from the template, so it gets no subtype. Choose its subtype if it is the same kind of account.",
                 account.name, account.account_number

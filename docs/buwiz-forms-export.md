@@ -67,6 +67,10 @@ count in 3. An Owner's Draw line with no claim takes the only active account wit
 an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed
 by a strict line.
 
+Every line judges an account as it will be after the same run: with the subtype that the list gives it and the category
+mappings that the list writes. So one run decides everything, and applying the same list again with the same on_conflict
+adds nothing.
+
 An active account that a line uses and that has no subtype gets the line's subtype when it is the line's own account.
 When only a mapping or a tax code leads to it and it has another name, the preview says that it gets no subtype and asks
 to choose one. The preview says this once per account, also when two lines share it.

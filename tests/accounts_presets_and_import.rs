@@ -50,6 +50,12 @@ async fn create_workspace(app: &Application, owner: &User, name: &str, slug: &st
         }))
         .await;
     resp.assert_status(201);
+    let preset = if ccy == "PHP" {
+        "philippines_smb"
+    } else {
+        "general_small_business"
+    };
+    assert_list_is_complete(app, owner, slug, preset, "renumber").await;
     resp.json()["workspace"]["id"].as_str().unwrap().parse().unwrap()
 }
 
@@ -117,6 +123,7 @@ async fn a_non_vat_workspace_starts_with_non_vat_sales(app: Application) -> lara
         .json(json!({ "name": "Non VAT Co", "slug": "non-vat-co", "coa_preset": "philippines_smb_non_vat" }))
         .await
         .assert_status(201);
+    assert_list_is_complete(&app, &owner, "non-vat-co", "philippines_smb_non_vat", "renumber").await;
 
     let (wrong, tax_codes): (i64, i64) = with_admin_context(async move || {
         let wrong: Option<i64> = db::query!(
@@ -324,6 +331,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
         applied["mappings_written"].as_u64().unwrap(),
         preview["will_map"].as_array().unwrap().len() as u64
     );
+    assert_list_is_complete(&app, &owner, "preset-co", "philippines_smb", "renumber").await;
 
     // Re-previewing the same preset is now a no-op (existing conflict account 10100 remains untouched,
     // and the renumbered Cash on Hand matches by name+type!).
@@ -366,6 +374,7 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
         .await;
     inertia_apply.assert_status(303);
     assert_eq!(inertia_apply.header("location"), Some("/w/preset-co/accounts"));
+    assert_list_is_complete(&app, &owner, "preset-co", "general_small_business", "skip").await;
     let again: Value = app
         .post("/w/preset-co/accounts/presets/preview")
         .acting_as(&owner)
@@ -609,6 +618,32 @@ async fn preview_preset(app: &Application, owner: &User, slug: &str, preset: &st
     resp.json()
 }
 
+/// Checks that applying the same list again adds nothing, and that its preview stays the same.
+async fn assert_list_is_complete(app: &Application, owner: &User, slug: &str, preset: &str, on_conflict: &str) {
+    let post = async |action: &str| {
+        let resp = app
+            .post(format!("/w/{slug}/accounts/presets/{action}"))
+            .acting_as(owner)
+            .json(json!({ "preset_id": preset, "options": { "on_conflict": on_conflict } }))
+            .await;
+        resp.assert_status(200);
+        resp.json()
+    };
+    let second = post("preview").await;
+    for key in [
+        "will_create",
+        "will_fill_subtype",
+        "will_map",
+        "will_add_tax_codes",
+        "will_link_tax_codes",
+    ] {
+        assert_eq!(second[key], json!([]), "{slug} {preset} {on_conflict} {key}: {second}");
+    }
+    assert_eq!(second["is_noop"], true, "{slug} {preset} {on_conflict}: {second}");
+    post("apply").await;
+    assert_eq!(post("preview").await, second, "{slug} {preset} {on_conflict}");
+}
+
 /// Applies the list and checks that a second time has nothing left to do.
 async fn apply_preset(app: &Application, owner: &User, slug: &str, preview: &Value) -> Value {
     let resp = app
@@ -617,8 +652,8 @@ async fn apply_preset(app: &Application, owner: &User, slug: &str, preview: &Val
         .json(json!({ "preset_id": preview["preset_id"], "expected_plan_hash": preview["plan_hash"] }))
         .await;
     resp.assert_status(200);
-    let again = preview_preset(app, owner, slug, preview["preset_id"].as_str().expect("preset")).await;
-    assert_eq!(again["is_noop"], true, "{again}");
+    let preset = preview["preset_id"].as_str().expect("preset");
+    assert_list_is_complete(app, owner, slug, preset, "renumber").await;
     resp.json()
 }
 
@@ -827,6 +862,7 @@ async fn a_template_adds_the_tax_codes_that_the_business_does_not_have(app: Appl
         .json(json!({ "name": slug, "slug": slug, "coa_preset": "philippines_smb_non_vat" }))
         .await
         .assert_status(201);
+    assert_list_is_complete(&app, &owner, slug, "philippines_smb_non_vat", "renumber").await;
     let tax_codes = |preview: &Value| -> Vec<String> {
         preview["will_add_tax_codes"]
             .as_array()
@@ -895,6 +931,7 @@ async fn workspace_with_preset(app: &Application, slug: &str, preset: &str) -> l
         .json(json!({ "name": slug, "slug": slug, "country_code": "PH", "coa_preset": preset }))
         .await
         .assert_status(201);
+    assert_list_is_complete(app, &owner, slug, preset, "renumber").await;
     Ok(owner)
 }
 
@@ -1472,11 +1509,7 @@ async fn skipping_leaves_out_an_account_whose_number_is_taken(app: Application) 
             .await
             .json();
         assert_eq!(preview["warnings"], json!([warning]), "{slug}");
-        app.post(format!("/w/{slug}/accounts/presets/apply"))
-            .acting_as(&owner)
-            .json(input.clone())
-            .await
-            .assert_status(200);
+        apply_with(&app, &owner, slug, preset, "skip").await;
 
         assert_eq!(mapped_number(&stored_mappings(slug).await?, mapping), None, "{slug}");
         let accounts = account_names(slug).await?;
@@ -1518,11 +1551,7 @@ async fn the_error_option_refuses_a_list_whose_number_is_taken(app: Application)
     assert_eq!(account_names(slug).await?, ["21100 Income Tax Payable"]);
 
     rename_account(slug, "21100", "Output VAT Payable").await?;
-    app.post(format!("/w/{slug}/accounts/presets/apply"))
-        .acting_as(&owner)
-        .json(input.clone())
-        .await
-        .assert_status(200);
+    apply_with(&app, &owner, slug, "philippines_smb", "error").await;
     let again: Value = app
         .post(format!("/w/{slug}/accounts/presets/preview"))
         .acting_as(&owner)
@@ -1812,7 +1841,7 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
             )]),
             "{slug}"
         );
-        post("apply", "skip").await.assert_status(200);
+        apply_with(&app, &owner, slug, "philippines_smb", "skip").await;
         let mappings = stored_mappings(slug).await?;
         assert_eq!(mapped_number(&mappings, own_mapping), Some(number), "{slug}");
         assert_eq!(mapped_number(&mappings, other_mapping), None, "{slug}");
@@ -1955,11 +1984,7 @@ async fn defaults_on_other_accounts_of_the_list_add_nothing(app: Application) ->
     let mappings = stored_mappings(slug).await?;
     for preset in ["philippines_smb", "philippines_smb_non_vat", "general_small_business"] {
         for on_conflict in ["error", "skip", "renumber"] {
-            app.post(format!("/w/{slug}/accounts/presets/apply"))
-                .acting_as(&owner)
-                .json(json!({ "preset_id": preset, "options": { "on_conflict": on_conflict } }))
-                .await
-                .assert_status(200);
+            apply_with(&app, &owner, slug, preset, on_conflict).await;
             assert_eq!(stored_accounts(slug).await?, accounts, "{preset} {on_conflict}");
             assert_eq!(stored_mappings(slug).await?, mappings, "{preset} {on_conflict}");
         }
@@ -2009,14 +2034,14 @@ async fn a_line_that_nothing_would_find_again_is_left_out(app: Application) -> l
         );
     }
 
-    post("apply", "renumber").await.assert_status(200);
+    apply_with(&app, &owner, slug, "philippines_smb_8_percent", "renumber").await;
     let accounts = stored_accounts(slug).await?;
     assert!(
         accounts.iter().all(|(_, _, name, _)| name != "Percentage Tax Payable"),
         "{accounts:?}"
     );
     for _ in 0..2 {
-        post("apply", "renumber").await.assert_status(200);
+        apply_with(&app, &owner, slug, "philippines_smb_8_percent", "renumber").await;
         assert_eq!(stored_accounts(slug).await?, accounts);
     }
     Ok(())
@@ -2028,6 +2053,7 @@ async fn apply_with(app: &Application, owner: &User, slug: &str, preset: &str, o
         .json(json!({ "preset_id": preset, "options": { "on_conflict": on_conflict } }))
         .await
         .assert_status(200);
+    assert_list_is_complete(app, owner, slug, preset, on_conflict).await;
 }
 
 /// Stores a tax code that posts to the account with that number, or to none.
@@ -3616,5 +3642,110 @@ async fn the_preview_asks_for_the_subtype_of_an_account_that_a_line_uses(app: Ap
             "3% tax (21300) is not Percentage Tax Payable from the template, so it gets no subtype. Choose its subtype if it is the same kind of account."
         ])
     );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_line_reads_the_subtype_that_the_same_plan_gives_to_an_account(app: Application) -> laravel::Result<()> {
+    for (slug, name, number, account_type, subtype, key, mapped, added) in [
+        (
+            "rent-on-expenses",
+            "Rent Expense",
+            "60100",
+            "expense",
+            "rent",
+            "default_expense",
+            "60101",
+            Some("60101 Operating Expenses"),
+        ),
+        (
+            "service-on-sales",
+            "Service Revenue",
+            "40100",
+            "revenue",
+            "service_revenue",
+            "default_revenue",
+            "40101",
+            Some("40101 Sales Revenue - Vatable"),
+        ),
+        (
+            "bank-on-cash",
+            "Cash in Bank",
+            "10100",
+            "asset",
+            "bank",
+            "default_cash",
+            "10100",
+            None,
+        ),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([{ "name": name, "account_number": number, "account_type": account_type }]);
+        import_rows(&app, &owner, slug, rows).await;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(
+            preview["will_fill_subtype"],
+            json!([{ "name": name, "subtype": subtype }])
+        );
+        assert!(!warns_about(&preview, "gets no subtype"), "{preview}");
+        apply_preset(&app, &owner, slug, &preview).await;
+        let mappings = stored_mappings(slug).await?;
+        assert_eq!(mapped_number(&mappings, &format!("core:{key}")), Some(mapped), "{slug}");
+        let accounts = account_names(slug).await?;
+        let on_next_number = accounts.iter().find(|a| a.starts_with(&number.replace("100", "101")));
+        assert_eq!(on_next_number.map(String::as_str), added, "{slug}");
+    }
+    Ok(())
+}
+
+/// Every name of a list stands on the number of the next line with the same type, without a subtype.
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn applying_a_list_once_is_enough_when_names_and_numbers_are_mixed(app: Application) -> laravel::Result<()> {
+    let presets = [
+        "philippines_smb",
+        "philippines_smb_non_vat",
+        "philippines_smb_8_percent",
+        "general_small_business",
+    ];
+    for (index, preset) in presets.into_iter().enumerate() {
+        let source = format!("lines-{index}");
+        workspace_with_preset(&app, &source, preset).await?;
+        let lines: Vec<(String, String, String)> = with_admin_context(async move || {
+            db::query!(
+                "SELECT a.account_type, a.account_number, a.name
+                 FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+                 WHERE w.slug = {source} ORDER BY a.account_number"
+            )
+            .select_as()
+            .await
+        })
+        .await?;
+        let mixed: Vec<Value> = lines
+            .iter()
+            .map(|(account_type, number, name)| {
+                let same_type: Vec<_> = lines.iter().filter(|line| line.0 == *account_type).collect();
+                let position = same_type.iter().position(|line| line.1 == *number).expect("line");
+                let next = &same_type[(position + 1) % same_type.len()].1;
+                json!({ "name": name, "account_number": next, "account_type": account_type })
+            })
+            .collect();
+        let every_second = |rest: usize| mixed.iter().skip(rest).step_by(2).cloned().collect::<Vec<_>>();
+        let mut with_deactivated = mixed.clone();
+        for row in with_deactivated.iter_mut().step_by(2) {
+            row["status"] = json!("deactivated");
+        }
+        let parts = [mixed.clone(), every_second(0), every_second(1), with_deactivated];
+        for (part, rows) in parts.into_iter().enumerate() {
+            for on_conflict in ["renumber", "skip"] {
+                let slug = format!("mixed-{index}-{part}-{on_conflict}");
+                let owner = blank_workspace(&app, &slug).await?;
+                import_rows(&app, &owner, &slug, json!(rows)).await;
+                apply_with(&app, &owner, &slug, preset, on_conflict).await;
+                for next in presets {
+                    apply_with(&app, &owner, &slug, next, on_conflict).await;
+                }
+            }
+        }
+    }
     Ok(())
 }
