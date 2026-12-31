@@ -16,7 +16,7 @@ async fn create_user(name: &str, email: &str) -> laravel::Result<User> {
     db::query!(
         "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
          VALUES ({name}, {email}, now(), {pw}, now(), now())
-         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, created_at, updated_at"
     )
     .insert_returning_as::<User>()
     .await?

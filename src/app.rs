@@ -2,7 +2,9 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::http::client::{Client, reqwest};
 use laravel::{Application, inertia, model};
 
-use crate::http::middleware::{HandleInertiaRequests, example_middleware, remember_known_browser};
+use crate::http::middleware::{
+    HandleInertiaRequests, example_middleware, remember_known_browser, set_request_language,
+};
 use crate::models::User;
 use crate::routes;
 
@@ -39,7 +41,8 @@ pub fn configure() -> ApplicationBuilder {
                 "csv_content_base64",
             ]));
             middleware.web(|web| {
-                web.append(inertia::middleware(HandleInertiaRequests))
+                web.append(set_request_language)
+                    .append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware)
                     .append(remember_known_browser);
             });

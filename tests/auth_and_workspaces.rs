@@ -951,3 +951,81 @@ async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Appli
 
     Ok(())
 }
+
+/// Signs in by email code in a new browser, with the answer that the page gets.
+async fn sign_in_by_code(app: &Application, mail: &MailFake, email: &str, remember: bool) -> TestResponse {
+    app.post("/login/otp").json(json!({ "email": email })).await.assert_ok();
+    let sent = mail.sent::<EmailOtpMailable>();
+    let code = &sent.last().expect("an email with a code").mailable().code;
+    app.post("/login/otp/verify")
+        .json(json!({ "email": email, "code": code, "remember": remember }))
+        .await
+}
+
+#[laravel::test]
+async fn sign_in_with_a_code_still_builds_a_user(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let known = User::factory().create().await?;
+    let unconfirmed = User::factory().unverified().create().await?;
+
+    for email in ["new@example.com", &known.email, &unconfirmed.email] {
+        let signed_in = sign_in_by_code(&app, &mail, email, true).await;
+        signed_in.assert_ok();
+        assert_eq!(signed_in.json()["user"]["email"], email);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_sign_in_is_remembered(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    let signed_in = sign_in_by_code(&app, &mail, &person.email, true).await;
+
+    app.travel(3.hours());
+    app.get("/account").with_cookies_from(&signed_in).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_the_tick_it_is_not_remembered(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    let signed_in = sign_in_by_code(&app, &mail, &person.email, false).await;
+    app.get("/account").with_cookies_from(&signed_in).await.assert_ok();
+
+    app.travel(3.hours());
+    app.get("/account")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guest_lands_on_the_page_of_the_link(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    for (link, page) in [
+        ("/account", "/account"),
+        ("https://example.com/account", "/workspaces/create"),
+        ("//example.com/account", "/workspaces/create"),
+    ] {
+        let guest = app.get(format!("/login?redirect={link}")).await;
+        app.post("/login/otp")
+            .json(json!({ "email": person.email }))
+            .await
+            .assert_ok();
+        let sent = mail.sent::<EmailOtpMailable>();
+        let code = &sent.last().expect("an email with a code").mailable().code;
+        app.post("/login/otp/verify")
+            .with_cookies_from(&guest)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .json(json!({ "email": person.email, "code": code, "remember": true }))
+            .header("Accept", "text/html, application/xhtml+xml")
+            .await
+            .assert_redirect_to(page);
+    }
+    Ok(())
+}

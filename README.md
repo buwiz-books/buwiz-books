@@ -214,7 +214,7 @@ Put the connection settings in the URLs, including the host and the user name, s
 
 ### 4. Run the processes
 
-Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `public/build/` deployed alongside the binary. The server and the queue workers stop if PostgreSQL isn't ready when they start, so let the supervisor restart them after a few seconds (systemd: `Restart=always` and `RestartSec=5`):
+Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with the folders `public/` (with `public/build/`), `lang/` and `resources/views/` deployed alongside the binary. `public/` holds the icon, the manifest and the service worker of the app on a phone, and `lang/` holds the Tagalog texts. The server and the queue workers stop if PostgreSQL isn't ready when they start, so let the supervisor restart them after a few seconds (systemd: `Restart=always` and `RestartSec=5`):
 
 ```bash
 # HTTP server (listens on :8000 by default)

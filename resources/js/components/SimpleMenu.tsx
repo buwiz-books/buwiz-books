@@ -1,0 +1,47 @@
+import type { ComponentType } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
+import { BookOpen, Languages, LogOut, Smartphone } from 'lucide-react';
+import { useTexts } from '@/lib/texts';
+import { workspacePath, type SharedProps } from '@/types/books';
+
+const LINE =
+    'flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-base font-medium text-slate-700 transition-colors hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800';
+
+interface MenuLine {
+    href: string;
+    label: string;
+    icon: ComponentType<{ className?: string }>;
+}
+
+export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
+    const { workspace, workspaces } = usePage<SharedProps>().props;
+    const { t } = useTexts();
+    const books = workspace ?? workspaces[0];
+
+    const lines: MenuLine[] = [
+        { href: '/account#language', label: t('Language'), icon: Languages },
+        { href: '/account#phone', label: t('This phone'), icon: Smartphone },
+        ...(books ? [{ href: workspacePath(books.slug, ''), label: t('For the bookkeeper'), icon: BookOpen }] : []),
+    ];
+
+    return (
+        <nav aria-label={t('Menu')}>
+            <ul className="space-y-1">
+                {lines.map(({ href, label, icon: Icon }) => (
+                    <li key={href}>
+                        <Link href={href} onClick={onNavigate} className={LINE}>
+                            <Icon className="h-5 w-5 shrink-0" />
+                            {label}
+                        </Link>
+                    </li>
+                ))}
+                <li>
+                    <button type="button" onClick={() => router.post('/logout')} className={LINE}>
+                        <LogOut className="h-5 w-5 shrink-0" />
+                        {t('Sign out')}
+                    </button>
+                </li>
+            </ul>
+        </nav>
+    );
+}

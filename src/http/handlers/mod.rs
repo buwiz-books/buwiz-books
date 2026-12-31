@@ -23,6 +23,7 @@ pub mod email_verification_codes;
 pub mod email_verifications;
 pub mod ingestion;
 pub mod invitations;
+pub mod language;
 pub mod ledger_batch;
 pub mod ledger_transfer;
 pub mod migration_bank_staging;

@@ -74,6 +74,8 @@ pub struct OtpVerifyInput {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
+    pub remember: bool,
+    #[serde(default)]
     pub redirect: Option<String>,
 }
 
@@ -376,7 +378,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     }
 
     let user: Option<User> = db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
+        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, locale, created_at, updated_at
          FROM users
          WHERE email = {email}"
     )
@@ -396,7 +398,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
                      remember_token = NULL,
                      updated_at = now()
                  WHERE id = {existing_id}
-                 RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+                 RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, created_at, updated_at"
             )
             .update_returning_as::<User>()
             .await?
@@ -423,7 +425,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
         db::query!(
             "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
              VALUES ({display_name}, {email}, now(), {random_pw}, now(), now())
-             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, created_at, updated_at"
         )
         .insert_returning_as::<User>()
         .await?
@@ -431,7 +433,7 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
     };
 
     stash_redirect(input.request(), input.redirect.as_deref());
-    auth.login(&user).with_two_factor().await?;
+    auth.login(&user).with_two_factor().remember(input.remember).await?;
     signed_in(&user, input.request(), input.redirect.as_deref()).await
 }
 

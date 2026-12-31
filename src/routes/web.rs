@@ -7,7 +7,7 @@ use laravel::rate_limit::Limit;
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
     ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications,
-    ingestion, invitations, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches,
+    ingestion, invitations, language, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches,
     migration_cutover, migration_imports, migration_initial_commit, migration_journal_history, migration_mappings,
     migration_parallel_run, migration_reference_data, migration_remediation, migration_verification,
     password_confirmations, password_links, passwords, periods, proposals, reconciliation_cancellations,
@@ -114,6 +114,8 @@ pub fn routes(route: &mut Router) {
                         .and(Limit::per_day(30))
                         .bucket("confirm-password"),
                 );
+            route.get("/account", language::show);
+            route.patch("/account/language", language::update);
             // Without a confirmed address, whoever signed up with it could lock its owner out.
             route
                 .prefix("/account/two-factor")

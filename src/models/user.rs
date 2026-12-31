@@ -17,6 +17,8 @@ pub struct User {
     pub remember_token: Option<RememberToken>,
     #[serde(skip)]
     pub two_factor: Option<Encrypted<TwoFactorCredentials>>,
+    /// The language the person picked, such as `fil`.
+    pub locale: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

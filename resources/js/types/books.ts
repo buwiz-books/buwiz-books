@@ -68,6 +68,10 @@ export interface SharedProps {
     workspace: WorkspaceSummary | null;
     workspaces: WorkspaceSummary[];
     status?: string | null;
+    /** The language of the page, such as `fil`. */
+    locale?: string;
+    /** False until the person picks a language. */
+    locale_chosen?: boolean;
     realtime?: RealtimeConfig | null;
     can_open_migration?: boolean;
     sign_up_open?: boolean;
