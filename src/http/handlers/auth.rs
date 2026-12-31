@@ -5,11 +5,10 @@ use laravel::hash::{self, Password};
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{self, Inertia, props};
 use laravel::model::create;
-use laravel::prelude::Query;
+use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
-use laravel::task;
-use laravel::validation::{InvalidInput, ValidRequest, Validate, invalid};
+use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -29,17 +28,27 @@ pub struct AuthPageQuery {
 }
 
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
+#[validate(anyone, rules = Self::rules)]
 pub struct RegisterInput {
     #[validate(required, max_length(120))]
     pub name: String,
     #[transform(lowercase)]
-    #[validate(required, email, unique(User::email))]
+    #[validate(required, email)]
     pub email: String,
     #[validate(required, min_length(8), confirmed)]
     pub password: Password,
     #[serde(default)]
     pub redirect: Option<String>,
+}
+
+impl RegisterInput {
+    /// An address that may not open an account gets one answer from `register`, whether it is known or not.
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        if !sign_up::may_open_account(&self.email).await? {
+            return Ok(rules);
+        }
+        Ok(rules.field("email", [Rule::unique(User::email)]))
+    }
 }
 
 #[derive(Deserialize, Validate)]
@@ -346,13 +355,12 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     let email = input.email.trim().to_lowercase();
     AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
     let status = if sign_up::is_open() {
-        send_sign_in_code(&email).await?;
+        EmailOtpCode::send(&email, sign_in_code).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
         if sign_up::may_get_code(&email).await? {
-            let email = email.clone();
-            // The answer is the same for everybody, so it doesn't wait for the email or tell how sending it went.
-            task::background(async move { send_sign_in_code(&email).await })?;
+            // The answer is the same for everybody, so it doesn't depend on how sending the email goes.
+            EmailOtpCode::queue(&email, sign_in_code).await?;
         }
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
@@ -369,12 +377,11 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     .into_response())
 }
 
-async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
-    EmailOtpCode::send(email, |code| EmailOtpMailable {
+fn sign_in_code(code: String) -> EmailOtpMailable {
+    EmailOtpMailable {
         code,
         expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-    })
-    .await
+    }
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {

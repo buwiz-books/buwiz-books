@@ -3,7 +3,6 @@ use app::models::{EmailOtpCode, User};
 use laravel::db;
 use laravel::http::client;
 use laravel::mail::{self, MailFake};
-use laravel::task;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 
@@ -22,7 +21,11 @@ fn invited_only() -> Application {
 fn invited_only_with_resend() -> Application {
     app::testing::configure()
         .with_envs(INVITED_ONLY)
-        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
+        .with_envs([
+            ("MAIL_MAILER", "resend"),
+            ("RESEND_API_KEY", "re_test"),
+            ("QUEUE_CONNECTION", "database"),
+        ])
         .create()
 }
 
@@ -37,20 +40,19 @@ async fn register(app: &Application, path: &str, email: &str) -> TestResponse {
         .await
 }
 
-/// The code is sent in the background, and stored after its email.
-async fn wait_for_code(email: &str) -> laravel::Result<()> {
-    for _ in 0..200 {
-        if EmailOtpCode::is_usable(email).await? {
-            return Ok(());
-        }
-        task::sleep(20.milliseconds()).await;
-    }
-    panic!("no code for {email}");
+async fn ask_for_code(app: &Application, email: &str) -> TestResponse {
+    app.post("/auth/otp/request").json(json!({ "email": email })).await
 }
 
-fn last_code(mail: &MailFake) -> String {
-    let sent = mail.sent::<EmailOtpMailable>();
-    sent.last().expect("an email with a code").mailable().code.clone()
+async fn verify_code(app: &Application, email: &str, code: &str) -> TestResponse {
+    app.post("/auth/otp/verify")
+        .json(json!({ "email": email, "code": code }))
+        .await
+}
+
+fn queued_codes(mail: &MailFake) -> Vec<String> {
+    let queued = mail.queued::<EmailOtpMailable>();
+    queued.iter().map(|email| email.mailable().code.clone()).collect()
 }
 
 async fn create_workspace(app: &Application, person: &User, slug: &str) -> TestResponse {
@@ -89,7 +91,7 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
     ] {
         let ask = json!({ "email": "stranger@books.test" });
         app.post(paths[0]).json(ask).await.assert_ok();
-        assert_eq!(mail.sent::<EmailOtpMailable>().len(), 0);
+        mail.assert_not_sent::<EmailOtpMailable>();
 
         // The invitation of someone with a code can end before they use it.
         let mut code = String::new();
@@ -112,33 +114,121 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test(app = invited_only)]
+async fn a_refused_sign_up_says_the_same_to_everybody(app: Application) -> laravel::Result<()> {
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    for path in ["/register", "/auth/register"] {
+        let known = register(&app, path, JEN).await;
+        let unknown = register(&app, path, "stranger@books.test").await;
+        known.assert_status(422).assert_invalid(&["email"]);
+        unknown.assert_status(422);
+        assert_eq!(known.json(), unknown.json());
+
+        let short_password = |email: &str| {
+            app.post(path).json(json!({
+                "name": "New Person",
+                "email": email,
+                "password": "short",
+                "password_confirmation": "short",
+            }))
+        };
+        let known = short_password(JEN).await;
+        let unknown = short_password("stranger@books.test").await;
+        known.assert_status(422).assert_invalid(&["password"]);
+        unknown.assert_status(422);
+        assert_eq!(known.json(), unknown.json());
+    }
+    app.assert_database_count("users", 1).await;
+    Ok(())
+}
+
+#[laravel::test(app = invited_only)]
 async fn asking_for_a_code_says_the_same_to_everybody(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
-    let member = User::factory().state(|user, _| user.email(JEN)).create().await?;
-    let mut answers = Vec::new();
-    for email in ["stranger@books.test", &member.email] {
-        let answer = app.post("/auth/otp/request").json(json!({ "email": email })).await;
-        answer.assert_ok();
-        answers.push(answer.json());
-    }
-    assert_eq!(answers[0], answers[1]);
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    let stranger = ask_for_code(&app, "stranger@books.test").await;
+    let member = ask_for_code(&app, JEN).await;
+    stranger.assert_ok();
+    member.assert_ok();
+    assert_eq!(stranger.json(), member.json());
 
-    wait_for_code(&member.email).await?;
-    mail.assert_sent_times::<EmailOtpMailable>(1);
+    mail.assert_queued_times::<EmailOtpMailable>(1);
+    mail.assert_queued_to::<EmailOtpMailable>(JEN);
     Ok(())
+}
+
+#[laravel::test(app = invited_only)]
+async fn the_page_for_the_code_says_the_same_to_everybody(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    let mut statuses = Vec::new();
+    for email in ["stranger@books.test", JEN] {
+        let asked = app
+            .post("/login/otp")
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .json(json!({ "email": email }))
+            .await;
+        asked.assert_redirect_to("/login/otp");
+        statuses.push(asked.status());
+        app.get("/login/otp")
+            .with_cookies_from(&asked)
+            .header("X-Inertia", "true")
+            .await
+            .assert_inertia()
+            .component("Auth/Login")
+            .equals("otpSent", true)
+            .equals("otpEmail", email)
+            .equals(
+                "status",
+                format!("If {email} can sign in here, we've sent a 6-digit code to it."),
+            );
+    }
+    assert_eq!(statuses[0], statuses[1]);
+    Ok(())
+}
+
+#[laravel::test(app = invited_only)]
+async fn the_code_of_the_newest_request_works(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    for _ in 0..2 {
+        ask_for_code(&app, JEN).await.assert_ok();
+    }
+    let codes = queued_codes(&mail);
+    assert_eq!(codes.len(), 2);
+    if codes[0] != codes[1] {
+        verify_code(&app, JEN, &codes[0]).await.assert_status(422);
+    }
+    verify_code(&app, JEN, &codes[1]).await.assert_ok();
+    Ok(())
+}
+
+async fn work_mail(app: &Application) {
+    app.command("queue:work --queue default --stop-when-empty --max-jobs 1")
+        .await
+        .assert_successful();
 }
 
 #[laravel::test(app = invited_only_with_resend)]
 async fn asking_for_a_code_says_the_same_when_the_email_fails(app: Application) -> laravel::Result<()> {
-    let _outage = client::fake().with("api.resend.com/*", 503);
+    let outage = client::fake().with("api.resend.com/*", 503);
     User::factory().state(|user, _| user.email(JEN)).create().await?;
-    let mut answers = Vec::new();
-    for email in ["stranger@books.test", JEN] {
-        let answer = app.post("/auth/otp/request").json(json!({ "email": email })).await;
-        answer.assert_ok();
-        answers.push(answer.json());
-    }
-    assert_eq!(answers[0], answers[1]);
+    let stranger = ask_for_code(&app, "stranger@books.test").await;
+    let member = ask_for_code(&app, JEN).await;
+    stranger.assert_ok();
+    member.assert_ok();
+    assert_eq!(stranger.json(), member.json());
+
+    app.assert_database_count("jobs", 1).await;
+    work_mail(&app).await;
+    outage.assert_sent_count(1);
+    app.assert_database_count("jobs", 1).await;
+    app.assert_database_count("failed_jobs", 0).await;
+
+    let again = ask_for_code(&app, JEN).await;
+    again.assert_ok();
+    assert_eq!(again.json(), member.json());
+    app.assert_database_count("jobs", 2).await;
     Ok(())
 }
 
@@ -174,13 +264,8 @@ async fn an_invited_person_opens_an_account_with_a_code(app: Application) -> lar
     let mail = mail::fake();
     let founder = founder_with_workspace(&app).await?;
     invite(&app, &founder, JEN).await;
-    let ask = json!({ "email": JEN });
-    app.post("/auth/otp/request").json(ask).await.assert_ok();
-    wait_for_code(JEN).await?;
-    app.post("/auth/otp/verify")
-        .json(json!({ "email": JEN, "code": last_code(&mail) }))
-        .await
-        .assert_ok();
+    ask_for_code(&app, JEN).await.assert_ok();
+    verify_code(&app, JEN, &queued_codes(&mail)[0]).await.assert_ok();
     app.assert_database_count("users", 2).await;
     Ok(())
 }

@@ -30,33 +30,51 @@ impl EmailOtpCode {
     /// Count it with an `AccountLimit` first. As each code allows five tries, that also limits how often someone can
     /// guess.
     pub async fn send<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
-        let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
+        let code = new_code();
         let code_hash = hash_code(email, &code);
         let (email, mailable) = (email.to_owned(), mailable(code));
         // A spawned task finishes even when the person leaves the page, so a code that was sent is stored too.
         task::spawn(async move {
             mail::to(&email).send(mailable).await?;
-
-            db::query!(
-                "UPDATE email_otp_codes
-                 SET consumed_at = now()
-                 WHERE email = {email} AND consumed_at IS NULL"
-            )
-            .update()
-            .await?;
-
-            let (id, lifetime) = (str::uuid(), Self::LIFETIME_MINUTES);
-            // Only the last code counts. Each test runs in one transaction, where now() never changes.
-            db::query!(
-                "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at, created_at)
-                 VALUES ({id}, {email}, (SELECT id FROM users WHERE email = {email}), {code_hash},
-                         now() + make_interval(mins => {lifetime}), clock_timestamp())"
-            )
-            .insert()
-            .await?;
-            Ok(())
+            Self::replace(&email, &code_hash).await
         })
         .await?
+    }
+
+    /// Stores a new 6-digit code, which replaces the last one right away, and queues its email.
+    ///
+    /// Count it with an `AccountLimit` first, like `send`.
+    pub async fn queue<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
+        let code = new_code();
+        let code_hash = hash_code(email, &code);
+        let (email, mailable) = (email.to_owned(), mailable(code));
+        // A spawned task finishes even when the person leaves the page, so a code that was stored is emailed too.
+        task::spawn(async move {
+            Self::replace(&email, &code_hash).await?;
+            mail::to(&email).queue(mailable).await
+        })
+        .await?
+    }
+
+    async fn replace(email: &str, code_hash: &str) -> laravel::Result<()> {
+        db::query!(
+            "UPDATE email_otp_codes
+             SET consumed_at = now()
+             WHERE email = {email} AND consumed_at IS NULL"
+        )
+        .update()
+        .await?;
+
+        let (id, lifetime) = (str::uuid(), Self::LIFETIME_MINUTES);
+        // Only the last code counts. Each test runs in one transaction, where now() never changes.
+        db::query!(
+            "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at, created_at)
+             VALUES ({id}, {email}, (SELECT id FROM users WHERE email = {email}), {code_hash},
+                     now() + make_interval(mins => {lifetime}), clock_timestamp())"
+        )
+        .insert()
+        .await?;
+        Ok(())
     }
 
     /// Whether the last code sent to `email` can still be used.
@@ -101,6 +119,10 @@ impl EmailOtpCode {
             .await?;
         Ok(())
     }
+}
+
+fn new_code() -> String {
+    format!("{:06}", rand::rng().random_range(0..1_000_000))
 }
 
 fn hash_code(email: &str, code: &str) -> String {
