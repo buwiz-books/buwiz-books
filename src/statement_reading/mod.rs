@@ -416,8 +416,9 @@ impl StatementReading {
     /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
     /// from reads that started after the last finished one: somebody wants that result read again.
     /// An import needs all pages from one model, so the pages are those of the model of `models`, the chain of the
-    /// new read, that finished pages last. The new read asks that model first. A page whose reply that model cut
-    /// off stays failed: it would be paid for and cut off again.
+    /// new read, that finished pages last, and most of them when that read has pages of more than one model. The
+    /// new read asks only that model. A page whose reply that model cut off stays failed: it would be paid for and
+    /// cut off again. The label is compared as in `Ai::chain`, so pages under the old name of a model stay behind.
     async fn copy_paid_pages(
         workspace_id: Uuid,
         extraction_id: Uuid,
@@ -429,7 +430,9 @@ impl StatementReading {
         let (day_limits, models) = (Json(AiError::DAY_LIMITS), Json(models));
         db::query!(
             "WITH earlier_pages AS (
-                 SELECT earlier.page_index, earlier.status, earlier.result, earlier.model, stopped.created_at AS started_at
+                 SELECT earlier.page_index, earlier.status, earlier.result, earlier.model, stopped.created_at AS started_at,
+                        COUNT(*) FILTER (WHERE earlier.status = 'completed')
+                            OVER (PARTITION BY stopped.id, earlier.model) AS finished
                  FROM statement_extraction_pages earlier
                  INNER JOIN statement_extractions stopped
                      ON stopped.workspace_id = earlier.workspace_id AND stopped.id = earlier.extraction_id
@@ -448,8 +451,7 @@ impl StatementReading {
                  SELECT chain.model
                  FROM jsonb_array_elements_text({models}::jsonb) WITH ORDINALITY AS chain (model, place)
                  LEFT JOIN earlier_pages ON earlier_pages.model = chain.model AND earlier_pages.status = 'completed'
-                 GROUP BY chain.model, chain.place
-                 ORDER BY max(earlier_pages.started_at) DESC NULLS LAST, chain.place
+                 ORDER BY earlier_pages.started_at DESC NULLS LAST, earlier_pages.finished DESC, chain.place
                  LIMIT 1
              )
              UPDATE statement_extraction_pages page
@@ -565,12 +567,12 @@ impl StatementReading {
                 height: page.height as u32,
             };
             let request = page_request(&image, page.page_index, extraction.page_count);
-            // An import needs all pages from one model.
             let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).staying_with(model_so_far.clone());
             match ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await? {
                 Ok(outcome) => {
                     if std::mem::take(&mut starts_again) {
                         Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
+                        day_limit = None;
                     }
                     let outcome_model = outcome.model_label;
                     let not_statement = !outcome.value.is_statement;
@@ -598,10 +600,10 @@ impl StatementReading {
                 // wait for the next day, because an import needs all pages from one model. When one request is more
                 // than a whole day, or the budget of the month is used up, waiting for the next day does not help,
                 // so the read starts again from the first page with the next model that fits. The price: the
-                // finished pages are read and paid for again.
-                Err(AiError::OverDailyLimit | AiError::OverServerLimit | AiError::Budget)
-                    if model_so_far.is_some() && !started_again =>
-                {
+                // finished pages are read and paid for again. The same when the chain no longer has that model.
+                Err(
+                    AiError::OverDailyLimit | AiError::OverServerLimit | AiError::Budget | AiError::Unconfigured(_),
+                ) if model_so_far.is_some() && !started_again => {
                     model_so_far = None;
                     starts_again = true;
                     started_again = true;
@@ -638,6 +640,7 @@ impl StatementReading {
                 Err(error) => {
                     if std::mem::take(&mut starts_again) {
                         Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
+                        day_limit = None;
                     }
                     let cut_off_by = ai.cut_off_model().filter(|_| error == AiError::Truncated);
                     Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, cut_off_by).await?;

@@ -275,7 +275,7 @@ pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
-    first_model: Option<String>,
+    only_model: Option<String>,
     day_limit: OnceLock<AiError>,
     cut_off_model: OnceLock<String>,
 }
@@ -286,16 +286,20 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
-            first_model: None,
+            only_model: None,
             day_limit: OnceLock::new(),
             cut_off_model: OnceLock::new(),
         }
     }
 
-    /// Asks the model with this label before the others of a chain that has it, and none of the others when a
-    /// money limit refuses it.
+    /// Asks only the model with this label. A chain without it counts as not set up.
+    ///
+    /// Decided: once a read has a finished page, it asks only the model of that page, for every later page and for
+    /// every reason (a refusal, a cut-off reply, a limit, an error). A page that this model cannot give fails or
+    /// waits as that reason says. The only way to another model is the new start from the first page (when waiting
+    /// for the next day does not help).
     pub fn staying_with(mut self, model_label: Option<String>) -> Self {
-        self.first_model = model_label;
+        self.only_model = model_label;
         self
     }
 
@@ -308,10 +312,6 @@ impl Ai {
     /// The first model of `json`, `text` or `complete` whose reply was cut off.
     pub fn cut_off_model(&self) -> Option<&str> {
         self.cut_off_model.get().map(String::as_str)
-    }
-
-    fn stays_with(&self, candidate: &CandidateRow) -> bool {
-        self.first_model.as_deref() == Some(candidate.label().as_str())
     }
 
     /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
@@ -620,9 +620,6 @@ impl Ai {
                         if !skipped.fits && matches!(error, AiError::DailyLimit | AiError::ServerLimit) {
                             self.day_limit.get_or_init(|| error.clone());
                         }
-                        if self.stays_with(candidate) {
-                            return Ok(Err(error));
-                        }
                         skipped.add(error);
                         break;
                     }
@@ -671,10 +668,9 @@ impl Ai {
                         if error == AiError::Auth {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
-                        let mut falls_back = error.falls_back();
+                        let falls_back = error.falls_back();
                         if error.is_day_limit() && !cut_off {
                             self.day_limit.get_or_init(|| error.clone());
-                            falls_back = !self.stays_with(candidate);
                         }
                         last_error = after_cut_off(cut_off, error);
                         if !falls_back {
@@ -843,17 +839,29 @@ impl Ai {
     ) -> laravel::Result<Result<Vec<CandidateRow>, AiError>> {
         let workspace_id = self.workspace_id;
         let capabilities = capabilities.to_vec();
-        let mut chain = with_admin_context(async move || {
+        let chain = with_admin_context(async move || {
             if !task.name.switch().is_on(workspace_id).await? {
                 return Ok(Err(AiError::TurnedOff));
             }
             candidates(workspace_id, task.name, &capabilities).await
         })
         .await?;
-        if let (Some(first), Ok(candidates)) = (&self.first_model, &mut chain) {
-            candidates.sort_by_key(|candidate| candidate.label() != *first);
+        let mut candidates = match chain {
+            Ok(candidates) => candidates,
+            Err(error) => return Ok(Err(error)),
+        };
+        let Some(only) = &self.only_model else {
+            return Ok(Ok(candidates));
+        };
+        // Decided: a read knows its model by the same label that the import check compares (connection and model
+        // name). Renaming a model while a read is stopped makes that read start again from the first page. The
+        // price: its finished pages are paid again; a rename is rare and done on purpose, and a second identity
+        // beside the label would let the two disagree.
+        candidates.retain(|candidate| candidate.label() == *only);
+        if candidates.is_empty() {
+            return Ok(Err(AiError::Unconfigured(task.capability.as_str())));
         }
-        Ok(chain)
+        Ok(Ok(candidates))
     }
 
     /// Reserves a call to `candidate`, or returns `None` when an admin has deleted the model since the

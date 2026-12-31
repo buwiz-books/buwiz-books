@@ -1818,6 +1818,137 @@ async fn a_read_waits_for_the_model_of_its_finished_pages(app: Application) -> l
     Ok(())
 }
 
+#[laravel::test]
+async fn a_read_with_a_finished_page_asks_no_other_model(app: Application) -> laravel::Result<()> {
+    let mut declined = openai_reply("");
+    declined["choices"][0]["message"]["refusal"] = json!("No");
+    // The larger request after a cut-off reply does not fit in this day.
+    for (slug, second_reply) in [("cut-off", cut_off_page()), ("declined", declined)] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-one-model-{slug}")).await?;
+        let (first, free) = second_reader(ws_id, "gpt-4.1-nano", "0").await?;
+        set_default(ws_id, "vision", &[first, free]).await?;
+        set_daily_limit(ws_id, "0.04").await?;
+        let _queue = queue::fake();
+        let http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                client::sequence()
+                    .push(openai_reply(&november_page().to_string()))
+                    .push(second_reply)
+                    .push(openai_reply(&page_without_lines())),
+            )
+            .prevent_stray_requests();
+        let id = start_two_pages(ws_id, owner).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        http.assert_sent_count(2);
+        assert_eq!(result.status, ExtractionStatus::Completed, "{slug}");
+        assert_eq!(pages_read(&result), [true, false], "{slug}");
+        assert_eq!(statuses(ws_id, id).await?, ["completed", "failed"], "{slug}");
+        let model = result.model.expect("all pages have one model");
+        assert!(model.ends_with("gpt-4.1-mini"), "{model}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_new_read_goes_on_with_the_model_of_most_finished_pages(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-most-pages").await?;
+    let (first, second) = second_reader(ws_id, "gpt-4.1-nano", "0").await?;
+    set_default(ws_id, "vision", &[second, first]).await?;
+    let _queue = queue::fake();
+    let pages = (0..10)
+        .map(|index| normalize_image(&png(400, 400 + index)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let start = async || {
+        let started = StatementReading::start_with_file_outcome(
+            ws_id,
+            owner,
+            "ten-pages.png",
+            "image/png",
+            pages.clone(),
+            Some(png(400, 400)),
+            false,
+        )
+        .await?;
+        Ok::<_, laravel::Error>(started.expect("vision is configured").extraction_id)
+    };
+    let stopped = start().await?;
+    let reading = november_page().to_string();
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE statement_extraction_pages page
+             SET status = 'completed', result = {reading}::jsonb, model = c.label || ' · ' || m.model_id
+             FROM ai_models m
+             INNER JOIN ai_connections c ON c.id = m.connection_id
+             WHERE page.workspace_id = {ws_id} AND page.extraction_id = {stopped}
+               AND m.id = CASE WHEN page.page_index < 9 THEN {first}::uuid ELSE {second}::uuid END"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE statement_extractions SET status = 'failed', error = 'daily_limit'
+             WHERE workspace_id = {ws_id} AND id = {stopped}"
+        )
+        .update()
+        .await
+    })
+    .await?;
+
+    let read = start().await?;
+    let mut expected = vec!["completed"; 9];
+    expected.push("pending");
+    assert_eq!(statuses(ws_id, read).await?, expected);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_starts_again_when_its_model_has_a_new_name(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-new-name").await?;
+    let _queue = queue::fake();
+    let rename = async |name: &str| {
+        let name = name.to_string();
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET display_name = {name} WHERE workspace_id = {ws_id}")
+                .update()
+                .await
+        })
+        .await
+    };
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&november_page().to_string()))
+                .push(408)
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&page_without_lines())),
+        )
+        .prevent_stray_requests();
+    // One page fits in this day.
+    set_daily_limit(ws_id, "0.03").await?;
+    let stopped = start_two_pages(ws_id, owner).await?;
+    StatementReading::run(ws_id, stopped).await?;
+    assert_eq!(statuses(ws_id, stopped).await?, ["completed", "pending"]);
+
+    set_daily_limit(ws_id, "1").await?;
+    rename("Reader").await?;
+    let read = start_two_pages(ws_id, owner).await?;
+    assert_eq!(statuses(ws_id, read).await?, ["pending", "pending"]);
+
+    // A read that is tried again after a timeout meets the next name.
+    assert!(StatementReading::run(ws_id, read).await.is_err());
+    assert_eq!(statuses(ws_id, read).await?, ["completed", "pending"]);
+    rename("New reader").await?;
+    let result = StatementReading::run(ws_id, read).await?;
+    http.assert_sent_count(5);
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    assert_eq!(pages_read(&result), [true, true]);
+    let model = result.model.expect("all pages have one model");
+    assert!(model.ends_with("New reader"), "{model}");
+    Ok(())
+}
+
 /// The status of each page, and whether its picture and the file of the read are still stored.
 async fn kept_pages(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<String>> {
     with_admin_context(async move || {
