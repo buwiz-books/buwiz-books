@@ -7,10 +7,12 @@ use laravel::foundation::Application;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
-use serde_json::json;
+use serde_json::{Value, json};
 use shop::{Business, NOTHING, ONE_COST, shop, with};
 use undo::undo_body;
 
+#[path = "support/evening.rs"]
+mod evening;
 #[path = "support/external_database.rs"]
 mod external_database;
 #[path = "support/shop.rs"]
@@ -548,4 +550,188 @@ async fn an_undo_waits_for_the_closing_of_the_month_and_is_asked(_app: Applicati
         Ok(())
     })
     .await
+}
+
+/// Two saves in the evening of January 18: the second one starts when the first one has done all but its receipt.
+async fn one_after_the_other(
+    jen: &Business,
+    third: &mut PgConnection,
+    first: Value,
+    second: Value,
+) -> laravel::Result<(Value, Value)> {
+    third.batch(HOLD_RECEIPTS).await?;
+    let second = async {
+        for _ in 0..1500 {
+            let waiting: Option<i64> = db::query!(
+                "SELECT COUNT(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            .scalar()
+            .await?;
+            if waiting == Some(1) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok::<_, laravel::Error>(jen.knock(&jen.owner, second).await.json())
+    };
+    let (first, second, released) = tokio::join!(
+        jen.knock(&jen.owner, first),
+        second,
+        finish_once_waited_for(third, 2, "")
+    );
+    released?;
+    jen.assert_the_evenings_fit().await?;
+    Ok((first.json(), second?))
+}
+
+/// The Carinderia with its first numbers, and the body of its evening without the ice.
+async fn evening_without_ice(jen: &Business, shop_id: Uuid) -> laravel::Result<Value> {
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+    let mut evening = jen.evening_of_the_carinderia(shop_id).await?;
+    evening["paid_out"].as_array_mut().expect("lines").pop();
+    Ok(evening)
+}
+
+/// Saves the evening again with what the person sees now, and gives what the shop sold.
+async fn close_again(jen: &Business, mut closing: Value, asked: &Value) -> laravel::Result<Decimal> {
+    assert_eq!(asked["question"], "look_again", "{asked}");
+    closing["seen_hash"] = asked["seen_hash"].clone();
+    let saved = jen.knock(&jen.owner, closing).await.json();
+    assert_eq!(saved["answer"], "done", "{saved}");
+    jen.assert_the_evenings_fit().await?;
+    jen.balance("40100").await
+}
+
+const DAY_IS_SAVED: &str = "This day is saved. Take the day back, add the cost, and close it again.";
+const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Take the day back first.";
+
+#[laravel::test]
+async fn ice_and_closing_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let evening = evening_without_ice(&jen, shop_id).await?;
+        let ice = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+        let closing = jen.seen("day.close", "day-key-1", evening).await;
+        let (saved, asked) = one_after_the_other(&jen, &mut third, ice, closing.clone()).await?;
+        assert_eq!(saved["answer"], "done", "{saved}");
+        // The ice is inside the sum.
+        assert_eq!(close_again(&jen, closing, &asked).await?, Decimal::from(-3_850));
+        assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+        Ok(())
+    })
+    .await?;
+    in_own_database(async |jen, shop_id, mut third| {
+        let evening = evening_without_ice(&jen, shop_id).await?;
+        let ice = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+        let closing = jen.seen("day.close", "day-key-1", evening).await;
+        let (saved, refused) = one_after_the_other(&jen, &mut third, closing, ice).await?;
+        assert_eq!(saved["answer"], "done", "{saved}");
+        assert_eq!(
+            (&refused["answer"], &refused["why"]),
+            (&json!("refused"), &json!(DAY_IS_SAVED))
+        );
+        assert_eq!(jen.balance("60100").await?, Decimal::from(0));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn two_phones_close_at_the_same_time(_app: Application) -> laravel::Result<()> {
+    // The row of the day is there after a cost, and not before.
+    for has_row in [false, true] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            if has_row {
+                let ice = jen.ice(shop_id).await?;
+                jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+            }
+            let other = with(evening.clone(), json!({ "drawer_now": "3,300" }));
+            let one = jen.seen("day.close", "day-key-1", evening).await;
+            let other = jen.seen("day.close", "day-key-2", other).await;
+            third.batch(HOLD_RECEIPTS).await?;
+            let (one, other, released) = tokio::join!(
+                jen.knock(&jen.owner, one),
+                jen.knock(&jen.owner, other),
+                finish_once_waited_for(&mut third, 2, ""),
+            );
+            released?;
+            let mut answers = [one, other].map(|answer| answer.json());
+            answers.sort_by_key(|answer| answer["answer"].to_string());
+            let [saved, refused] = &answers;
+            assert_eq!(
+                (&saved["answer"], &refused["answer"]),
+                (&json!("done"), &json!("refused"))
+            );
+            assert_eq!(refused["receipt"]["id"], saved["receipt"]["id"]);
+            let id = jen.id;
+            let days: Option<i64> =
+                db::query!("SELECT COUNT(*) FROM shop_days WHERE workspace_id = {id} AND state = 'saved' AND rev = 1")
+                    .scalar()
+                    .await?;
+            assert_eq!(days, Some(1));
+            jen.assert_the_evenings_fit().await
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn undo_of_a_cost_and_closing_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for undo_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let ice = jen.ice(shop_id).await?;
+            let receipt = jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+            let taken_back = jen
+                .seen("undo", &receipt, undo_body(&receipt, json!({}))["blanks"].clone())
+                .await;
+            let closing = jen.seen("day.close", "day-key-1", evening).await;
+            if undo_is_first {
+                let (undone, asked) = one_after_the_other(&jen, &mut third, taken_back, closing.clone()).await?;
+                assert_eq!(undone["answer"], "done", "{undone}");
+                assert_eq!(close_again(&jen, closing, &asked).await?, Decimal::from(-3_760));
+            } else {
+                let (saved, refused) = one_after_the_other(&jen, &mut third, closing, taken_back).await?;
+                assert_eq!(saved["answer"], "done", "{saved}");
+                assert_eq!(
+                    (&refused["answer"], &refused["why"]),
+                    (&json!("refused"), &json!(COST_IS_COUNTED))
+                );
+                assert_eq!(jen.balance("40100").await?, Decimal::from(-3_850));
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn first_numbers_and_closing_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for change_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let places = jen.places(&[("10100", "2,800")]).await?;
+            let start = with(jen.start_of_the_carinderia(shop_id).await?, json!({ "places": places }));
+            let change = jen.seen("start.numbers", "start-key-2", start).await;
+            let closing = jen.seen("day.close", "day-key-1", evening).await;
+            if change_is_first {
+                let (changed, asked) = one_after_the_other(&jen, &mut third, change, closing.clone()).await?;
+                assert_eq!(changed["answer"], "done", "{changed}");
+                // The drawer began with 100 more, so the shop sold 100 less.
+                assert_eq!(close_again(&jen, closing, &asked).await?, Decimal::from(-3_660));
+            } else {
+                let (saved, refused) = one_after_the_other(&jen, &mut third, closing, change).await?;
+                assert_eq!(saved["answer"], "done", "{saved}");
+                assert_eq!(refused["answer"], "refused", "{refused}");
+                assert_eq!(jen.balance("40100").await?, Decimal::from(-3_760));
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }

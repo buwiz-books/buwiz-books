@@ -84,22 +84,28 @@
 //! transaction, and the lock table has no room for a token for each.
 //!
 //! The door (`actions::door`) takes the level-0 guard, then the member row `FOR SHARE`, so that the role stays as it is
-//! until the save ends, then the action-key token of the action and its repeat key, and then the levels above. A cost
-//! takes the row of its shop `FOR NO KEY UPDATE` right after that token, so that two people who save the same cost at the
-//! same moment see each other, and then the level-2 token of the place that it was paid from. A shop takes the token
-//! `shops` of the workspace there, then its own row when it is changed, then the level-2 tokens of all places of the
-//! workspace, then the level-5 workspace mutex, because it can make accounts, and then the row of its income account
-//! `FOR SHARE`, so that the account stays active until the save ends. It uses a place only while it holds its token: when a
-//! place that it would use was made before it got the workspace row, it gives the level-2 tokens and that row back and
-//! takes them again once, with the new place, and is refused when that happens a second time. The
-//! removal of a member takes the `shops` token and then the rows of the shops that ask this person, after the member
-//! row. No other writer takes the row of a shop or the `shops` token. An Undo takes the action-key token of its receipt,
-//! whose ID is its repeat key, then the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5
-//! workspace row `FOR SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes
-//! the token of its own key and only reads, so it does not wait for the Undo. No other writer takes the row of a cost that
-//! is saved. A look at the door writes nothing and takes no
-//! lock on the workspace row, no token and no exclusive lock. A look of a cost takes the level-0 guard and the member row
-//! `FOR SHARE`, and a look of a shop takes these two and then the row of its income account `FOR SHARE`.
+//! until the save ends, then the action-key token of the action and its repeat key, then the row of a shop day `FOR
+//! UPDATE`, and then the levels above. A closing of a day, an Undo of a day, a cost that the drawer of its shop paid
+//! and an Undo of such a cost take that row. A save makes it when it is not there yet, so that two people who close the
+//! same day at the same moment see each other. A cost takes the row of its shop `FOR NO KEY UPDATE` right after these,
+//! so that two people who save the same cost at the same moment see each other, and then the level-2 token of the place
+//! that it was paid from. A closing of a day, the first numbers of a shop and an Undo of either take the row of the
+//! shop there in the same way, then the level-2 tokens of the places that they name, then the level-5 workspace mutex,
+//! because they can make accounts and read what a person owes in every shop, and then the level-9 token, because they
+//! can make people. A shop takes the token `shops` of the workspace there, then its own row when it is changed, then
+//! the level-2 tokens of all places of the workspace, then the level-5 workspace mutex, because it can make accounts,
+//! and then the row of its income account `FOR SHARE`, so that the account stays active until the save ends. It uses a
+//! place only while it holds its token: when a place that it would use was made before it got the workspace row, it
+//! gives the level-2 tokens and that row back and takes them again once, with the new place, and is refused when that
+//! happens a second time. The removal of a member takes the `shops` token and then the rows of the shops that ask this
+//! person, after the member row. No other writer takes the row of a shop or the `shops` token. An Undo takes the
+//! action-key token of its receipt, whose ID is its repeat key. An Undo of a cost takes then the row of the shop day,
+//! as above, the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5 workspace row `FOR
+//! SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes the token of its
+//! own key and only reads, so it does not wait for the Undo. No other writer takes the row of a cost that is saved. A
+//! look at the door writes nothing and takes no lock on the workspace row, no token and no exclusive lock. A look of a
+//! cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then the row
+//! of its income account `FOR SHARE`.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
 //! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three
