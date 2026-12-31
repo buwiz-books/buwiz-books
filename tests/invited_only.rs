@@ -3,12 +3,19 @@ use std::time::Duration;
 use app::http::handlers::auth::send_sign_in_code;
 use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use app::models::{EmailOtpCode, User};
+use laravel::cache;
 use laravel::db;
 use laravel::http::client;
 use laravel::mail::{self, MailFake};
 use laravel::task;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+
+#[path = "support/external_database.rs"]
+mod external_database;
+
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
 
 const FOUNDER: &str = "founder@books.test";
 const JEN: &str = "jen@books.test";
@@ -61,7 +68,12 @@ async fn wait_until(is_done: impl AsyncFn() -> laravel::Result<bool>) -> laravel
     .await?
 }
 
-/// Waits until `count` codes were emailed to the address and stored.
+/// Waits until no code is on its way to the address.
+async fn wait_for_the_end_of_the_send(email: &str) -> laravel::Result<()> {
+    wait_until(async || Ok(!cache::has(&format!("sign-in-code:{email}")).await?)).await
+}
+
+/// Waits until `count` codes were emailed to the address and stored, and the last send has ended.
 async fn wait_for_codes(email: &str, count: i64) -> laravel::Result<()> {
     wait_until(async || {
         let stored: Option<i64> = db::query!("SELECT count(*) FROM email_otp_codes WHERE email = {email}")
@@ -69,7 +81,8 @@ async fn wait_for_codes(email: &str, count: i64) -> laravel::Result<()> {
             .await?;
         Ok(stored == Some(count))
     })
-    .await
+    .await?;
+    wait_for_the_end_of_the_send(email).await
 }
 
 fn sent_codes(mail: &MailFake) -> Vec<String> {
@@ -231,23 +244,73 @@ async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> 
     Ok(())
 }
 
+/// Asks for a second code while the first one waits to be stored, and returns the emailed codes and the answer to the
+/// first of them.
+async fn ask_during_a_send(app: &Application, url: &str) -> laravel::Result<(Vec<String>, TestResponse)> {
+    let mail = mail::fake();
+    let mut colleague = PgConnection::connect(url).await?;
+    colleague
+        .batch("BEGIN; LOCK TABLE email_otp_codes IN SHARE ROW EXCLUSIVE MODE")
+        .await?;
+    ask_for_code(app, FOUNDER).await.assert_ok();
+    wait_until(async || Ok(sent_codes(&mail).len() == 1)).await?;
+
+    ask_for_code(app, FOUNDER).await.assert_ok();
+    // The same work as the request's own, awaited here to know that it has ended.
+    task::timeout(30.seconds(), send_sign_in_code(FOUNDER)).await??;
+    finish_once_waited_for(&mut colleague, 1, "SELECT 1").await?;
+    wait_for_codes(FOUNDER, 1).await?;
+    let codes = sent_codes(&mail);
+    let answer = verify_code(app, FOUNDER, &codes[0]).await;
+    Ok((codes, answer))
+}
+
+#[laravel::test]
+async fn a_request_during_a_send_gets_the_code_on_its_way(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app_with("code_on_its_way", &INVITED_ONLY).await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || ask_during_a_send(&app, &url).await)
+        .await;
+    external_database::drop_database(database).await?;
+
+    let (codes, answer) = outcome?;
+    assert_eq!(codes.len(), 1);
+    answer.assert_ok();
+    Ok(())
+}
+
 #[laravel::test(app = invited_only)]
-async fn two_requests_in_a_row_send_one_code(app: Application) -> laravel::Result<()> {
+async fn a_request_after_a_send_gets_a_new_code_at_once(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     app.freeze_time();
     User::factory().state(|user, _| user.email(JEN)).create().await?;
-    for _ in 0..2 {
+    for count in 1..=2 {
         ask_for_code(&app, JEN).await.assert_ok();
+        wait_for_codes(JEN, count).await?;
     }
-    wait_for_codes(JEN, 1).await?;
-    verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();
-
-    app.travel(46.seconds());
-    ask_for_code(&app, JEN).await.assert_ok();
-    wait_for_codes(JEN, 2).await?;
     let codes = sent_codes(&mail);
     assert_eq!(codes.len(), 2);
     verify_code(&app, JEN, &codes[1]).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test(app = invited_only)]
+async fn a_new_code_works_at_once_after_five_wrong_tries(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_time();
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    ask_for_code(&app, JEN).await.assert_ok();
+    wait_for_codes(JEN, 1).await?;
+    for _ in 0..5 {
+        assert!(!EmailOtpCode::redeem(JEN, "wrong").await?);
+    }
+    verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_status(422);
+
+    ask_for_code(&app, JEN).await.assert_ok();
+    wait_for_codes(JEN, 2).await?;
+    verify_code(&app, JEN, &sent_codes(&mail)[1]).await.assert_ok();
     Ok(())
 }
 
@@ -267,6 +330,7 @@ async fn an_invalid_address_is_an_error_on_the_field(app: Application) {
 async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_for(
     app: Application,
 ) -> laravel::Result<()> {
+    app.freeze_time();
     User::factory().state(|user, _| user.email(JEN)).create().await?;
     let mail = mail::fake();
     ask_for_code(&app, JEN).await.assert_ok();
@@ -276,18 +340,17 @@ async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_
     let outage = client::fake().with("api.resend.com/*", 503);
     assert!(send_sign_in_code(JEN).await.is_err());
     outage.assert_sent_count(1);
-    app.travel(46.seconds());
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;
     stranger.assert_ok();
     member.assert_ok();
     assert_eq!(stranger.json(), member.json());
     wait_until(async || Ok(outage.sent().len() == 2)).await?;
+    wait_for_the_end_of_the_send(JEN).await?;
     assert!(EmailOtpCode::is_usable(JEN).await?, "the last code still works");
     drop(outage);
 
     let mail = mail::fake();
-    app.travel(46.seconds());
     ask_for_code(&app, JEN).await.assert_ok();
     wait_for_codes(JEN, 2).await?;
     verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();

@@ -387,10 +387,7 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
-        // Longer than sending an email takes, and shorter than the page waits before it offers another code.
-        if cache::add(&format!("sign-in-code:{email}"), true, 45.seconds()).await? {
-            hand_over_sign_in_code(&email).await;
-        }
+        hand_over_sign_in_code(&email).await;
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
 
@@ -418,12 +415,21 @@ async fn hand_over_sign_in_code(email: &str) {
     }
 }
 
-/// Emails a sign-in code to an address that may get one.
+/// Emails a sign-in code to an address that may get one. While a code is on its way there, that one is enough.
 pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
     if !sign_up::may_get_code(email).await? {
         return Ok(());
     }
-    EmailOtpCode::send(email, EmailOtpMailable::new).await
+    let sending = format!("sign-in-code:{email}");
+    // The lifetime only counts when the server ends during the send.
+    if !cache::add(&sending, true, 45.seconds()).await? {
+        return Ok(());
+    }
+    let sent = EmailOtpCode::send(email, EmailOtpMailable::new).await;
+    let ended = cache::forget(&sending).await;
+    sent?;
+    ended?;
+    Ok(())
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
