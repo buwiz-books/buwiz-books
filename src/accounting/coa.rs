@@ -1203,6 +1203,45 @@ async fn build_preset_plan(
         }
     }
 
+    let unmapped_strict = mappings
+        .iter()
+        .filter(|m| has_strict_account(m) && mapped_account(m).is_none());
+    for spec in unmapped_strict.filter_map(|m| specs.iter().find(|s| s.number == m.account_number)) {
+        let passed_over = existing_accounts.iter().filter(|a| {
+            a.is_active
+                && a.account_type == spec.account_type
+                && a.account_number != spec.number
+                && comparable_name(&a.name) == comparable_name(spec.name)
+        });
+        for account in passed_over {
+            let Some(line) = specs
+                .iter()
+                .find(|s| s.number == account.account_number && s.account_type == account.account_type)
+            else {
+                continue;
+            };
+            let outcome = match resolved_spec_accounts.get(line.number) {
+                Some(PlannedAccountTarget::Existing(id)) if *id == account.id => "it is used for that".to_string(),
+                _ => format!("it does not count as {}", spec.name),
+            };
+            let own_account = match resolved_spec_accounts.get(spec.number) {
+                Some(PlannedAccountTarget::NewNumber(number)) => {
+                    format!(" {} gets its own account on {number}.", spec.name)
+                }
+                Some(PlannedAccountTarget::Existing(id)) => existing_accounts
+                    .iter()
+                    .find(|a| a.id == *id)
+                    .map(|a| format!(" {} uses {} ({}).", spec.name, a.name, a.account_number))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            warnings.push(format!(
+                "{} ({}) has the number that the template uses for {}, so {outcome}.{own_account}",
+                account.name, account.account_number, line.name
+            ));
+        }
+    }
+
     let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
         "SELECT code, tax_type, is_active
          FROM tax_codes

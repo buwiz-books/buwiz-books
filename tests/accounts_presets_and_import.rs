@@ -1600,3 +1600,54 @@ async fn the_preview_says_how_to_keep_an_account_with_a_similar_name(app: Applic
     );
     Ok(())
 }
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_names_an_account_that_has_the_number_of_another_line(app: Application) -> laravel::Result<()> {
+    let slug = "vat-on-withholding";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21200", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "Output VAT Payable (21200) has the number that the template uses for Expanded Withholding Tax Payable, so it is used for that. Output VAT Payable gets its own account on 21100."
+        ])
+    );
+
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET account_number = '21700' WHERE account_number = '21200'
+               AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["warnings"], json!([]));
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().all(|account| !account.contains("Output VAT")), "{added:?}");
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21700"));
+    assert_eq!(mapped_number(&mappings, "tax:withholding_tax_payable"), Some("21200"));
+
+    let slug = "draws-on-two-numbers";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Owner's Draw", "account_number": "30100", "account_type": "equity", "subtype": "owner_draw" },
+        { "name": "Owner's Draw", "account_number": "39000", "account_type": "equity", "subtype": "owner_draw" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "general_small_business").await;
+    assert!(
+        warns_about(
+            &preview,
+            "Owner's Draw (30100) has the number that the template uses for Owner's Capital, so it does not count as Owner's Draw. Owner's Draw uses Owner's Draw (39000)."
+        ),
+        "{preview}"
+    );
+    Ok(())
+}
