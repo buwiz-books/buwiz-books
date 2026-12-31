@@ -459,6 +459,45 @@ impl FinancialAccountService {
             }
         }
 
+        // Decided: a place of money that an open shop names as its drawer, its box or its GCash, or that has money lines,
+        // keeps its account and its currency, because the shop and its entries count on both. One that an open shop names
+        // stays active too, and money lines alone do not keep it active. The price is that the shop gives the place up
+        // first, and that a place with money on it stays on its account.
+        if repointing || changing_currency || deactivating {
+            let counts_money = repointing || changing_currency;
+            let reason: Option<String> = db::query!(
+                "SELECT reason FROM (
+                     SELECT 1 AS place, 'it is the drawer of a shop' AS reason FROM shops
+                     WHERE workspace_id = {workspace_id} AND drawer_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 2, 'a shop uses it as its box at home' FROM shops
+                     WHERE workspace_id = {workspace_id} AND box_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 3, 'a shop uses it as its GCash' FROM shops
+                     WHERE workspace_id = {workspace_id} AND gcash_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 4, 'the money of a shop is recorded on it' FROM money_lines
+                     WHERE workspace_id = {workspace_id} AND place_id = {financial_account_id} AND {counts_money}
+                 ) reasons
+                 ORDER BY place
+                 LIMIT 1"
+            )
+            .scalar()
+            .await?;
+            if let Some(reason) = reason {
+                return Err(laravel::Error::msg(if repointing {
+                    format!("Cannot repoint financial account while {reason}")
+                } else if deactivating && !changing_currency {
+                    format!("Cannot deactivate financial account while {reason}")
+                } else {
+                    format!("Cannot change the currency of a financial account while {reason}")
+                }));
+            }
+        }
+
         if changing_currency {
             let imported_currency: Option<String> = db::query!(
                 "SELECT item.currency_code

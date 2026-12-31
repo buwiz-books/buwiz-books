@@ -1,0 +1,279 @@
+//! The one way in for every change that a card makes. It checks in one order, and then the work, its entries and the
+//! receipt are one transaction.
+
+use laravel::db::DatabaseError;
+use laravel::http::StatusCode;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use super::cost_save::CostSave;
+use super::kinds::{Blanks, NeedsBlank};
+use super::receipts::{self, NewReceipt, Receipt};
+use super::shop_save::ShopSave;
+use super::{Action, Listed};
+use crate::accounting::PeriodCloseService;
+use crate::batch_item::refusal_message;
+use crate::lock_order::lock_action_key;
+use crate::migration::write_authority::assert_operational_write_allowed;
+use crate::models::{WorkspaceMember, WorkspaceRole};
+use crate::tenancy::with_workspace_context;
+
+/// One knock at the door.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Act {
+    pub action: String,
+    pub version: i32,
+    /// Made by the phone before it sends, so a second press books nothing.
+    pub repeat_key: String,
+    /// False only looks: the same checks and the same sum, and nothing is written.
+    pub save: bool,
+    /// The hash of what the person saw before they pressed Save.
+    #[serde(default)]
+    pub seen_hash: Option<String>,
+    pub blanks: Map<String, Value>,
+    #[serde(default)]
+    pub answers: Answers,
+}
+
+/// What the person answered to the questions of the door.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Answers {
+    /// The same thing is saved already, and this is another one.
+    pub another_one: bool,
+}
+
+/// All answers except `Done` write nothing.
+#[derive(Debug, Serialize)]
+#[serde(tag = "answer", rename_all = "snake_case")]
+pub(crate) enum Answer {
+    Ready {
+        #[serde(flatten)]
+        shown: Value,
+        seen_hash: String,
+    },
+    Done {
+        receipt: Receipt,
+    },
+    AlreadyDone {
+        receipt: Receipt,
+    },
+    AlreadyTakenBack {
+        receipt: Receipt,
+    },
+    NeedsBlank {
+        blanks: Vec<NeedsBlank>,
+    },
+    Question {
+        #[serde(flatten)]
+        question: Question,
+    },
+    Refused {
+        why: String,
+        /// What is saved under the same key.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        receipt: Option<Receipt>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "question", rename_all = "snake_case")]
+pub(crate) enum Question {
+    /// The answer is `another_one`.
+    AnotherOne { words: String },
+    /// The answer is the new `seen_hash`.
+    LookAgain {
+        words: String,
+        #[serde(flatten)]
+        shown: Value,
+        seen_hash: String,
+    },
+}
+
+/// What an action does behind the door. The door calls the functions in this order.
+pub(crate) trait Work: Sized {
+    type Plan: Plan;
+
+    /// The blanks as the action needs them. It looks only at their form.
+    fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>>;
+
+    /// Takes the locks that come after the token of the key, as `lock_order` says. Only for a save.
+    async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()>;
+
+    /// The words of the question whether this is the same thing again.
+    async fn same_again(&self, workspace_id: Uuid) -> laravel::Result<Option<String>>;
+
+    /// The day of what it writes in the books.
+    fn books_on(&self) -> Option<Date>;
+
+    /// Looks everything up and does the sum. An error is the reason of a refusal.
+    async fn plan(self, workspace_id: Uuid) -> laravel::Result<Self::Plan>;
+}
+
+pub(crate) trait Plan {
+    /// What the person sees before they press Save, as an object with `lines`.
+    fn shown(&self) -> Value;
+
+    async fn write(self, save: &Save) -> laravel::Result<Written>;
+}
+
+/// Whose save it is, and the receipt that it will have.
+pub(crate) struct Save {
+    pub workspace_id: Uuid,
+    pub actor_user_id: i64,
+    pub receipt_id: Uuid,
+}
+
+pub(crate) struct Written {
+    pub before: Option<Value>,
+    pub records: Value,
+}
+
+pub(crate) async fn knock(
+    workspace_id: Uuid,
+    actor_user_id: i64,
+    role: WorkspaceRole,
+    act: Act,
+) -> laravel::Result<Answer> {
+    let Some(action) = Action::find(&act.action, act.version) else {
+        laravel::abort!(422, "The app does not know this action. Reload the page and try again.");
+    };
+    if !(8..=120).contains(&act.repeat_key.len()) || !act.repeat_key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        laravel::abort!(
+            422,
+            "The repeat_key needs 8 to 120 letters, digits or signs, without spaces."
+        );
+    }
+    let listed = action.listed();
+    if let Some(unknown) = act
+        .blanks
+        .keys()
+        .find(|name| listed.blanks.iter().all(|blank| blank.name != *name))
+    {
+        laravel::abort!(422, "The action {} has no blank '{unknown}'", listed.name);
+    }
+
+    let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {
+        Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
+        Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
+    })
+    .await;
+    match answer {
+        Ok(answer) => Ok(answer),
+        // An error that has a status keeps it: no right, or a business that is being moved.
+        Err(error) if error.status() != StatusCode::INTERNAL_SERVER_ERROR => Err(error),
+        // The transaction is rolled back, so a refusal in the middle of the work leaves nothing either.
+        Err(error) => refusal_message(error).map(|why| Answer::Refused { why, receipt: None }),
+    }
+}
+
+async fn open<W: Work>(
+    workspace_id: Uuid,
+    actor_user_id: i64,
+    role: WorkspaceRole,
+    listed: &'static Listed,
+    act: &Act,
+) -> laravel::Result<Answer> {
+    // Decided: the member and the role are held until the save ends, and a look takes these two shared locks too, so that
+    // it gives the same answer as a save. The price is that it waits while a move from another program changes its state,
+    // or while the role of this member changes.
+    assert_operational_write_allowed(workspace_id).await?;
+    if let Err(error) = WorkspaceMember::hold_role(workspace_id, actor_user_id, role).await {
+        if error.is::<DatabaseError>() {
+            return Err(error);
+        }
+        laravel::abort!(403, "{error}");
+    }
+
+    if !listed.who.includes(role) {
+        laravel::abort!(403, "Your role can not do this: {}", listed.words);
+    }
+
+    let blanks = match Blanks::fill(listed.blanks, &act.blanks) {
+        Ok(blanks) => blanks,
+        Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
+    };
+    let work = match W::read(&blanks) {
+        Ok(work) => work,
+        Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
+    };
+
+    // Decided: only a save takes the token of the key, the locks of the work and the workspace row. A look reads what is
+    // committed, so it does not wait behind a long import. The price is that a look can be old by the time of the save,
+    // which checks everything again and then asks.
+    if act.save {
+        lock_action_key(workspace_id, &format!("{}:{}", listed.name, act.repeat_key)).await?;
+    }
+    let request_hash = receipts::request_hash(listed, &blanks)?;
+    if let Some(receipt) = receipts::find(workspace_id, listed.name, &act.repeat_key).await? {
+        return Ok(if receipt.request_hash != request_hash {
+            Answer::Refused {
+                why: "This was saved before, with other values. Nothing was changed.".into(),
+                receipt: Some(receipt),
+            }
+        } else if receipt.is_taken_back {
+            Answer::AlreadyTakenBack { receipt }
+        } else {
+            Answer::AlreadyDone { receipt }
+        });
+    }
+    if act.save {
+        work.hold(workspace_id).await?;
+    }
+    if !act.answers.another_one
+        && let Some(words) = work.same_again(workspace_id).await?
+    {
+        let question = Question::AnotherOne { words };
+        return Ok(Answer::Question { question });
+    }
+
+    if let Some(day) = work.books_on() {
+        if act.save {
+            PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
+        }
+        if let Some(closed) = PeriodCloseService::closed_through(workspace_id).await?
+            && day <= closed
+        {
+            let why =
+                format!("The books are closed until {closed}. Choose a later day, or ask the person who closed them.");
+            return Ok(Answer::Refused { why, receipt: None });
+        }
+    }
+
+    let plan = work.plan(workspace_id).await?;
+    let shown = plan.shown();
+    let seen_hash = receipts::hash(&(&request_hash, &shown))?;
+    if !act.save {
+        return Ok(Answer::Ready { shown, seen_hash });
+    }
+
+    // Decided: a save without a `seen_hash` counts as not looked at, so it is asked and not saved. The price is that a
+    // program has to look first, too.
+    if act.seen_hash.as_ref() != Some(&seen_hash) {
+        let question = Question::LookAgain {
+            words: "This is not what you saw before. Look at it, and save again.".into(),
+            shown,
+            seen_hash,
+        };
+        return Ok(Answer::Question { question });
+    }
+
+    let save = Save {
+        workspace_id,
+        actor_user_id,
+        receipt_id: str::uuid(),
+    };
+    let Written { before, records } = plan.write(&save).await?;
+    let receipt = NewReceipt {
+        id: save.receipt_id,
+        repeat_key: &act.repeat_key,
+        request_hash: &request_hash,
+        blanks: &blanks,
+        before,
+        records,
+    };
+    let receipt = receipts::write(workspace_id, actor_user_id, listed, receipt).await?;
+    Ok(Answer::Done { receipt })
+}

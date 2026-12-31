@@ -83,6 +83,20 @@
 //! Import and migration commits do not take it: they create thousands of keyed journals in one
 //! transaction, and the lock table has no room for a token for each.
 //!
+//! The door (`actions::door`) takes the level-0 guard, then the member row `FOR SHARE`, so that the role stays as it is
+//! until the save ends, then the action-key token of the action and its repeat key, and then the levels above. A cost
+//! takes the row of its shop `FOR NO KEY UPDATE` right after that token, so that two people who save the same cost at the
+//! same moment see each other, and then the level-2 token of the place that it was paid from. A shop takes the token
+//! `shops` of the workspace there, then its own row when it is changed, then the level-2 tokens of all places of the
+//! workspace, then the level-5 workspace mutex, because it can make accounts, and then the row of its income account
+//! `FOR SHARE`, so that the account stays active until the save ends. It uses a place only while it holds its token: when a
+//! place that it would use was made before it got the workspace row, it gives the level-2 tokens and that row back and
+//! takes them again once, with the new place, and is refused when that happens a second time. The
+//! removal of a member takes the `shops` token and then the rows of the shops that ask this person, after the member
+//! row. No other writer takes the row of a shop or the `shops` token. A look at the door writes nothing and takes no
+//! lock on the workspace row, no token and no exclusive lock. A look of a cost takes the level-0 guard and the member row
+//! `FOR SHARE`, and a look of a shop takes these two and then the row of its income account `FOR SHARE`.
+//!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
 //! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three
 //! writers take `statement-bridge:{workspace}:{file hash}` right after the level-1 extraction row and before the level-2
@@ -213,6 +227,20 @@ pub(crate) async fn lock_action_keys(workspace_id: Uuid, keys: &[&str]) -> larav
     for token in tokens {
         db::query!("SELECT pg_advisory_xact_lock({token})").statement().await?;
     }
+    Ok(())
+}
+
+fn shops_lock_key(workspace_id: Uuid) -> i64 {
+    let mut bytes = b"books.shops.v1\0".to_vec();
+    bytes.extend_from_slice(workspace_id.as_bytes());
+    let digest = Sha256::digest(bytes);
+    i64::from_be_bytes(digest[..8].try_into().expect("sha256 digest has eight bytes"))
+}
+
+/// Makes the saves of the shops of a workspace run one after another, because they share accounts and places.
+pub(crate) async fn lock_shops(workspace_id: Uuid) -> laravel::Result<()> {
+    let key = shops_lock_key(workspace_id);
+    db::query!("SELECT pg_advisory_xact_lock({key})").statement().await?;
     Ok(())
 }
 

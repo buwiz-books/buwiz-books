@@ -1,5 +1,6 @@
 pub mod account_activity;
 pub mod accounts;
+pub mod acts;
 pub mod ai_connection_tests;
 pub mod ai_connections;
 pub mod ai_defaults;

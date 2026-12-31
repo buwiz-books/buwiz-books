@@ -19,6 +19,16 @@ impl PeriodCloseService {
         Ok(())
     }
 
+    /// The day until which the books are closed. A caller that writes takes `lock_workspace_for_share` first, so that the
+    /// day stays as it is until the transaction ends.
+    pub(crate) async fn closed_through(workspace_id: Uuid) -> laravel::Result<Option<Date>> {
+        let closed_through: Option<Option<Date>> =
+            db::query!("SELECT books_closed_through FROM workspaces WHERE id = {workspace_id}")
+                .scalar()
+                .await?;
+        Ok(closed_through.flatten())
+    }
+
     /// Centralized period-lock guard. Selects the workspace row `FOR SHARE` inside the active
     /// transaction so a concurrent period close cannot race a posting/amendment.
     pub async fn assert_date_open(workspace_id: Uuid, date: Date) -> laravel::Result<()> {

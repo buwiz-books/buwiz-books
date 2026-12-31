@@ -54,6 +54,11 @@ fn body(version_id: &Value) -> Value {
         "to_currency": "PHP",
         "rate": "56",
         "effective_date": "2026-11-10",
+        "action": "shop.save",
+        "version": 1,
+        "repeat_key": "write-routes",
+        "save": true,
+        "blanks": {},
     })
 }
 

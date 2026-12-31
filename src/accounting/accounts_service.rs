@@ -5,7 +5,9 @@ use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::money::normalize_currency;
-use crate::accounting::{PeriodCloseService, is_cash_account};
+use crate::accounting::{CategoryResolver, PeriodCloseService, is_cash_account};
+use crate::actions::kinds::name_key;
+use crate::batch_item::SAVED_AT_THE_SAME_TIME;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
 use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
@@ -120,6 +122,10 @@ pub fn expected_account_type_for_mapping(mapping_type: &str, source_key: &str) -
         ("core", "default_revenue") => Some("revenue"),
         ("core", "default_cogs") => Some("cost_of_revenue"),
         ("core", "default_expense") => Some("expense"),
+        ("core", "box_at_home" | "gcash") => Some("asset"),
+        ("core", "helpers_pay") => Some("expense"),
+        ("core", "drawer_gap") => Some("other_expense"),
+        ("core", "customer_deposits" | "borrowed") => Some("liability"),
         ("core" | "fx", "fx_gain") => Some("other_income"),
         ("core" | "fx", "fx_loss") => Some("other_expense"),
         ("tax", "input_vat" | "cwt_receivable" | "withholding_tax_receivable") => Some("asset"),
@@ -199,6 +205,41 @@ impl AccountService {
         assert_operational_write_allowed(workspace_id).await?;
         input.subtype = normalize_subtype(input.subtype.as_deref());
         Self::create_unchecked(workspace_id, input).await
+    }
+
+    /// Makes an account with the first free number from `first_number` on.
+    pub(crate) async fn create_with_next_number(
+        workspace_id: Uuid,
+        first_number: u32,
+        name: &str,
+        account_type: &str,
+        subtype: &str,
+    ) -> laravel::Result<Account> {
+        // Two accounts that are made at the same moment would get the same number.
+        lock_workspace_no_key_update(workspace_id).await?;
+        let numbers: Vec<String> =
+            db::query!("SELECT account_number FROM accounts WHERE workspace_id = {workspace_id}")
+                .select_as()
+                .await?;
+        let used: HashSet<String> = numbers.into_iter().collect();
+        let account_number = (first_number..)
+            .map(|number| number.to_string())
+            .find(|number| !used.contains(number))
+            .ok_or_else(|| laravel::Error::msg("There is no free account number"))?;
+        let input = CreateAccountInput {
+            parent_id: None,
+            account_number,
+            name: name.to_string(),
+            account_type: account_type.to_string(),
+            subtype: Some(subtype.to_string()),
+            currency_code: None,
+            description: None,
+            bir_income_category: None,
+            vat_classification: None,
+            is_vat_exempt: false,
+            default_atc_code: None,
+        };
+        Self::create(workspace_id, input).await
     }
 
     pub(crate) async fn create_with_migration_authority(
@@ -684,8 +725,9 @@ impl AccountService {
         Self::set_active(workspace_id, account_id, false).await
     }
 
-    /// Refuses a system account, and an account that a `category_mappings` row or an active financial account uses.
-    /// The row lock comes first, so that the check sees a financial account that is activated at the same moment.
+    /// Refuses a system account, and an account that a `category_mappings` row, an active financial account or an open shop
+    /// uses. The row lock comes first, so that the check sees a financial account that is activated, or a shop that is
+    /// saved, at the same moment.
     async fn check_can_deactivate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<()> {
         let is_system: Option<bool> = db::query!(
             "SELECT is_system
@@ -740,6 +782,21 @@ impl AccountService {
         if let Some(name) = financial_account {
             return Err(laravel::Error::msg(format!(
                 "The financial account '{name}' uses this account, so it stays active"
+            )));
+        }
+
+        let shop: Option<String> = db::query!(
+            "SELECT name
+             FROM shops
+             WHERE workspace_id = {workspace_id} AND income_account_id = {account_id} AND closed_on IS NULL
+             ORDER BY name
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        if let Some(name) = shop {
+            return Err(laravel::Error::msg(format!(
+                "The shop '{name}' uses this account for its income, so it stays active"
             )));
         }
 
@@ -885,7 +942,124 @@ impl AccountService {
 
 pub struct CategoryMappingService;
 
+/// An account that the app finds by its `core` mapping, and how to make it when the business has none.
+#[derive(Debug)]
+pub(crate) struct MappedAccount {
+    pub source_key: &'static str,
+    pub name: &'static str,
+    pub account_type: &'static str,
+    pub subtype: &'static str,
+    pub first_number: u32,
+}
+
 impl CategoryMappingService {
+    /// The account of a `core` mapping, or nothing when there is no such mapping. A mapping to an inactive account, or to
+    /// one of another type, is an error.
+    pub(crate) async fn find_account(workspace_id: Uuid, source_key: &str) -> laravel::Result<Option<Account>> {
+        let is_mapped: Option<i64> = db::query!(
+            "SELECT 1::BIGINT FROM category_mappings
+             WHERE workspace_id = {workspace_id} AND mapping_type = 'core' AND source_key = {source_key}"
+        )
+        .scalar()
+        .await?;
+        if is_mapped.is_none() {
+            return Ok(None);
+        }
+        let expected_type = expected_account_type_for_mapping("core", source_key);
+        CategoryResolver::resolve(workspace_id, "core", source_key, expected_type.as_slice())
+            .await
+            .map(Some)
+    }
+
+    /// The account of a `core` mapping, or else the one that has the name, or nothing.
+    ///
+    /// Decided: the mapping comes first, then the one active account of that type that has the name already, by the rule
+    /// of the import for names, so that no second account with the same name is made. When two have it, nobody knows which
+    /// one was meant, and it is refused. The price is that an account that a person made for something else is taken when
+    /// it has the name. They can point the mapping at another one.
+    pub(crate) async fn find_account_to_use(
+        workspace_id: Uuid,
+        wanted: &MappedAccount,
+    ) -> laravel::Result<Option<Account>> {
+        if let Some(account) = Self::find_account(workspace_id, wanted.source_key).await? {
+            return Ok(Some(account));
+        }
+        let account_type = wanted.account_type;
+        let mut named: Vec<Account> = db::query!(
+            "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                    currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                    is_vat_exempt, default_atc_code, created_at, updated_at
+             FROM accounts
+             WHERE workspace_id = {workspace_id} AND account_type = {account_type} AND is_active"
+        )
+        .select_as()
+        .await?;
+        named.retain(|account| name_key(&account.name) == name_key(wanted.name));
+        if named.len() > 1 {
+            return Err(laravel::Error::msg(format!(
+                "More than one account is called {}. Give all but one of them another name first.",
+                wanted.name
+            )));
+        }
+        Ok(named.pop())
+    }
+
+    /// The account of a `core` mapping. Without a mapping it maps the account `known_id` that was found for it, or a new
+    /// one. The caller holds the workspace since it looked for the account.
+    pub(crate) async fn map_or_make_account(
+        workspace_id: Uuid,
+        wanted: &MappedAccount,
+        known_id: Option<Uuid>,
+    ) -> laravel::Result<Account> {
+        if let Some(account) = Self::find_account(workspace_id, wanted.source_key).await? {
+            return Ok(account);
+        }
+        let account = match known_id {
+            Some(account_id) => {
+                // The row lock holds back a deactivation of the account until the mapping is saved.
+                let held: Option<Account> = db::query!(
+                    "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                            currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                            is_vat_exempt, default_atc_code, created_at, updated_at
+                     FROM accounts
+                     WHERE workspace_id = {workspace_id} AND id = {account_id} AND is_active
+                     FOR SHARE"
+                )
+                .select_one_as()
+                .await?;
+                held.ok_or_else(|| laravel::Error::msg(SAVED_AT_THE_SAME_TIME))?
+            }
+            None => {
+                AccountService::create_with_next_number(
+                    workspace_id,
+                    wanted.first_number,
+                    wanted.name,
+                    wanted.account_type,
+                    wanted.subtype,
+                )
+                .await?
+            }
+        };
+        let (mapping_id, account_id, source_key) = (str::uuid(), account.id, wanted.source_key);
+        db::query!(
+            "INSERT INTO category_mappings (id, workspace_id, mapping_type, source_key, account_id)
+             VALUES ({mapping_id}, {workspace_id}, 'core', {source_key}, {account_id})"
+        )
+        .insert()
+        .await?;
+        CategoryMappingUpdated {
+            workspace_id,
+            mapping_id,
+            mapping_type: "core".into(),
+            source_key: source_key.into(),
+            account_id,
+            occurred_at: now_iso8601(),
+        }
+        .dispatch()
+        .await?;
+        Ok(account)
+    }
+
     pub async fn list(workspace_id: Uuid) -> laravel::Result<Vec<CategoryMapping>> {
         db::query!(
             "SELECT id, workspace_id, mapping_type, source_key, account_id, tax_code_id,
