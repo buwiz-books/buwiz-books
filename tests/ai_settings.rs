@@ -1738,6 +1738,24 @@ async fn a_limit_that_is_left_out_keeps_its_value_and_null_removes_it(app: Appli
 }
 
 #[laravel::test]
+async fn the_budget_for_a_month_is_rounded_before_its_range_is_checked(app: Application) -> laravel::Result<()> {
+    let owner = make_user("Owner", "owner@ai-month.test").await?;
+    create_workspace(&app, &owner, "ai-month").await;
+    for (amount, status) in [("9999999999.994", 200), ("9999999999.995", 422)] {
+        let saved = app
+            .patch("/w/ai-month/ai")
+            .acting_as(&owner)
+            .json(json!({ "monthly_budget_usd": amount }))
+            .await;
+        saved.assert_status(status);
+        if status == 200 {
+            assert_eq!(saved.json()["budget"]["monthly_budget_usd"], "9999999999.99");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_new_key_clears_the_badges_of_its_models(app: Application) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-new-key.test").await?;
     let ws_id = create_workspace(&app, &owner, "ai-new-key").await;

@@ -267,7 +267,7 @@ it('shows a cancelled reconciliation for reading only', () => {
     expect(page.text()).not.toContain('Import Statement CSV');
 });
 
-it('offers the approval of a match only while the chat is open', () => {
+it('offers the approval of a match with the chat open and closed', () => {
     const line: StatementLineItem = {
         id: 'line-1',
         reconciliation_id: 'rec-1',
@@ -281,7 +281,7 @@ it('offers the approval of a match only while the chat is open', () => {
         chat.chat_open = chatOpen;
         const text = mount(<ReconciliationsShow reconciliation={open} />).text();
         expect(text).toContain('Confirm & next');
-        expect(text.includes('Preview & approve match')).toBe(chatOpen);
+        expect(text).toContain('Preview & approve match');
     }
     chat.chat_open = true;
 });

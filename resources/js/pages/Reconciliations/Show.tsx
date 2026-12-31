@@ -91,7 +91,7 @@ function formatPeriodLabel(start: string, end: string): string {
 }
 
 export default function ReconciliationsShow({ reconciliation, comments = [] }: ReconciliationsShowProps) {
-    const { auth, workspace, chat_open: chatOpen } = usePage<SharedProps>().props;
+    const { auth, workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
 
     const slug = workspace?.slug ?? 'default';
@@ -1637,7 +1637,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                             isBusy={isBusy}
                                             onConfirmMatch={(slId, jlId) => void handleMatchPair(slId, jlId)}
                                             onUnmatch={(matchId) => void handleUnmatch(matchId)}
-                                            workspaceSlug={chatOpen ? slug : undefined}
+                                            workspaceSlug={slug}
                                             gatedReceiptsByStatementLine={gatedReceiptsByStatementLine}
                                             onGatedReceiptSaved={(receipt) =>
                                                 setGatedReceiptsByStatementLine((prev) => ({

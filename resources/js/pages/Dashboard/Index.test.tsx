@@ -17,10 +17,10 @@ vi.mock('@/hooks/useWorkspaceRealtime', () => ({ useWorkspaceRealtime: () => ({ 
 vi.mock('@/components/assistant/api', () => ({ useAssistantSource: () => undefined }));
 vi.mock('@/components/assistant/ExceptionsStrip', () => ({ ExceptionsStrip: strip }));
 
-it('asks for the items to review only while the chat is open', () => {
+it('asks for the items to review with the chat open and closed', () => {
     for (const open of [true, false]) {
         page.chat_open = open;
         renderToStaticMarkup(<DashboardIndex {...({} as Parameters<typeof DashboardIndex>[0])} />);
-        expect(strip).toHaveBeenLastCalledWith({ slug: 'acme', enabled: open }, undefined);
+        expect(strip).toHaveBeenLastCalledWith({ slug: 'acme', enabled: true }, undefined);
     }
 });

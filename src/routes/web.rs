@@ -148,10 +148,7 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.get("/ai", ai_settings::show);
-            route
-                .prefix("/assistant")
-                .middleware(require_open_chat)
-                .group(assistant_routes);
+            route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);
@@ -403,7 +400,30 @@ async fn throttle_by_network(
         .await
 }
 
+/// The review list of the overview and the approval of a bank match have their addresses here too. They work
+/// without the chat.
 fn assistant_routes(route: &mut Router) {
+    route.get("/exceptions", crate::http::handlers::assistant_exceptions::index);
+    route.post(
+        "/reconciliation-match-preview",
+        crate::http::handlers::assistant_reconciliation_preview::store,
+    );
+    route.post(
+        "/reconciliation-match-preview/{review_id}/approve",
+        crate::http::handlers::assistant_reconciliation_preview::approve,
+    );
+    route.post(
+        "/reconciliation-match-receipts/{receipt_id}/unmatch-preview",
+        crate::http::handlers::assistant_reconciliation_preview::unmatch_preview,
+    );
+    route.post(
+        "/reconciliation-unmatch/{review_id}/approve",
+        crate::http::handlers::assistant_reconciliation_preview::approve_unmatch,
+    );
+    route.middleware(require_open_chat).group(chat_routes);
+}
+
+fn chat_routes(route: &mut Router) {
     route.get("/operations", crate::http::handlers::assistant_operations::index);
     route.post("/messages", crate::http::handlers::assistant::store);
     route.get("/threads", crate::http::handlers::assistant_threads::index);
@@ -426,7 +446,6 @@ fn assistant_routes(route: &mut Router) {
         "/memories/{memory_id}",
         crate::http::handlers::assistant_memories::destroy,
     );
-    route.get("/exceptions", crate::http::handlers::assistant_exceptions::index);
     route.post(
         "/draft-journal-preview",
         crate::http::handlers::assistant_draft_preview::store,
@@ -442,22 +461,6 @@ fn assistant_routes(route: &mut Router) {
     route.post(
         "/draft-journal-discard/{review_id}/approve",
         crate::http::handlers::assistant_draft_preview::approve_discard,
-    );
-    route.post(
-        "/reconciliation-match-preview",
-        crate::http::handlers::assistant_reconciliation_preview::store,
-    );
-    route.post(
-        "/reconciliation-match-preview/{review_id}/approve",
-        crate::http::handlers::assistant_reconciliation_preview::approve,
-    );
-    route.post(
-        "/reconciliation-match-receipts/{receipt_id}/unmatch-preview",
-        crate::http::handlers::assistant_reconciliation_preview::unmatch_preview,
-    );
-    route.post(
-        "/reconciliation-unmatch/{review_id}/approve",
-        crate::http::handlers::assistant_reconciliation_preview::approve_unmatch,
     );
     route.get("/runs", crate::http::handlers::assistant_runs::index);
     route.post("/runs", crate::http::handlers::assistant_runs::store);

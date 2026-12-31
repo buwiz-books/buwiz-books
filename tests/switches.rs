@@ -54,9 +54,9 @@ async fn a_closed_chat_sends_nothing(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test(app = without_chat)]
-async fn a_closed_chat_closes_every_address_of_the_assistant(app: Application) -> laravel::Result<()> {
+async fn a_closed_chat_closes_only_its_own_addresses(app: Application) -> laravel::Result<()> {
     let owner = open_shop(&app).await?;
-    for path in ["threads", "exceptions", "runs", "operations"] {
+    for path in ["threads", "runs", "memories", "operations"] {
         let refused = app
             .get(format!("/w/carinderia/assistant/{path}"))
             .acting_as(&owner)
@@ -65,13 +65,23 @@ async fn a_closed_chat_closes_every_address_of_the_assistant(app: Application) -
         refused.assert_status(404);
         assert_eq!(refused.json()["message"], "The chat is not open on this server.");
     }
-    let refused = app
-        .post("/w/carinderia/assistant/threads")
+    for path in ["threads", "runs", "tokens", "draft-journal-preview"] {
+        let refused = app
+            .post(format!("/w/carinderia/assistant/{path}"))
+            .acting_as(&owner)
+            .json(json!({}))
+            .await;
+        refused.assert_status(404);
+        assert_eq!(refused.json()["message"], "The chat is not open on this server.");
+    }
+
+    let to_review = app
+        .get("/w/carinderia/assistant/exceptions")
         .acting_as(&owner)
-        .json(json!({}))
+        .header("Accept", "application/json")
         .await;
-    refused.assert_status(404);
-    assert_eq!(refused.json()["message"], "The chat is not open on this server.");
+    to_review.assert_status(200);
+    assert_eq!(to_review.json()["total_count"], 0);
     app.assert_database_count("assistant_threads", 0).await;
     Ok(())
 }

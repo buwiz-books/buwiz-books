@@ -276,8 +276,8 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
     let changes_budget = payload.monthly_budget_usd.is_some();
     let budget = match payload.monthly_budget_usd.flatten().as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(value) if (0.0..10_000_000_000.0).contains(&value) => Some(raw.to_string()),
+        Some(raw) => match raw.parse::<Decimal>().map(|value| value.round(2)) {
+            Ok(value) if value >= Decimal::from(0) && value < Decimal::from(10_000_000_000_i64) => Some(value),
             _ => laravel::abort!(422, "Monthly budget must be a non-negative amount in USD."),
         },
     };

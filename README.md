@@ -215,7 +215,7 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | `BOOKS_SIGN_UP` | `open` lets anyone create an account and workspaces | Only invited people can create an account |
 | `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00. The lowest limit holds | `5` |
 | `BOOKS_AI_BUSINESS_DAILY_MAX_USD` | The most that the AI may cost one workspace in one day, whatever its admins type in the AI settings | `1.00` |
-| `BOOKS_ASSISTANT_CHAT` | `true` opens the chat, `false` closes it. It is open on a local machine | Closed |
+| `BOOKS_ASSISTANT_CHAT` | `true` opens the chat, `false` closes it: its messages, threads, runs, memories, reports, name search and draft entries. The items to review on the overview and the approval of a bank match work either way. It is open on a local machine | Closed |
 | `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |
 | `BOOKS_ASSISTANT_DRAFT_WRITES` | `true` lets the chat save drafts and matches after an approval | Off |
 | `BOOKS_ACTIVITY_PILOT` | `true` tries unreleased chat activities. It only works on a local machine | Off |
