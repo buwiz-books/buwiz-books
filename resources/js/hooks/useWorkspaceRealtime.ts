@@ -60,6 +60,8 @@ export function useWorkspaceRealtime(options: UseWorkspaceRealtimeOptions = {}) 
         router.reload({
             ...(only && only.length > 0 ? { only } : {}),
             preserveUrl: true,
+            // The server remembers the business that the person opened last, and nobody opened this.
+            headers: { 'X-Live-Update': 'true' },
         });
     }, [reloadPropsKey]);
 
