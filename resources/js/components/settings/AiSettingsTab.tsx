@@ -590,13 +590,13 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         {settings.models.map((model) => (
                             <li key={model.id} className="space-y-2 px-6 py-3">
                                 <div className="flex flex-wrap items-center gap-3">
-                                    <div className="min-w-0 flex-1">
+                                    <div className="min-w-full flex-1 sm:min-w-0">
                                         <p
                                             className={`truncate text-sm font-semibold ${model.enabled ? 'text-slate-900 dark:text-white' : 'text-slate-400 line-through'}`}
                                         >
                                             {model.display_name || model.model_id}
                                         </p>
-                                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                                        <p className="text-xs break-words text-slate-500 dark:text-slate-400">
                                             {connectionsById.get(model.connection_id)?.label} ·{' '}
                                             <span className="font-mono">{model.model_id}</span>
                                             {model.input_price_per_mtok && model.output_price_per_mtok
