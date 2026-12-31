@@ -99,7 +99,7 @@ pub(crate) trait Work: Sized {
     /// The blanks as the action needs them. It looks only at their form.
     fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>>;
 
-    /// Takes the locks that come after the token of the key, as `lock_order` says.
+    /// Takes the locks that come after the token of the key, as `lock_order` says. Only for a save.
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()>;
 
     /// The words of the question whether this is the same thing again.
@@ -201,7 +201,12 @@ async fn open<W: Work>(
     };
 
     // 4. Did it come before? First the key, then the same thing again.
-    lock_action_key(workspace_id, &format!("{}:{}", listed.name, act.repeat_key)).await?;
+    // Decided: only a save takes the token of the key and the locks of the work. A look reads what is committed, so it
+    // does not wait behind a long import. The price is that a look can be old by the time of the save, which checks
+    // everything again and then asks.
+    if act.save {
+        lock_action_key(workspace_id, &format!("{}:{}", listed.name, act.repeat_key)).await?;
+    }
     let request_hash = receipts::request_hash(listed, &blanks)?;
     if let Some(receipt) = receipts::find(workspace_id, listed.name, &act.repeat_key).await? {
         return Ok(if receipt.request_hash != request_hash {
@@ -215,7 +220,9 @@ async fn open<W: Work>(
             Answer::AlreadyDone { receipt }
         });
     }
-    work.hold(workspace_id).await?;
+    if act.save {
+        work.hold(workspace_id).await?;
+    }
     if !act.answers.another_one
         && let Some(words) = work.same_again(workspace_id).await?
     {

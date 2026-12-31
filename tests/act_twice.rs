@@ -221,6 +221,21 @@ async fn move_box_and_gcash(jen: &Business) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Leaves "10950" as the only account that is called GCash, without a mapping.
+async fn forget_gcash(jen: &Business) -> laravel::Result<()> {
+    let id = jen.id;
+    db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = 'gcash'")
+        .delete()
+        .await?;
+    db::query!(
+        "UPDATE accounts SET name = CASE account_number WHEN '10950' THEN 'GCash' ELSE 'Old GCash' END
+         WHERE workspace_id = {id} AND account_number IN ('10950', '10120')"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
 /// Holds up a save at the workspace row, and makes a place on the account with this number.
 fn make_place(jen: &Business, place_id: Uuid, number: &str, kind: &str) -> String {
     format!(
@@ -236,31 +251,38 @@ fn make_place(jen: &Business, place_id: Uuid, number: &str, kind: &str) -> Strin
 async fn a_place_that_is_made_during_a_save_of_the_shop_is_held_before_it_is_used(
     _app: Application,
 ) -> laravel::Result<()> {
-    in_own_database(async |jen, _, mut third| {
-        move_box_and_gcash(&jen).await?;
-        let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
-        let place_id = str::uuid();
-        let make = make_place(&jen, place_id, "10950", "ewallet");
-        third.batch(&format!("BEGIN; {make}")).await?;
-        let (asked, made) = tokio::join!(
-            jen.knock(&jen.owner, body.clone()),
-            finish_once_waited_for(&mut third, 1, "")
-        );
-        made?;
-        // The second round has the new place, which the person did not see yet.
-        let asked = asked.json();
-        assert_eq!(asked["question"], "look_again", "{asked}");
-        let mut again = body;
-        again["seen_hash"] = asked["seen_hash"].clone();
-        let saved = jen.knock(&jen.owner, again).await.json();
-        assert_eq!(saved["answer"], "done", "{saved}");
-        let gcash: Option<Uuid> = db::query!("SELECT gcash_place_id FROM shops WHERE name = 'Night Food'")
-            .scalar()
-            .await?;
-        assert_eq!(gcash, Some(place_id));
-        Ok(())
-    })
-    .await
+    // The account of GCash is found by its mapping, or by its name.
+    for is_mapped in [true, false] {
+        in_own_database(async |jen, _, mut third| {
+            move_box_and_gcash(&jen).await?;
+            if !is_mapped {
+                forget_gcash(&jen).await?;
+            }
+            let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
+            let place_id = str::uuid();
+            let make = make_place(&jen, place_id, "10950", "ewallet");
+            third.batch(&format!("BEGIN; {make}")).await?;
+            let (asked, made) = tokio::join!(
+                jen.knock(&jen.owner, body.clone()),
+                finish_once_waited_for(&mut third, 1, "")
+            );
+            made?;
+            // The second round has the new place, which the person did not see yet.
+            let asked = asked.json();
+            assert_eq!(asked["question"], "look_again", "{asked}");
+            let mut again = body;
+            again["seen_hash"] = asked["seen_hash"].clone();
+            let saved = jen.knock(&jen.owner, again).await.json();
+            assert_eq!(saved["answer"], "done", "{saved}");
+            let gcash: Option<Uuid> = db::query!("SELECT gcash_place_id FROM shops WHERE name = 'Night Food'")
+                .scalar()
+                .await?;
+            assert_eq!(gcash, Some(place_id));
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[laravel::test]
@@ -317,6 +339,63 @@ async fn a_second_place_that_is_made_during_a_save_of_the_shop_refuses_it(_app: 
         assert_eq!(answer["why"], "Someone else was saving at the same time. Try again.");
         let [shops, places, accounts, locations, receipts] = before;
         assert_eq!(jen.setup().await?, [shops, places + 2, accounts, locations, receipts]);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_account_that_is_deactivated_during_a_save_is_not_taken_by_its_name(
+    _app: Application,
+) -> laravel::Result<()> {
+    in_own_database(async |jen, _, mut third| {
+        let id = jen.id;
+        db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = 'helpers_pay'")
+            .delete()
+            .await?;
+        let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
+        let before = jen.setup().await?;
+        third
+            .batch("BEGIN; UPDATE accounts SET is_active = FALSE WHERE name = 'Helpers'' Pay'")
+            .await?;
+        let (answer, deactivated) =
+            tokio::join!(jen.knock(&jen.owner, body), finish_once_waited_for(&mut third, 1, ""));
+        deactivated?;
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert_eq!(answer["why"], "Someone else was saving at the same time. Try again.");
+        assert_eq!(jen.setup().await?, before);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_look_does_not_wait_for_a_long_import(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ice = jen.ice(shop_id).await?;
+        let hold = format!(
+            "BEGIN;
+             SELECT id FROM workspaces WHERE id = '{}' FOR SHARE;
+             SELECT id FROM shops WHERE id = '{shop_id}' FOR UPDATE",
+            jen.id
+        );
+        third.batch(&hold).await?;
+        let changed = with(shop("Jen's Carinderia"), json!({ "shop": shop_id }));
+        for (action, blanks) in [
+            ("shop.save", shop("Night Food")),
+            ("shop.save", changed),
+            ("cost.save", ice),
+        ] {
+            let look = json!({
+                "action": action, "version": 1, "repeat_key": "look-key-1", "save": false, "blanks": blanks,
+            });
+            let ten_seconds = std::time::Duration::from_secs(10);
+            let answer = tokio::time::timeout(ten_seconds, jen.knock(&jen.owner, look)).await;
+            let answer = answer.expect("a look that does not wait").json();
+            assert_eq!(answer["answer"], "ready", "{answer}");
+        }
+        third.batch("COMMIT").await?;
         Ok(())
     })
     .await

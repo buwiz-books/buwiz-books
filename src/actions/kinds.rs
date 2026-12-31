@@ -60,6 +60,14 @@ impl Kind {
             Value::String(text) => text.trim(),
             _ => return Err("Send this as text.".into()),
         };
+        let seen;
+        let text = match self {
+            Self::Words { .. } => {
+                seen = without_unseen_signs(text);
+                seen.trim()
+            }
+            _ => text,
+        };
         if text.is_empty() {
             return Ok(None);
         }
@@ -122,6 +130,18 @@ fn number(text: &str) -> Option<i64> {
 fn day(text: &str) -> Option<Date> {
     let is_short = text.len() == 10 && text.bytes().all(|byte| byte.is_ascii_digit() || byte == b'-');
     is_short.then(|| text.parse().ok()).flatten()
+}
+
+/// Decided: signs that nobody sees are left out of names and words, so that two names that look the same are the same.
+/// The price is that an emoji that is joined from several is shown as its parts.
+fn without_unseen_signs(text: &str) -> String {
+    let is_unseen = |sign: char| {
+        matches!(
+            sign,
+            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+        )
+    };
+    text.chars().filter(|sign| !is_unseen(*sign)).collect()
 }
 
 fn words(text: &str, longest: usize) -> Result<String, String> {

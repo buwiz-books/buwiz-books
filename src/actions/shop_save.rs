@@ -50,7 +50,7 @@ const HELPERS_PAY: MappedAccount = MappedAccount {
     source_key: "helpers_pay",
     name: "Helpers' Pay",
     account_type: "expense",
-    subtype: "payroll",
+    subtype: "payroll_expenses",
     first_number: 60500,
 };
 const DRAWER_GAP: MappedAccount = MappedAccount {
@@ -107,19 +107,20 @@ impl ShopSave {
             .await?;
         lock_financial_account_scopes(workspace_id, held.iter().copied()).await?;
         lock_workspace_no_key_update(workspace_id).await?;
-        let (has_drawer, has_box, has_gcash) = (self.has_drawer, self.has_box, self.has_gcash);
-        let used: Vec<Uuid> = db::query!(
-            "SELECT p.id
-             FROM financial_accounts p
-             JOIN category_mappings m ON m.workspace_id = p.workspace_id AND m.account_id = p.account_id
-             WHERE p.workspace_id = {workspace_id} AND m.mapping_type = 'core'
-               AND (m.source_key = 'default_cash' AND {has_drawer}
-                    OR m.source_key = 'box_at_home' AND {has_box}
-                    OR m.source_key = 'gcash' AND {has_gcash})"
-        )
-        .select_as()
-        .await?;
-        Ok(used.iter().all(|place_id| held.contains(place_id)))
+        for (wanted, is_used) in [
+            (&CASH, self.has_drawer),
+            (&BOX_AT_HOME, self.has_box),
+            (&GCASH, self.has_gcash),
+        ] {
+            if is_used
+                && let Some(account) = CategoryMappingService::find_account_to_use(workspace_id, wanted).await?
+                && let Some(place) = place_on(workspace_id, account.id).await?
+                && !held.contains(&place.id)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -230,7 +231,7 @@ impl Work for ShopSave {
             )));
         }
         for wanted in [&HELPERS_PAY, &DRAWER_GAP] {
-            CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
+            CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
         }
 
         let location_id = location_of(workspace_id, name, old.as_ref()).await?;
@@ -241,7 +242,7 @@ impl Work for ShopSave {
         // Decided: a bank place that is missing is made here, so that a cost can be paid from it later. One that is there
         // is not checked, because a shop does not use the bank itself. The price is that a closed bank place is noticed
         // only when something is paid from it.
-        let bank = CategoryMappingService::find_account(workspace_id, BANK.source_key).await?;
+        let bank = CategoryMappingService::find_account_to_use(workspace_id, &BANK).await?;
         let has_bank_place = match &bank {
             Some(bank) => place_on(workspace_id, bank.id).await?.is_some(),
             None => false,
@@ -466,36 +467,41 @@ impl ShopSave {
     /// into one is never counted in another. The save is refused when this shop uses one of the two that share an
     /// account, also when it does not use the other, because another shop may. The price is that a person changes the
     /// mapping first, and that nothing is saved until then.
+    ///
+    /// Decided: shop.save never makes a place of money on an account that another role's mapping points at, whether or
+    /// not this shop uses that role. A place that is there already is not checked when the shop does not use it. The
+    /// price is that a shop without a drawer is refused too, until the bank has an account of its own.
     async fn assert_one_role_each(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        let cash = CategoryMappingService::find_account_to_use(workspace_id, &CASH)
+            .await?
+            .map(|cash| cash.id);
         let mut others: Vec<(&str, Uuid, bool)> = Vec::new();
         if self.has_drawer {
             let account_id = match own_drawer(workspace_id, self.shop_id).await? {
                 Some(own) => Some(own.account_id),
-                None if is_cash_free(workspace_id, self.shop_id).await? => {
-                    CategoryMappingService::find_account(workspace_id, CASH.source_key)
-                        .await?
-                        .map(|cash| cash.id)
-                }
+                None if is_cash_free(workspace_id, self.shop_id).await? => cash,
                 None => None,
             };
             others.extend(account_id.map(|id| ("the drawer", id, true)));
         }
-        for (role, wanted, is_used) in [
-            ("the bank", &BANK, false),
-            ("the box at home", &BOX_AT_HOME, self.has_box),
-            ("GCash", &GCASH, self.has_gcash),
+        // The bank place is made for every shop when it is missing, and the others only for a shop that uses them.
+        for (role, wanted, is_used, is_made_when_missing) in [
+            ("the bank", &BANK, false, true),
+            ("the box at home", &BOX_AT_HOME, self.has_box, self.has_box),
+            ("GCash", &GCASH, self.has_gcash, self.has_gcash),
         ] {
-            let Some(account) = CategoryMappingService::find_account(workspace_id, wanted.source_key).await? else {
+            let Some(account) = CategoryMappingService::find_account_to_use(workspace_id, wanted).await? else {
                 continue;
             };
-            let is_a_drawer = is_used
-                && place_on(workspace_id, account.id)
-                    .await?
-                    .is_some_and(|place| place.shop_id.is_some());
+            let place = place_on(workspace_id, account.id).await?;
+            let is_made = place.is_none() && is_made_when_missing;
+            let is_used = is_used || is_made;
+            let is_a_drawer = is_used && place.is_some_and(|place| place.shop_id.is_some());
             let other = others
                 .iter()
                 .find(|(_, id, other_is_used)| *id == account.id && (is_used || *other_is_used))
-                .map(|(role, ..)| *role);
+                .map(|(role, ..)| *role)
+                .or((is_made && cash == Some(account.id)).then_some("the drawer"));
             if let Some(other) = other.or(is_a_drawer.then_some("the drawer of a shop")) {
                 return Err(laravel::Error::msg(format!(
                     "The account '{} {}' is for both {other} and {role}. Give each its own account first.",
@@ -514,7 +520,7 @@ async fn mapped_place(
     account_kind: &'static str,
     wanted: &'static MappedAccount,
 ) -> laravel::Result<PlannedPlace> {
-    let account = CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
+    let account = CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
     let place = match &account {
         Some(account) => place_on(workspace_id, account.id).await?,
         None => None,
@@ -581,7 +587,7 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
 /// The column `shop_id` of the place says for which shop it was made or taken as a drawer, and it stays when the shop
 /// gives the drawer up. The column `drawer_place_id` of the shop says which place is its drawer now.
 async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<bool> {
-    let Some(cash) = CategoryMappingService::find_account(workspace_id, CASH.source_key).await? else {
+    let Some(cash) = CategoryMappingService::find_account_to_use(workspace_id, &CASH).await? else {
         return Ok(true);
     };
     let account_id = cash.id;
@@ -635,14 +641,19 @@ async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> l
 
 impl PlannedPlace {
     async fn find_or_make(&self, workspace_id: Uuid) -> laravel::Result<Uuid> {
+        // Also for a place that is there, because its account can be found by its name and have no mapping yet.
+        let mapped = match self.account {
+            PlannedAccount::Mapped(wanted) => {
+                Some(CategoryMappingService::find_or_make_account(workspace_id, wanted).await?)
+            }
+            PlannedAccount::OfDrawer => None,
+        };
         if let Some(place_id) = self.place_id {
             return Ok(place_id);
         }
-        let account = match self.account {
-            PlannedAccount::Mapped(wanted) => {
-                CategoryMappingService::find_or_make_account(workspace_id, wanted).await?
-            }
-            PlannedAccount::OfDrawer => {
+        let account = match mapped {
+            Some(account) => account,
+            None => {
                 AccountService::create_with_next_number(
                     workspace_id,
                     FIRST_NUMBER_OF_FURTHER_DRAWERS,
@@ -698,7 +709,7 @@ impl Plan for ShopPlan {
                 _ => {}
             }
         }
-        for wanted in [&HELPERS_PAY, &DRAWER_GAP] {
+        for wanted in [&BANK, &HELPERS_PAY, &DRAWER_GAP] {
             CategoryMappingService::find_or_make_account(workspace_id, wanted).await?;
         }
 

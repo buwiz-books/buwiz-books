@@ -4,8 +4,10 @@ use laravel::db::{self, DatabaseError};
 use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
+use crate::accounting::ledger_transfer::name_key;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::{CategoryResolver, PeriodCloseService, is_cash_account};
+use crate::batch_item::SAVED_AT_THE_SAME_TIME;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
 use crate::lock_order::lock_workspace_no_key_update;
 use crate::migration::write_authority::{MigrationProductionWriteAuthority, assert_operational_write_allowed};
@@ -969,20 +971,71 @@ impl CategoryMappingService {
             .map(Some)
     }
 
-    /// Decided: an account is found only by its mapping, never by its name. The price is a second account when a person
-    /// made one with the same name by hand. They can point the mapping at it.
+    /// The account that `find_or_make_account` takes, or nothing when it makes one.
+    ///
+    /// Decided: the mapping comes first, then the one active account of that type that has the name already, by the rule
+    /// of the import for names, so that no second account with the same name is made. When two have it, nobody knows which
+    /// one was meant, and it is refused. The price is that an account that a person made for something else is taken when
+    /// it has the name. They can point the mapping at another one.
+    pub(crate) async fn find_account_to_use(
+        workspace_id: Uuid,
+        wanted: &MappedAccount,
+    ) -> laravel::Result<Option<Account>> {
+        if let Some(account) = Self::find_account(workspace_id, wanted.source_key).await? {
+            return Ok(Some(account));
+        }
+        let account_type = wanted.account_type;
+        let mut named: Vec<Account> = db::query!(
+            "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                    currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                    is_vat_exempt, default_atc_code, created_at, updated_at
+             FROM accounts
+             WHERE workspace_id = {workspace_id} AND account_type = {account_type} AND is_active"
+        )
+        .select_as()
+        .await?;
+        named.retain(|account| name_key(&account.name) == name_key(wanted.name));
+        if named.len() > 1 {
+            return Err(laravel::Error::msg(format!(
+                "More than one account is called {}. Give all but one of them another name first.",
+                wanted.name
+            )));
+        }
+        Ok(named.pop())
+    }
+
+    /// The account of a `core` mapping. Without a mapping it maps the account that has the name, or a new one.
     pub(crate) async fn find_or_make_account(workspace_id: Uuid, wanted: &MappedAccount) -> laravel::Result<Account> {
         if let Some(account) = Self::find_account(workspace_id, wanted.source_key).await? {
             return Ok(account);
         }
-        let account = AccountService::create_with_next_number(
-            workspace_id,
-            wanted.first_number,
-            wanted.name,
-            wanted.account_type,
-            wanted.subtype,
-        )
-        .await?;
+        let account = match Self::find_account_to_use(workspace_id, wanted).await? {
+            Some(account) => {
+                let account_id = account.id;
+                // The row lock holds back a deactivation of the account until the mapping is saved.
+                let held: Option<i64> = db::query!(
+                    "SELECT 1::BIGINT FROM accounts
+                     WHERE workspace_id = {workspace_id} AND id = {account_id} AND is_active
+                     FOR SHARE"
+                )
+                .scalar()
+                .await?;
+                if held.is_none() {
+                    return Err(laravel::Error::msg(SAVED_AT_THE_SAME_TIME));
+                }
+                account
+            }
+            None => {
+                AccountService::create_with_next_number(
+                    workspace_id,
+                    wanted.first_number,
+                    wanted.name,
+                    wanted.account_type,
+                    wanted.subtype,
+                )
+                .await?
+            }
+        };
         let (mapping_id, account_id, source_key) = (str::uuid(), account.id, wanted.source_key);
         db::query!(
             "INSERT INTO category_mappings (id, workspace_id, mapping_type, source_key, account_id)

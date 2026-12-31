@@ -329,6 +329,7 @@ async fn the_words_say_which_account(app: Application) -> laravel::Result<()> {
     for (what, account) in [
         ("Market", "50100"),
         ("palengke", "50100"),
+        ("Market\u{200B}", "50100"),
         ("Sweldo", "60500"),
         ("washers", "60500"),
         ("light", "60400"),

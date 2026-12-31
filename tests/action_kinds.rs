@@ -98,6 +98,10 @@ fn words() {
             (json!("yeló!"), Some("yeló!")),
             (json!("  "), Some("")),
             (json!("Market"), None),
+            // Signs that nobody sees do not count.
+            (json!("\u{200B}Ice \u{200E}\u{FEFF}"), Some("Ice")),
+            (json!("Y\u{202A}el\u{202E}\u{2060}o\u{2066}s\u{2069}"), Some("Yelos")),
+            (json!(" \u{200B}\u{200C} \u{200D}\u{200F}\u{2060}\u{FEFF}"), Some("")),
             (json!("a\u{0}b"), None),
             (json!(["Ice"]), None),
         ],

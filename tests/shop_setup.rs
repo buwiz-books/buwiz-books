@@ -53,20 +53,27 @@ async fn a_new_shop_gets_places_and_accounts(app: Application) -> laravel::Resul
     // Box at Home, GCash, Helpers' Pay, and Drawer Short or Over. Customer Deposits comes when it is first needed.
     assert_eq!(jen.setup().await?, [1, 4, accounts + 4, 1, 1]);
     let id = jen.id;
-    let made: Vec<(String, String, String)> = db::query!(
-        "SELECT m.source_key, a.name, a.account_type
+    let made: Vec<(String, String, String, Option<String>)> = db::query!(
+        "SELECT m.source_key, a.name, a.account_type, a.subtype
          FROM category_mappings m JOIN accounts a ON a.id = m.account_id
          WHERE m.workspace_id = {id} AND m.source_key IN ('helpers_pay', 'drawer_gap', 'customer_deposits')
          ORDER BY m.source_key"
     )
     .select_as()
     .await?;
-    let row = |key: &str, name: &str, kind: &str| (key.to_string(), name.to_string(), kind.to_string());
+    let row = |key: &str, name: &str, kind: &str, subtype: &str| {
+        (
+            key.to_string(),
+            name.to_string(),
+            kind.to_string(),
+            Some(subtype.to_string()),
+        )
+    };
     assert_eq!(
         made,
         [
-            row("drawer_gap", "Drawer Short or Over", "other_expense"),
-            row("helpers_pay", "Helpers' Pay", "expense"),
+            row("drawer_gap", "Drawer Short or Over", "other_expense", "cash_over_short"),
+            row("helpers_pay", "Helpers' Pay", "expense", "payroll_expenses"),
         ]
     );
     let saved: Option<(String, String, String, String, bool)> = db::query!(
@@ -843,4 +850,153 @@ async fn a_name_that_does_not_give_one_free_location_is_refused(app: Application
         "The location The Carinderia belongs to another shop. Choose another name.",
     )
     .await
+}
+
+#[laravel::test]
+async fn a_name_with_signs_that_nobody_sees_is_the_same_name(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    jen.save_shop("shop-key-1", shop("Night Food")).await;
+    let before = jen.setup().await?;
+    let again = jen
+        .act("shop.save", "shop-key-2", shop("Night\u{200E} Food\u{200B}"))
+        .await;
+    assert_eq!(again["answer"], "refused", "{again}");
+    let empty = jen.act("shop.save", "shop-key-3", shop("\u{200B}\u{FEFF}")).await;
+    assert_eq!(empty["answer"], "needs_blank", "{empty}");
+    assert_eq!(empty["blanks"][0]["name"], "name", "{empty}");
+    assert_eq!(jen.setup().await?, before);
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_place_is_made_on_the_account_of_another_role(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    // The bank place is made for every shop, also when the shop uses no other role.
+    point(&jen, "default_bank", "10100").await?;
+    let why = |account: &str, other: &str, role: &str| {
+        format!("The account '{account}' is for both {other} and {role}. Give each its own account first.")
+    };
+    assert_refused(
+        &jen,
+        without_places("The Carinderia"),
+        &why("10100 Cash on Hand", "the drawer", "the bank"),
+    )
+    .await?;
+
+    point(&jen, "default_bank", "10200").await?;
+    for (role, words) in [("box_at_home", "the box at home"), ("gcash", "GCash")] {
+        point(&jen, role, "10200").await?;
+        assert_refused(
+            &jen,
+            without_places("The Carinderia"),
+            &why("10200 Cash in Bank", "the bank", words),
+        )
+        .await?;
+        point(&jen, role, "10100").await?;
+        // This shop has no drawer, but the account is for the drawer of another one.
+        assert_refused(
+            &jen,
+            with(without_places("The Carinderia"), json!({ role: true })),
+            &why("10100 Cash on Hand", "the drawer", words),
+        )
+        .await?;
+        let id = jen.id;
+        db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = {role}")
+            .delete()
+            .await?;
+    }
+
+    // A place that is there already is not checked when the shop does not use it.
+    point(&jen, "default_bank", "10100").await?;
+    make_place(&jen, "10100", "Till", "cash").await?;
+    jen.save_shop("shop-key-1", without_places("The Carinderia")).await;
+    assert_eq!(
+        places(&jen).await?,
+        [place("Till", "cash", "10100", "Cash on Hand", "cash", false)]
+    );
+    Ok(())
+}
+
+async fn add_account(business: &Business, number: &str, name: &str, account_type: &str) -> laravel::Result<()> {
+    let id = business.id;
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+         VALUES (gen_random_uuid(), {id}, {number}, {name}, {account_type}, 'debit', 'PHP')"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+/// The number of the account that a role is mapped to.
+async fn mapped(business: &Business, role: &str) -> laravel::Result<Option<String>> {
+    let id = business.id;
+    db::query!(
+        "SELECT a.account_number FROM category_mappings m JOIN accounts a ON a.id = m.account_id
+         WHERE m.workspace_id = {id} AND m.mapping_type = 'core' AND m.source_key = {role}"
+    )
+    .scalar()
+    .await
+}
+
+#[laravel::test]
+async fn an_account_that_has_the_name_already_is_taken(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    add_account(&jen, "10900", "gcash ", "asset").await?;
+    add_account(&jen, "60900", "Helpers' Pay", "expense").await?;
+    // An account of another type does not count.
+    add_account(&jen, "60910", "GCash", "expense").await?;
+    let id = jen.id;
+    db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = 'default_bank'")
+        .delete()
+        .await?;
+    make_place(&jen, "10200", "My Bank", "bank").await?;
+    let theirs = make_place(&jen, "10900", "My GCash", "ewallet").await?;
+    let accounts = jen.setup().await?[2];
+
+    let seen = look(&jen, shop("The Carinderia")).await;
+    let gcash = json!({ "place": "gcash", "name": "My GCash", "is_new": false });
+    assert!(
+        seen["places"].as_array().expect("the places").contains(&gcash),
+        "{seen}"
+    );
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let used: Option<Uuid> = db::query!("SELECT gcash_place_id FROM shops WHERE id = {shop_id}")
+        .scalar()
+        .await?;
+    assert_eq!(used, Some(theirs));
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
+    assert_eq!(mapped(&jen, "helpers_pay").await?.as_deref(), Some("60900"));
+    assert_eq!(mapped(&jen, "default_bank").await?.as_deref(), Some("10200"));
+    // Only Box at Home, and Drawer Short or Over.
+    assert_eq!(jen.setup().await?[2], accounts + 2);
+
+    // The mapping comes before the name.
+    add_account(&jen, "10901", "GCash", "asset").await?;
+    jen.save_shop("shop-key-2", shop("Night Food")).await;
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_accounts_that_have_the_name_are_refused(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    for (name, number, account_type) in [("GCash", "10900", "asset"), ("Helpers' Pay", "60900", "expense")] {
+        add_account(&jen, number, name, account_type).await?;
+        add_account(&jen, &format!("{number}1"), &name.to_uppercase(), account_type).await?;
+        assert_refused(
+            &jen,
+            shop("The Carinderia"),
+            &format!("More than one account is called {name}. Give all but one of them another name first."),
+        )
+        .await?;
+        let id = jen.id;
+        db::query!("UPDATE accounts SET is_active = false WHERE workspace_id = {id} AND account_number = {number}")
+            .update()
+            .await?;
+    }
+    // An account that is not active does not count.
+    jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("109001"));
+    Ok(())
 }

@@ -172,7 +172,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     taxes: 'Taxes',
 };
 
-/** The subtypes that the templates, the reports and the demo use beside the ones to choose from. */
+/** The subtypes that the templates, the shops, the reports and the demo use beside the ones to choose from. */
 export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
     // Asset
     cash: 'Cash',
@@ -208,6 +208,7 @@ export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
     utilities: 'Utilities',
     depreciation: 'Depreciation',
     fx_loss: 'Foreign Exchange Loss',
+    cash_over_short: 'Cash Short or Over',
 };
 
 export interface SubtypeOption {
