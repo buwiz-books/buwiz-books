@@ -863,7 +863,7 @@ fn assert_fits_ledger(amount: &Decimal, label: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 /// Names match in any letter case, accented letters included.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 

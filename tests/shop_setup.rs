@@ -686,3 +686,161 @@ async fn a_place_that_can_not_be_used_says_why(app: Application) -> laravel::Res
     }
     Ok(())
 }
+
+async fn add_location(business: &Business, code: &str, name: &str, is_active: bool) -> laravel::Result<Uuid> {
+    let (id, workspace_id) = (str::uuid(), business.id);
+    db::query!(
+        "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name, is_active)
+         VALUES ({id}, {workspace_id}, 'location', {code}, {name}, {is_active})"
+    )
+    .insert()
+    .await?;
+    Ok(id)
+}
+
+/// The ID, the code and the name of the location of a shop.
+async fn location_of(shop_id: Uuid) -> laravel::Result<(Uuid, String, String)> {
+    let location = db::query!(
+        "SELECT d.id, d.code, d.name FROM shops s JOIN dimensions d ON d.id = s.dimension_id WHERE s.id = {shop_id}"
+    )
+    .select_one_as()
+    .await?;
+    Ok(location.expect("a location"))
+}
+
+/// What an import says about a row that names this location.
+async fn import_errors(business: &Business, location: &str) -> laravel::Result<Value> {
+    let id = business.id;
+    let accounts: Option<(Uuid, Uuid)> = db::query!(
+        "SELECT bank.id, cost.id FROM accounts bank JOIN accounts cost ON cost.workspace_id = bank.workspace_id
+         WHERE bank.workspace_id = {id} AND bank.account_number = '10200' AND cost.account_number = '60100'"
+    )
+    .select_one_as()
+    .await?;
+    let (bank, cost) = accounts.expect("two accounts");
+    let row = json!({
+        "row": 1, "date": "2027-01-18", "amount": "100.00", "description": "Rice", "location": location
+    });
+    let checked = business
+        .app
+        .post(format!("/w/{}/transactions/import/bank/validate", business.slug))
+        .acting_as(&business.owner)
+        .json(json!({
+            "bank_account_id": bank,
+            "default_category_id": cost,
+            "date_format": "YYYY-MM-DD",
+            "positive_is_inflow": true,
+            "post": false,
+            "rows": [row],
+        }))
+        .await;
+    checked.assert_status(200);
+    let errors = checked.json()["rows"][0]["errors"].clone();
+    assert!(errors.is_array(), "{}", checked.text());
+    Ok(errors)
+}
+
+async fn look(business: &Business, blanks: Value) -> Value {
+    let body = business.seen("shop.save", "look-key-1", blanks).await;
+    let look = business
+        .knock(&business.owner, with(body, json!({ "save": false })))
+        .await;
+    look.json()
+}
+
+#[laravel::test]
+async fn a_new_shop_takes_the_location_that_has_its_name(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let theirs = add_location(&jen, "NF", " night ÑOOD", true).await?;
+    // A location that is not active any more does not count.
+    add_location(&jen, "OLD", "Night Ñood", false).await?;
+    let [_, _, _, locations, _] = jen.setup().await?;
+    let seen = look(&jen, shop("Night Ñood")).await;
+    assert_eq!(
+        seen["location"],
+        json!({ "name": "Night Ñood", "is_new": false }),
+        "{seen}"
+    );
+
+    let shop_id = jen.save_shop("shop-key-1", shop("Night Ñood")).await;
+    assert_eq!(location_of(shop_id).await?.0, theirs);
+    assert_eq!(jen.setup().await?[3], locations);
+    assert_eq!(import_errors(&jen, "Night Ñood").await?, json!([]));
+
+    // A name that no location has gets one of its own.
+    let seen = look(&jen, shop("Party Trays")).await;
+    assert_eq!(
+        seen["location"],
+        json!({ "name": "Party Trays", "is_new": true }),
+        "{seen}"
+    );
+    let shop_id = jen.save_shop("shop-key-2", shop("Party Trays")).await;
+    let (_, code, name) = location_of(shop_id).await?;
+    assert_eq!((code.as_str(), name.as_str()), ("SHOP-1", "Party Trays"));
+    assert_eq!(import_errors(&jen, "party trays").await?, json!([]));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_location_that_is_made_after_the_look_is_asked(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let body = jen.seen("shop.save", "shop-key-1", shop("Night Food")).await;
+    add_location(&jen, "NF", "Night Food", true).await?;
+    let asked = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(asked["question"], "look_again", "{asked}");
+    assert_eq!(asked["location"]["is_new"], false, "{asked}");
+    assert_eq!(jen.setup().await?[0], 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shop_is_not_renamed_to_another_location(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let location = location_of(shop_id).await?;
+    add_location(&jen, "NF", "Night Food", true).await?;
+    assert_refused(
+        &jen,
+        with(shop("night food"), json!({ "shop": shop_id })),
+        "A location called Night Food already exists. Choose another name.",
+    )
+    .await?;
+    assert_eq!(location_of(shop_id).await?, location);
+    let name: Option<String> = db::query!("SELECT name FROM shops WHERE id = {shop_id}")
+        .scalar()
+        .await?;
+    assert_eq!(name.as_deref(), Some("The Carinderia"));
+
+    // Its own location is no other one.
+    let in_capitals = with(shop("THE CARINDERIA"), json!({ "shop": shop_id }));
+    jen.save_shop("shop-key-2", in_capitals).await;
+    assert_eq!(
+        location_of(shop_id).await?,
+        (location.0, location.1, "THE CARINDERIA".into())
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_name_that_does_not_give_one_free_location_is_refused(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    add_location(&jen, "NF", "Night Food", true).await?;
+    add_location(&jen, "NF2", "night food", true).await?;
+    assert_refused(
+        &jen,
+        shop("Night Food"),
+        "More than one location is called Night Food. Choose another name.",
+    )
+    .await?;
+
+    let closed = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    db::query!("UPDATE shops SET closed_on = '2027-01-19' WHERE id = {closed}")
+        .update()
+        .await?;
+    assert_refused(
+        &jen,
+        shop("The Carinderia"),
+        "The location The Carinderia belongs to another shop. Choose another name.",
+    )
+    .await
+}

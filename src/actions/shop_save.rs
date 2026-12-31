@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::door::{Plan, Save, Work, Written};
 use super::kinds::{Blanks, NeedsBlank};
 use crate::accounting::accounts_service::MappedAccount;
+use crate::accounting::ledger_transfer::name_key;
 use crate::accounting::{
     AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService, UpdateAccountInput,
 };
@@ -232,6 +233,7 @@ impl Work for ShopSave {
             CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
         }
 
+        let location_id = location_of(workspace_id, name, old.as_ref()).await?;
         self.assert_one_role_each(workspace_id).await?;
         // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
         // to one shop. The price is that two shops with a box each see one sum for both.
@@ -269,6 +271,7 @@ impl Work for ShopSave {
         Ok(ShopPlan {
             shop: self,
             old,
+            location_id,
             income,
             places,
             drawer_to_rename,
@@ -294,6 +297,8 @@ enum PlannedAccount {
 pub(crate) struct ShopPlan {
     shop: ShopSave,
     old: Option<Shop>,
+    /// The location that is there already.
+    location_id: Option<Uuid>,
     income: Account,
     places: Vec<PlannedPlace>,
     /// The own drawer of a shop that gets another name, when the drawer has the name that it was made with.
@@ -311,6 +316,38 @@ pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
     .select_one_as()
     .await?
     .ok_or_else(|| laravel::Error::msg("This shop is not in this business, or it is closed."))
+}
+
+/// The location of a shop, or nothing when it gets a new one.
+///
+/// Decided: the name of a shop is the name of at most one active location, by the rule of the import for names, so that
+/// an import always finds it. A new shop takes the location that has its name already, unless a shop has it or there
+/// are two. The price is that a rename never joins two locations: it is refused, and joining them is a later change.
+async fn location_of(workspace_id: Uuid, name: &str, old: Option<&Shop>) -> laravel::Result<Option<Uuid>> {
+    if let Some(old) = old
+        && old.name == name
+    {
+        return Ok(Some(old.dimension_id));
+    }
+    let own_id = old.map(|old| old.dimension_id);
+    let mut found: Vec<(Uuid, String, bool)> = db::query!(
+        "SELECT d.id, d.name,
+                EXISTS (SELECT 1 FROM shops s WHERE s.workspace_id = d.workspace_id AND s.dimension_id = d.id)
+         FROM dimensions d
+         WHERE d.workspace_id = {workspace_id} AND d.dimension_type = 'location' AND d.is_active
+           AND d.id IS DISTINCT FROM {own_id}"
+    )
+    .select_as()
+    .await?;
+    found.retain(|(_, other, _)| name_key(other) == name_key(name));
+    let why = match (own_id, found.as_slice()) {
+        (_, []) => return Ok(own_id),
+        (None, [(id, _, false)]) => return Ok(Some(*id)),
+        (None, [(_, other, true)]) => format!("The location {other} belongs to another shop. Choose another name."),
+        (None, _) => format!("More than one location is called {name}. Choose another name."),
+        (Some(_), [(_, other, _), ..]) => format!("A location called {other} already exists. Choose another name."),
+    };
+    Err(laravel::Error::msg(why))
 }
 
 /// A shop keeps the income account that it started with. The row lock keeps the account active until the save ends.
@@ -636,7 +673,13 @@ impl Plan for ShopPlan {
             .iter()
             .map(|place| json!({ "place": place.role, "name": place.name, "is_new": place.place_id.is_none() }))
             .collect();
-        json!({ "lines": [], "income_account": self.income.name, "places": places, "shop_now": self.old })
+        json!({
+            "lines": [],
+            "income_account": self.income.name,
+            "location": { "name": self.shop.name, "is_new": self.location_id.is_none() },
+            "places": places,
+            "shop_now": self.old,
+        })
     }
 
     async fn write(self, save: &Save) -> laravel::Result<Written> {
@@ -691,7 +734,10 @@ impl Plan for ShopPlan {
             }
             None => {
                 let (shop_id, income_account_id) = (str::uuid(), self.income.id);
-                let dimension_id = make_location(workspace_id, &name).await?;
+                let dimension_id = match self.location_id {
+                    Some(location_id) => location_id,
+                    None => make_location(workspace_id, &name).await?,
+                };
                 db::query!(
                     "INSERT INTO shops (
                          id, workspace_id, name, colour, dimension_id, income_account_id, drawer_place_id,
