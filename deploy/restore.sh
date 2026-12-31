@@ -37,8 +37,7 @@ install -d "$files/restoring"
 tar -xzf "$backup/files.tar.gz" -C "$files/restoring"
 chown -R books-live:books-live "$files/restoring"
 
-units=(books-web@live books-reverb@live books-worker-sign-in@live books-worker-webhooks@live books-worker-default@live
-    books-worker-ai@live)
+units=(books-web@live books-reverb@live books-worker-webhooks@live books-worker-default@live books-worker-ai@live)
 trap 'systemctl start "${units[@]}" books-schedule@live.timer books-release@live.timer books-backup.timer' EXIT
 echo "Waiting for the jobs that run now. The site stays open until they are done."
 systemctl stop books-schedule@live.timer books-schedule@live.service "${units[@]:2}"

@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use laravel::auth::{Auth, Authenticated};
+use laravel::cache;
 use laravel::db;
 use laravel::errors::Errors;
 use laravel::hash::{self, Password};
@@ -10,6 +11,8 @@ use laravel::model::create;
 use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
+use laravel::task;
+use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +21,6 @@ use sha2::{Digest, Sha256};
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
 use crate::http::json::is_inertia;
-use crate::jobs::SendSignInCodeJob;
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
 use crate::sign_up;
@@ -371,8 +373,9 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
-        // The job looks up who the address is, so the request does the same work and gives the same answer for all.
-        SendSignInCodeJob { email: email.clone() }.dispatch().await?;
+        // Who the address is gets looked up in the background, so the request does the same work for everybody.
+        let email_for_code = email.clone();
+        task::background(async move { send_sign_in_code(&email_for_code).await })?;
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
 
@@ -386,6 +389,30 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
+}
+
+/// Emails a sign-in code to an address that may get one, in up to three tries. The error is that of the last try.
+pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
+    // A stopping server waits 20 seconds for this work, so the pauses are short.
+    for pause in [2.seconds(), 8.seconds()] {
+        match try_sign_in_code(email).await {
+            Ok(()) => return Ok(()),
+            Err(error) => tracing::warn!(%error, "a sign-in code was not sent; trying again"),
+        }
+        task::sleep(pause).await;
+    }
+    try_sign_in_code(email).await
+}
+
+async fn try_sign_in_code(email: &str) -> laravel::Result<()> {
+    if !sign_up::may_get_code(email).await? {
+        return Ok(());
+    }
+    // One at a time for each address, so the code of the newest email is also the last one stored.
+    cache::lock(&format!("sign-in-code:{email}"), 2.minutes())?
+        .block(30.seconds())
+        .get(async || EmailOtpCode::send(email, EmailOtpMailable::new).await)
+        .await
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {

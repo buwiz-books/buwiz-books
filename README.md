@@ -220,9 +220,6 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 # HTTP server (listens on :8000 by default)
 ./target/release/books
 
-# Queue worker for sign-in codes, which people wait for
-./target/release/books queue:work --queue sign-in --concurrency 4
-
 # Queue worker for outgoing webhooks, which can wait 10 seconds for each receiver
 ./target/release/books queue:work --queue webhooks --concurrency 4
 
@@ -236,7 +233,7 @@ Run under a process supervisor (systemd, Docker/Compose, or your PaaS) with `pub
 ./target/release/books reverb:start
 ```
 
-Keep the sign-in codes, the webhooks and the AI jobs in workers of their own. An approved proposal has two minutes to start; the scheduler queues it again when it misses that, and marks it as failed after three tries.
+Keep the webhooks and the AI jobs in workers of their own. An approved proposal has two minutes to start; the scheduler queues it again when it misses that, and marks it as failed after three tries.
 
 Run the scheduler every minute from cron, on one server only:
 

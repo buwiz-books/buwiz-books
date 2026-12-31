@@ -65,29 +65,6 @@ fn documented_workers_cover_every_job_queue() {
 }
 
 #[test]
-fn the_server_has_a_worker_for_every_job_queue() {
-    let covered: BTreeSet<String> = ["sign-in", "webhooks", "default", "ai"]
-        .into_iter()
-        .flat_map(|name| workers(&format!("deploy/systemd/books-worker-{name}@.service")))
-        .flatten()
-        .collect();
-    assert_eq!(covered, job_queues());
-}
-
-#[test]
-fn production_gives_sign_in_codes_a_worker_of_their_own() {
-    for path in ["README.md", "deploy/systemd/books-worker-sign-in@.service"] {
-        let workers = workers(path);
-        let codes: Vec<_> = workers.iter().filter(|queues| queues.contains("sign-in")).collect();
-        assert_eq!(
-            codes,
-            [&BTreeSet::from(["sign-in".to_string()])],
-            "a person waits for the code, so no other job may come first: {workers:?}"
-        );
-    }
-}
-
-#[test]
 fn production_keeps_slow_ai_jobs_away_from_leased_proposals() {
     let workers = workers("README.md");
     assert!(

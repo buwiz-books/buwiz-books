@@ -36,7 +36,7 @@ if [[ ! -f /swapfile && -z $(swapon --show) ]]; then
     echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
-# Both copies keep a pool of connections in each of their six processes.
+# Both copies keep a pool of connections in each of their five processes.
 echo "max_connections = 300" > /etc/postgresql/18/main/conf.d/books.conf
 systemctl restart postgresql@18-main
 

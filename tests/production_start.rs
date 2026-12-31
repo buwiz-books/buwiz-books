@@ -67,7 +67,7 @@ async fn start_failures(suffix: &str, superuser_url: &str) -> laravel::Result<Ve
     let drain = [
         "queue:work",
         "--queue",
-        "sign-in,webhooks,proposals,default,ingestion,ai",
+        "webhooks,proposals,default,ingestion,ai",
         "--stop-when-empty",
     ];
 

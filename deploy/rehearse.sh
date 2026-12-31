@@ -90,7 +90,7 @@ for copy in test live; do
         -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H "Origin: https://$domain" \
         "https://$domain/app/books?protocol=7") || true
     [[ $socket == 101 ]] || fail "the socket of $domain answered $socket"
-    for unit in web reverb worker-sign-in worker-webhooks worker-default worker-ai; do
+    for unit in web reverb worker-webhooks worker-default worker-ai; do
         systemctl is-active -q "books-$unit@$copy" || fail "books-$unit@$copy is not running"
         systemctl is-enabled -q "books-$unit@$copy" || fail "books-$unit@$copy won't start after a reboot"
     done
