@@ -729,6 +729,60 @@ async fn after_a_month_is_opened_again_each_entry_is_taken_back_on_its_own_date(
 }
 
 #[laravel::test(app = crate::testing::create)]
+async fn a_second_fix_stays_in_the_month_of_the_first(app: Application) -> laravel::Result<()> {
+    for (slug, opens_december) in [("closed", false), ("opened", true)] {
+        app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
+        let books = Carinderia::open_as(slug, "2026-12-05").await?;
+        let owner = books.owner;
+        books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?;
+        books.close_december().await?;
+        let first = books
+            .save(2, vec![books.paid("cost", "100", "100", None).await?])
+            .await?;
+        if opens_december {
+            books
+                .run(async |id| PeriodCloseService::reopen_period(id, None, "A late receipt", owner).await)
+                .await?;
+        }
+        app.travel_to("2027-02-03T04:00:00Z".parse::<Timestamp>()?);
+        let second = books
+            .save(3, vec![books.paid("cost", "110", "110", None).await?])
+            .await?;
+
+        assert_eq!((first.len(), second.len()), (2, 2));
+        for id in first.into_iter().chain(second) {
+            let entry = books.entry(id).await?;
+            assert_eq!(
+                (entry.entry_date, entry.tax_day),
+                (day("2027-01-18"), Some(day("2026-12-05"))),
+                "{slug}"
+            );
+        }
+        assert_eq!(books.costs_on("2026-12-05").await?, amount("90"));
+        assert_eq!(books.costs_on("2027-01-18").await?, amount("20"));
+        assert_eq!(books.costs_on("2027-02-03").await?, amount("0"));
+    }
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_changed_day_moves_the_new_entry_to_that_day(app: Application) -> laravel::Result<()> {
+    app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
+    let mut books = Carinderia::open("2026-12-05").await?;
+    books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    books.day = day("2026-12-07");
+    let moved = books
+        .save(2, vec![books.paid("cost", "100", "100", None).await?])
+        .await?;
+    let (back, new) = (books.entry(moved[0]).await?, books.entry(moved[1]).await?);
+    assert_eq!((back.entry_date, back.tax_day), (day("2026-12-05"), None));
+    assert_eq!((new.entry_date, new.tax_day), (day("2026-12-07"), None));
+    assert_eq!(books.costs_on("2026-12-05").await?, amount("0"));
+    assert_eq!(books.costs_on("2026-12-07").await?, amount("100"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
 async fn a_bank_file_finds_the_corrected_cost(_app: Application) -> laravel::Result<()> {
     let books = Carinderia::open("2027-01-18").await?;
     books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?;

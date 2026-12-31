@@ -148,7 +148,10 @@ pub(crate) async fn show(
         }
         let mut replacement = None;
         if !wanted.is_empty() {
-            let (entry_date, tax_day) = books.days(record.day, record.day)?;
+            // On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
+            let same_day = standing.iter().find(|line| line.counts_on() == record.day);
+            let date = same_day.map_or(record.day, |line| line.entry_date);
+            let (entry_date, tax_day) = books.days(date, record.day)?;
             let input = DoorEntryInput {
                 entry_date,
                 tax_day,

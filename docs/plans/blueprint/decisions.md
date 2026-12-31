@@ -69,7 +69,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-35 | 2026-12-24 | On a phone the app is the web app on the Home Screen. A separate phone app is not planned. | [steps/step-1.md](steps/step-1.md) |
 | BP-36 | 2026-12-25 | The older open work in [the index of plans](../README.md) waits while this plan runs. | [README.md](README.md) |
 | BP-37 | 2026-12-25 | When one business pays for another, each business gets its own save, and both carry the same pair number. The door still opens one business at a time. | [steps/step-3.md](steps/step-3.md) |
-| BP-38 | 2026-12-31 | A fix or an Undo takes the old entry back in full and posts the new one in full, each on its own day. Nothing is erased. | [engine.md](engine.md#9-undo-and-fixing) |
+| BP-38 | 2026-12-31 | A fix or an Undo takes the old entry back in full and posts the new one in full. Nothing is erased. When a fix does not change the day of the record, the new entry gets the same entry date as the take-back (the date of the entry it replaces, or today when that month is closed), and keeps the tax day. Only a first save, a save after an Undo, or a real change of the record's day uses the day of the record (or today when that month is closed). | [engine.md](engine.md#9-undo-and-fixing) |
 | BP-39 | 2026-12-31 | For bank matching, a card fix is an amendment and an Undo is a reversal. Bank matching has no rule of its own for card entries. | [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards) |
 
 ## Replaced
