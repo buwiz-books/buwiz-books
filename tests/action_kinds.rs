@@ -135,6 +135,21 @@ fn shop_person_and_place() {
 }
 
 #[test]
+fn record() {
+    assert_kind(
+        Kind::Record,
+        &[
+            (json!(ID), Some(ID)),
+            (json!(ID.to_uppercase()), Some(ID)),
+            (json!(""), Some("")),
+            (Value::Null, Some("")),
+            (json!("ice-key-1"), None),
+            (json!(1), None),
+        ],
+    );
+}
+
+#[test]
 fn choice() {
     assert_kind(
         Kind::Choice(&["blue", "green"]),

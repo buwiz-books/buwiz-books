@@ -2157,7 +2157,7 @@ impl JournalService {
         Ok(())
     }
 
-    async fn assert_not_in_finalized_reconciliation(journal_id: Uuid) -> laravel::Result<()> {
+    pub(crate) async fn assert_not_in_finalized_reconciliation(journal_id: Uuid) -> laravel::Result<()> {
         let cleared_in_finalized: bool = db::query!(
             "SELECT EXISTS(
                  SELECT 1

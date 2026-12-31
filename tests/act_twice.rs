@@ -9,11 +9,14 @@ use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 use shop::{Business, NOTHING, ONE_COST, shop, with};
+use undo::undo_body;
 
 #[path = "support/external_database.rs"]
 mod external_database;
 #[path = "support/shop.rs"]
 mod shop;
+#[path = "support/undo.rs"]
+mod undo;
 
 /// Holds up a save before it writes its receipt, which is its last step.
 const HOLD_RECEIPTS: &str = "BEGIN; LOCK TABLE action_receipts IN SHARE MODE";
@@ -374,9 +377,13 @@ async fn an_account_that_is_deactivated_during_a_save_is_not_taken_by_its_name(
 async fn a_look_does_not_wait_for_a_long_import(_app: Application) -> laravel::Result<()> {
     in_own_database(async |jen, shop_id, mut third| {
         let ice = jen.ice(shop_id).await?;
+        let another = with(ice.clone(), json!({ "what": "Rice" }));
+        let saved = jen.cost("rice-key-1", another).await;
+        let ten_seconds = std::time::Duration::from_secs(10);
         let hold = format!(
             "BEGIN;
-             SELECT id FROM workspaces WHERE id = '{}' FOR NO KEY UPDATE;
+             SELECT id FROM costs WHERE workspace_id = '{0}' FOR UPDATE;
+             SELECT id FROM workspaces WHERE id = '{0}' FOR NO KEY UPDATE;
              SELECT id FROM shops WHERE id = '{shop_id}' FOR UPDATE",
             jen.id
         );
@@ -390,11 +397,13 @@ async fn a_look_does_not_wait_for_a_long_import(_app: Application) -> laravel::R
             let look = json!({
                 "action": action, "version": 1, "repeat_key": "look-key-1", "save": false, "blanks": blanks,
             });
-            let ten_seconds = std::time::Duration::from_secs(10);
             let answer = tokio::time::timeout(ten_seconds, jen.knock(&jen.owner, look)).await;
             let answer = answer.expect("a look that does not wait").json();
             assert_eq!(answer["answer"], "ready", "{answer}");
         }
+        let look = tokio::time::timeout(ten_seconds, jen.knock(&jen.owner, undo_body(&saved, json!({})))).await;
+        let look = look.expect("a look that does not wait").json();
+        assert_eq!(look["answer"], "ready", "{look}");
         third.batch("COMMIT").await?;
         Ok(())
     })
@@ -424,6 +433,118 @@ async fn a_location_code_that_is_taken_during_a_save_refuses_it(_app: Applicatio
         assert_eq!(jen.setup().await?, [shops, places, accounts, locations + 1, receipts]);
         // The next try takes the code after it.
         assert_eq!(jen.knock(&jen.owner, body).await.json()["answer"], "done");
+        Ok(())
+    })
+    .await
+}
+
+/// The body of an Undo by somebody who has looked first.
+async fn seen_undo(jen: &Business, receipt: &str) -> serde_json::Value {
+    let mut body = undo_body(receipt, json!({}));
+    let look = jen.knock(&jen.owner, body.clone()).await.json();
+    assert_eq!(look["answer"], "ready", "{look}");
+    body["seen_hash"] = look["seen_hash"].clone();
+    body["save"] = json!(true);
+    body
+}
+
+#[laravel::test]
+async fn undo_and_a_late_save_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let blanks = jen.ice(shop_id).await?;
+        let late_save = jen.seen("cost.save", "ice-key-1", blanks.clone()).await;
+        let ice = jen.cost("ice-key-1", blanks).await;
+        let journal = jen.journal().await?;
+        let undo = seen_undo(&jen, &ice).await;
+        third.batch(HOLD_RECEIPTS).await?;
+        // The late save only reads the receipt, so it answers while the Undo is held up before its last step.
+        let (undone, late, released) = tokio::join!(
+            jen.knock(&jen.owner, undo.clone()),
+            jen.knock(&jen.owner, late_save.clone()),
+            finish_once_waited_for(&mut third, 1, ""),
+        );
+        released?;
+        assert_eq!(undone.json()["answer"], "done");
+        let late = late.json();
+        assert!(
+            late["answer"] == "already_done" || late["answer"] == "already_taken_back",
+            "{late}"
+        );
+        assert_eq!(jen.balance("60100").await?, Decimal::from(0));
+        assert_eq!(jen.balance("10100").await?, Decimal::from(0));
+        assert_eq!(jen.rows().await?, [2, 1, 1, 1, 2]);
+
+        let later = jen.knock(&jen.owner, late_save).await.json();
+        assert_eq!(later["answer"], "already_taken_back", "{later}");
+        assert_eq!(jen.balance("60100").await?, Decimal::from(0));
+        jen.assert_undo_kept_the_books(&journal, undo).await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn two_undos_at_the_same_moment_post_one_entry(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ice = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+        let journal = jen.journal().await?;
+        let accountant = jen.member("accountant").await?;
+        let body = seen_undo(&jen, &ice).await;
+        third.batch(HOLD_RECEIPTS).await?;
+        let (one, other, released) = tokio::join!(
+            jen.knock(&jen.owner, body.clone()),
+            jen.knock(&accountant, body.clone()),
+            finish_once_waited_for(&mut third, 2, ""),
+        );
+        released?;
+        let mut answers = [one, other].map(|answer| answer.json()["answer"].as_str().unwrap().to_string());
+        answers.sort();
+        assert_eq!(answers, ["already_done", "done"]);
+        assert_eq!(jen.rows().await?, [2, 1, 1, 1, 2]);
+        assert_eq!(jen.balance("60100").await?, Decimal::from(0));
+        jen.assert_undo_kept_the_books(&journal, body).await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_undo_waits_for_a_newer_change_of_the_cost_and_is_refused(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ice = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+        let counts = jen.counts().await?;
+        let body = seen_undo(&jen, &ice).await;
+        let change = format!("BEGIN; UPDATE costs SET rev = 2 WHERE workspace_id = '{}'", jen.id);
+        third.batch(&change).await?;
+        let (answer, changed) = tokio::join!(jen.knock(&jen.owner, body), finish_once_waited_for(&mut third, 1, ""));
+        changed?;
+        let answer = answer.json();
+        assert_eq!(
+            answer["why"],
+            "Something newer changed this cost. Take that back first."
+        );
+        assert_eq!(jen.counts().await?, counts);
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn an_undo_waits_for_the_closing_of_the_month_and_is_asked(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ice = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+        let counts = jen.counts().await?;
+        let body = seen_undo(&jen, &ice).await;
+        let close = format!(
+            "BEGIN;
+             SELECT id FROM workspaces WHERE id = '{id}' FOR UPDATE;
+             UPDATE workspaces SET books_closed_through = '2027-01-18' WHERE id = '{id}'",
+            id = jen.id
+        );
+        third.batch(&close).await?;
+        let (answer, closed) = tokio::join!(jen.knock(&jen.owner, body), finish_once_waited_for(&mut third, 1, ""));
+        closed?;
+        let answer = answer.json();
+        assert_eq!(answer["question"], "closed_month", "{answer}");
+        assert_eq!(jen.counts().await?, counts);
         Ok(())
     })
     .await

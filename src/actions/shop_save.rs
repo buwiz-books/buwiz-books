@@ -158,6 +158,10 @@ impl Work for ShopSave {
         })
     }
 
+    fn own_key(&self) -> Option<String> {
+        None
+    }
+
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
         lock_shops(workspace_id).await?;
         // Before the places, because a cost takes the row of its shop and then its place.
@@ -832,6 +836,10 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
 ///
 /// The column `shop_id` of the place says for which shop it was made or taken as a drawer, and it stays when the shop
 /// gives the drawer up. The column `drawer_place_id` of the shop says which place is its drawer now.
+///
+/// Decided: a money line of another shop counts here also when it was taken back, because its entries stay in the
+/// history of the account, and a drawer is one shop's place alone. The price is that after a cost from Cash on Hand was
+/// undone, another shop still gets a drawer account of its own.
 async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>, place_id: Uuid) -> laravel::Result<bool> {
     let is_taken: Option<bool> = db::query!(
         "SELECT EXISTS (
@@ -968,6 +976,10 @@ impl Plan for ShopPlan {
         })
     }
 
+    fn closed_month(&self) -> Option<String> {
+        None
+    }
+
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let workspace_id = save.workspace_id;
         assert_operational_write_allowed(workspace_id).await?;
@@ -1052,6 +1064,7 @@ impl Plan for ShopPlan {
         Ok(Written {
             before: self.old.as_ref().map(serde_json::to_value).transpose()?,
             records: json!([{ "type": "shop", "id": shop_id, "entries": 0 }]),
+            undoes: None,
         })
     }
 }

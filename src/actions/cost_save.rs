@@ -4,12 +4,14 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::books::{self, Part, Record};
 use super::cost_words::{CostAccount, account_for};
 use super::door::{Plan, Save, Work, Written};
 use super::kinds::{Blanks, NeedsBlank, name_key};
+use super::receipts::Receipt;
 use super::shop_save::open_shop;
 use crate::accounting::date_in_timezone;
 use crate::accounting::journal::DoorLine;
@@ -43,6 +45,10 @@ impl Work for CostSave {
             place_id: blanks.id("paid_from").expect("a needed blank"),
             person_id: blanks.id("who_got_it"),
         })
+    }
+
+    fn own_key(&self) -> Option<String> {
+        None
     }
 
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
@@ -179,6 +185,10 @@ impl Plan for CostPlan {
         })
     }
 
+    fn closed_month(&self) -> Option<String> {
+        None
+    }
+
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let &Save {
             workspace_id,
@@ -240,6 +250,104 @@ impl Plan for CostPlan {
         Ok(Written {
             before: None,
             records: json!([{ "type": "cost", "id": cost_id, "version": version, "entries": entries.len() }]),
+            undoes: None,
+        })
+    }
+}
+
+/// The version of a cost that a receipt made, as the receipt names it.
+#[derive(Deserialize)]
+struct SavedVersion {
+    id: Uuid,
+    version: i32,
+}
+
+/// A cost that can be taken back.
+#[derive(db::FromRow)]
+pub(super) struct StandingCost {
+    pub id: Uuid,
+    pub day: Date,
+    pub what: String,
+    pub currency: String,
+    state: String,
+    rev: i32,
+}
+
+/// Makes every other save of the cost of this receipt wait until the transaction ends.
+pub(super) async fn hold_saved(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<()> {
+    let SavedVersion { id, .. } = saved_version(receipt)?;
+    db::query!("SELECT id FROM costs WHERE workspace_id = {workspace_id} AND id = {id} FOR NO KEY UPDATE")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+fn saved_version(receipt: &Receipt) -> laravel::Result<SavedVersion> {
+    let [saved] = serde_json::from_value(receipt.records.clone())?;
+    Ok(saved)
+}
+
+impl StandingCost {
+    /// Decided: an Undo takes back only the version that its receipt made, so that it never takes a newer change with it.
+    /// The price is that the newer change is taken back first.
+    pub async fn of(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<Self> {
+        let SavedVersion { id, version } = saved_version(receipt)?;
+        let cost: Self = db::query!(
+            "SELECT id, day, what, currency, state, rev FROM costs WHERE workspace_id = {workspace_id} AND id = {id}"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("The cost of this receipt is gone"))?;
+        if cost.state != "counted" || cost.rev != version {
+            return Err(laravel::Error::msg(
+                "Something newer changed this cost. Take that back first.",
+            ));
+        }
+        Ok(cost)
+    }
+
+    pub fn record(&self) -> Record<'_> {
+        Record {
+            kind: "cost",
+            id: self.id,
+            day: self.day,
+            words: &self.what,
+        }
+    }
+
+    /// Marks the cost and its money, and takes its entries back. This is a new version of the cost.
+    pub async fn take_back(self, save: &Save, undoes: Uuid) -> laravel::Result<Written> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+        } = save;
+        let (cost_id, version) = (self.id, self.rev + 1);
+        db::query!(
+            "UPDATE costs SET state = 'taken_back', rev = {version}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {cost_id}"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE money_lines SET state = 'taken_back', updated_at = now()
+             WHERE workspace_id = {workspace_id} AND cost_id = {cost_id} AND state = 'counted'"
+        )
+        .update()
+        .await?;
+        let entries = books::show(
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+            &self.record(),
+            version,
+            Vec::new(),
+        )
+        .await?;
+        Ok(Written {
+            before: Some(json!({ "state": self.state, "version": self.rev })),
+            records: json!([{ "type": "cost", "id": cost_id, "version": version, "entries": entries.len() }]),
+            undoes: Some(undoes),
         })
     }
 }

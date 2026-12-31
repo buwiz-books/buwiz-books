@@ -93,7 +93,11 @@
 //! place that it would use was made before it got the workspace row, it gives the level-2 tokens and that row back and
 //! takes them again once, with the new place, and is refused when that happens a second time. The
 //! removal of a member takes the `shops` token and then the rows of the shops that ask this person, after the member
-//! row. No other writer takes the row of a shop or the `shops` token. A look at the door writes nothing and takes no
+//! row. No other writer takes the row of a shop or the `shops` token. An Undo takes the action-key token of its receipt,
+//! whose ID is its repeat key, then the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5
+//! workspace row `FOR SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes
+//! the token of its own key and only reads, so it does not wait for the Undo. No other writer takes the row of a cost that
+//! is saved. A look at the door writes nothing and takes no
 //! lock on the workspace row, no token and no exclusive lock. A look of a cost takes the level-0 guard and the member row
 //! `FOR SHARE`, and a look of a shop takes these two and then the row of its income account `FOR SHARE`.
 //!
