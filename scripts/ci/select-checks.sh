@@ -64,9 +64,10 @@ case "$area" in
             fi
         fi
 
-        # tests/frontend_routes.rs compares the addresses in resources/js with the routes, and tests/language.rs its
-        # texts with lang/...
-        if [[ "$tests" == false ]] && matches_any '^(resources/js|lang)/'; then
+        # tests/frontend_routes.rs compares the addresses in resources/js with the routes, tests/language.rs its texts
+        # with lang/, and both tests/language.rs and tests/home_screen.rs read the page from resources/views. The icons
+        # and the service worker are in public/...
+        if [[ "$tests" == false ]] && matches_any '^(resources/(js|views)|lang|public)/'; then
             routes=true
             if [[ "$run" == false ]]; then
                 reason="only the tests that read the front end are needed"

@@ -109,9 +109,9 @@ jobs:
               if: steps.select.outputs.tests == 'true'
               run: cargo test
 
-            - name: Test front-end routes and texts
+            - name: Test front-end routes, texts and home screen
               if: steps.select.outputs.routes == 'true'
-              run: cargo test --test frontend_routes --test language
+              run: cargo test --test frontend_routes --test language --test home_screen
 
     frontend:
         name: Frontend

@@ -1,3 +1,4 @@
+import { HttpNetworkError } from '@inertiajs/core';
 import { router } from '@inertiajs/react';
 
 export const NO_INTERNET = 'No internet · Walang internet';
@@ -7,7 +8,7 @@ export const NO_INTERNET = 'No internet · Walang internet';
  * "No internet". Anything else stays on its page, which keeps what someone typed, and shows the message.
  */
 export function watchForNoInternet(showMessage: (text: string) => void): () => void {
-    let tapped: { method: string; url: URL } | null = null;
+    let tapped: { id: string; method: string; url: URL } | null = null;
 
     const stops = [
         router.on('start', ({ detail: { visit } }) => {
@@ -15,10 +16,11 @@ export function watchForNoInternet(showMessage: (text: string) => void): () => v
             if (!visit.async && !visit.prefetch) tapped = visit;
         }),
         router.on('finish', ({ detail: { visit } }) => {
-            if (!visit.async && !visit.prefetch) tapped = null;
+            if (visit.id === tapped?.id) tapped = null;
         }),
-        router.on('networkError', () => {
-            if (!tapped) return;
+        router.on('networkError', ({ detail: { error } }) => {
+            // The event also carries any other error of a visit, and a refresh can fail while a save is still running.
+            if (!(error instanceof HttpNetworkError) || !tapped || error.url !== withoutHash(tapped.url)) return;
             const { method, url } = tapped;
             if (method === 'get' && url.pathname !== window.location.pathname) window.location.assign(url.href);
             else showMessage(NO_INTERNET);
@@ -26,4 +28,11 @@ export function watchForNoInternet(showMessage: (text: string) => void): () => v
         }),
     ];
     return () => stops.forEach((stop) => stop());
+}
+
+/** The address as the request sends it. */
+function withoutHash(url: URL): string {
+    const address = new URL(url);
+    address.hash = '';
+    return address.href;
 }

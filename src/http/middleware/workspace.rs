@@ -64,7 +64,7 @@ pub async fn resolve_workspace(
 
     let role: WorkspaceRole = member.parsed_role()?;
 
-    if request.method().is_safe() && wants_inertia_or_html(&request) {
+    if is_opened_by_person(&request) {
         request.session()?.put(LAST_WORKSPACE, workspace.id);
     }
 
@@ -75,4 +75,13 @@ pub async fn resolve_workspace(
     });
 
     Ok(next.run(request).await)
+}
+
+/// A page can also refresh itself, in whole or in part, while the person is at another business in another tab.
+fn is_opened_by_person(request: &Request) -> bool {
+    let headers = request.headers();
+    request.method().is_safe()
+        && wants_inertia_or_html(request)
+        && !headers.contains_key("x-inertia-partial-component")
+        && !headers.contains_key("x-live-update")
 }

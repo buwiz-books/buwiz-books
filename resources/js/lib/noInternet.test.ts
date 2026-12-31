@@ -1,3 +1,4 @@
+import { HttpNetworkError } from '@inertiajs/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NO_INTERNET, watchForNoInternet } from './noInternet';
 
@@ -18,11 +19,24 @@ const assign = vi.fn();
 const showMessage = vi.fn();
 let stop: () => void;
 
-function visitWithoutInternet(method: string, path: string, background = {}) {
-    const visit = { method, url: new URL(path, 'https://books.test'), async: false, prefetch: false, ...background };
+let lastId = 0;
+
+function start(method: string, path: string, background = {}) {
+    const url = new URL(path, 'https://books.test');
+    const visit = { id: String(++lastId), method, url, async: false, prefetch: false, ...background };
     listeners.get('start')?.({ detail: { visit } });
-    const answer = listeners.get('networkError')?.({ detail: { error: new Error('Failed to fetch') } });
-    listeners.get('finish')?.({ detail: { visit } });
+    const address = url.href.split('#')[0];
+    return {
+        fail: (error: Error = new HttpNetworkError('Network error', address)) =>
+            listeners.get('networkError')?.({ detail: { error } }),
+        finish: () => listeners.get('finish')?.({ detail: { visit } }),
+    };
+}
+
+function visitWithoutInternet(method: string, path: string, background = {}) {
+    const visit = start(method, path, background);
+    const answer = visit.fail();
+    visit.finish();
     return answer;
 }
 
@@ -60,4 +74,27 @@ it('says nothing when a page refreshes itself', () => {
     visitWithoutInternet('get', '/w/carinderia', { prefetch: true });
     expect(assign).not.toHaveBeenCalled();
     expect(showMessage).not.toHaveBeenCalled();
+});
+
+it('answers a link to a part of a page', () => {
+    expect(visitWithoutInternet('get', '/w/carinderia#day')).toBe(false);
+    expect(assign).toHaveBeenCalledExactlyOnceWith('https://books.test/w/carinderia#day');
+});
+
+it('leaves any other error as it is', () => {
+    const visit = start('get', '/w/carinderia');
+    expect(visit.fail(new TypeError('The page could not be shown'))).toBeUndefined();
+    expect(assign).not.toHaveBeenCalled();
+    expect(showMessage).not.toHaveBeenCalled();
+});
+
+it('answers only for the request that failed', () => {
+    const save = start('patch', '/account/language');
+    const refresh = start('get', '/w/carinderia', { async: true });
+    expect(refresh.fail()).toBeUndefined();
+    refresh.finish();
+    expect(showMessage).not.toHaveBeenCalled();
+
+    expect(save.fail()).toBe(false);
+    expect(showMessage).toHaveBeenCalledOnce();
 });

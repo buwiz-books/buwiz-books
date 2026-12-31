@@ -1088,6 +1088,15 @@ async fn the_business_that_was_opened_last_is_remembered(app: Application) -> la
         .header("Accept", "application/json")
         .await
         .assert_ok();
+    for (header, value) in [
+        ("X-Live-Update", "true"),
+        ("X-Inertia-Partial-Component", "Transactions/Index"),
+    ] {
+        inertia("/w/first/transactions", &signed_in)
+            .header(header, value)
+            .await
+            .assert_ok();
+    }
     let account = inertia("/account", &signed_in).await.json();
     assert_eq!(account["props"]["last_workspace_id"], second);
     Ok(())
