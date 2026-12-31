@@ -833,29 +833,33 @@ fn comparable_name(name: &str) -> String {
     name.trim().replace(['\u{2018}', '\u{2019}'], "'").to_lowercase()
 }
 
-/// The active account that has a name which any template gives to this number, or the only one for what the owner takes.
-/// The account on the number itself comes first.
+/// The active account that is the one of the template. Its own name counts on any number, a name from another template
+/// only on the number itself, and for what the owner takes also the only account with that subtype.
 fn find_strict_account<'a>(spec: &AccountSpec, accounts: &'a [ExistingAccountRow]) -> Option<&'a ExistingAccountRow> {
-    let names: Vec<String> = CoaPreset::ALL
-        .into_iter()
-        .flat_map(preset_specs)
-        .filter(|s| s.number == spec.number)
-        .map(|s| comparable_name(s.name))
-        .collect();
-    let is_draw = |a: &ExistingAccountRow| normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw");
     let active: Vec<&ExistingAccountRow> = accounts
         .iter()
         .filter(|a| a.is_active && a.account_type == spec.account_type)
         .collect();
-    let has_one_draw = spec.subtype == "owner_draw" && active.iter().filter(|a| is_draw(a)).count() == 1;
-    let matching: Vec<&ExistingAccountRow> = active
-        .into_iter()
-        .filter(|a| names.contains(&comparable_name(&a.name)) || (has_one_draw && is_draw(a)))
-        .collect();
-    matching
-        .iter()
-        .find(|a| a.account_number == spec.number)
-        .or_else(|| matching.first())
+    let on_number = active.iter().find(|a| a.account_number == spec.number);
+    let has_own_name = |a: &ExistingAccountRow| comparable_name(&a.name) == comparable_name(spec.name);
+    let has_name_of_a_template = |a: &ExistingAccountRow| {
+        CoaPreset::ALL
+            .into_iter()
+            .flat_map(preset_specs)
+            .any(|s| s.number == spec.number && comparable_name(s.name) == comparable_name(&a.name))
+    };
+    let only_draw = || {
+        let mut draws = active
+            .iter()
+            .filter(|a| normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw"));
+        let first = draws.next()?;
+        (spec.subtype == "owner_draw" && draws.next().is_none()).then_some(first)
+    };
+    on_number
+        .filter(|a| has_own_name(a))
+        .or_else(|| active.iter().find(|a| has_own_name(a)))
+        .or_else(|| on_number.filter(|a| has_name_of_a_template(a)))
+        .or_else(only_draw)
         .copied()
 }
 

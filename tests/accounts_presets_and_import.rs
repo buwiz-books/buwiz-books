@@ -1466,3 +1466,65 @@ async fn only_renumber_adds_an_account_when_its_number_is_taken(app: Application
     }
     Ok(())
 }
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_name_of_the_list_comes_before_the_name_of_another_list(app: Application) -> laravel::Result<()> {
+    let slug = "two-tax-names";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Sales Tax Payable", "account_number": "21050", "account_type": "liability", "subtype": "tax_liability" },
+        { "name": "Output VAT Payable", "account_number": "21500", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().all(|account| !account.contains("Output VAT")), "{added:?}");
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
+        Some("21500")
+    );
+    assert_eq!(
+        tax_code_account(slug, "VAT-12").await?.as_deref(),
+        Some("Output VAT Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_name_of_another_list_counts_only_on_the_number_of_the_list(app: Application) -> laravel::Result<()> {
+    let slug = "tax-receivable-12500";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Tax Receivable", "account_number": "12500", "account_type": "asset", "subtype": "tax_asset" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().any(|a| a == "12000 Input VAT Receivable"), "{added:?}");
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:input_vat"), Some("12000"));
+    assert!(mappings.iter().all(|(_, number)| number != "12500"), "{mappings:?}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_name_owners_draw_comes_before_the_subtype(app: Application) -> laravel::Result<()> {
+    let slug = "draw-by-name";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Jen's Drawings", "account_number": "30300", "account_type": "equity", "subtype": "owner_draw" },
+        { "name": "Owner's Draw", "account_number": "39000", "account_type": "equity", "subtype": "owners_equity" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_8_percent").await?;
+    assert!(
+        added.iter().all(|account| !account.contains("Owner's Draw")),
+        "{added:?}"
+    );
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "core:owner_draw"),
+        Some("39000")
+    );
+    Ok(())
+}
