@@ -882,6 +882,34 @@ async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
     server.free_space(size * 2)?;
     let checked = run(server.command("restore-check.sh").arg(&folder.0));
     assert_eq!(checked, (true, "Same\n".into()));
+
+    // The database in the backup can be larger than the live one...
+    let megabytes = |size: u64| format!("The check needs {} MB", size * 3 / 2 / 1024 / 1024 + 1);
+    let totals = folder.totals();
+    let (stored, counted) = totals.split_once('\n').unwrap();
+    assert!(stored.starts_with("database size|"), "{totals}");
+    let larger = size * 1024 * 4;
+    fs::write(
+        folder.0.join("totals.txt"),
+        format!("database size|{larger}\n{counted}"),
+    )?;
+    let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
+    assert!(!same, "{text}");
+    assert!(text.starts_with(&megabytes(larger)), "{text}");
+
+    // Without its size, the size of the dump says how much room is needed...
+    fs::write(folder.0.join("totals.txt"), counted)?;
+    let checked = run(server.command("restore-check.sh").arg(&folder.0));
+    assert_eq!(checked, (true, "Same\n".into()));
+    let dump = size * 1024;
+    fs::File::options()
+        .write(true)
+        .open(folder.0.join("database.dump"))?
+        .set_len(dump)?;
+    let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
+    assert!(!same, "{text}");
+    assert!(text.starts_with(&megabytes(dump * 10)), "{text}");
+    assert_eq!(server.checking_databases().await?, 0);
     Ok(())
 }
 
@@ -946,6 +974,25 @@ for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_l
     let (code, text) = server.back_up();
     assert_eq!(code, Some(10), "{text}");
     assert!(text.contains("statement timeout"), "{text}");
+
+    // Each statement is short enough, but all of them together are not...
+    let text = fs::read_to_string(&script)?;
+    assert!(text.contains("transaction_timeout = '30min'"));
+    fs::write(&script, text.replace("'30min'", "'4s'"))?;
+    fs::write(
+        server.installed.0.join("share/books/totals.sql"),
+        "SELECT pg_sleep(1);\n".repeat(10),
+    )?;
+    for file in server.stored() {
+        fs::remove_file(server.path("bucket").join(file))?;
+    }
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(10), "{text}");
+    assert!(text.contains("transaction timeout"), "{text}");
+    assert_eq!(
+        server.stored(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.sql"]
+    );
     Ok(())
 }
 
@@ -1054,6 +1101,11 @@ esac
             .replace("/srv/books", &format!("{root}/srv/books"))
             .replace("\"/run/", &format!("\"{root}/run/"));
         fs::write(tools.0.join("books-release"), release)?;
+        let ended = fs::read_to_string(script("bin/books-release-ended"))?;
+        fs::write(
+            tools.0.join("books-release-ended"),
+            ended.replace("/srv/books", &format!("{root}/srv/books")),
+        )?;
 
         Ok(Self { server, tools })
     }
@@ -1065,6 +1117,15 @@ esac
             .arg(self.tools.0.join("books-release"))
             .arg("live");
         command
+    }
+
+    /// What systemd runs after the release.
+    fn end(&self, result: &str) {
+        let (ended, text) = run(Command::new("bash")
+            .env("SERVICE_RESULT", result)
+            .arg(self.tools.0.join("books-release-ended"))
+            .arg("live"));
+        assert!(ended, "{text}");
     }
 
     /// Starts the release and stops it like systemd does, once a stand-in says that it is held open.
@@ -1101,14 +1162,54 @@ fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, P
 }
 
 #[laravel::test]
-async fn a_release_that_is_stopped_is_not_started_again() -> laravel::Result<()> {
+async fn a_release_that_is_stopped_is_tried_again() -> laravel::Result<()> {
     let release = Release::new("echo held\nexec sleep 60\n")?;
     release.stop_when_held()?;
-    assert_eq!(release.marks(), ["failed"]);
+    for result in ["success", "signal", "exit-code"] {
+        release.end(result);
+        assert!(release.marks().is_empty(), "{result}: {:?}", release.marks());
+    }
     assert_eq!(release.running(), Path::new("releases/build-1"));
+
+    stand_in(&release.tools, "books-backup", "")?;
+    let (released, text) = run(&mut release.command());
+    assert!(released, "{text}");
+    assert_eq!(release.marks(), ["passed"]);
+    assert_eq!(release.running(), Path::new("releases/build-2"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_release_that_takes_too_long_is_not_tried_again() -> laravel::Result<()> {
+    let release = Release::new("echo held\nexec sleep 60\n")?;
+    release.stop_when_held()?;
+    release.end("timeout");
+    assert_eq!(release.marks(), ["failed"]);
 
     assert_eq!(run(&mut release.command()), (true, String::new()));
     assert_eq!(release.running(), Path::new("releases/build-1"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_installed_build_is_not_marked_as_failed_later() -> laravel::Result<()> {
+    let release = Release::new("")?;
+    stand_in(&release.tools, "find", "exit 1\n")?;
+    let (released, text) = run(&mut release.command());
+    assert!(released, "{text}");
+    assert!(text.contains("Not every old release could be removed."), "{text}");
+    release.end("timeout");
+    assert_eq!(release.marks(), ["passed"]);
+
+    // The last line that it says can fail too...
+    let release = Release::new("")?;
+    let script = release.tools.0.join("books-release");
+    let text = fs::read_to_string(&script)?;
+    let said = "echo \"$build runs on the $copy copy.\"";
+    assert!(text.contains(said));
+    fs::write(&script, text.replace(said, "false"))?;
+    assert!(!run(&mut release.command()).0);
+    assert_eq!(release.marks(), ["passed"]);
     Ok(())
 }
 
@@ -1198,6 +1299,8 @@ async fn a_release_says_that_it_does_nothing_while_the_lock_is_held() -> laravel
 fn a_backup_or_a_release_that_hangs_is_stopped() {
     let unit = fs::read_to_string(script("systemd/books-release@.service")).unwrap();
     assert!(unit.lines().any(|line| line == "TimeoutStartSec=3h"), "{unit}");
+    let ended = "ExecStopPost=/usr/local/bin/books-release-ended %i";
+    assert!(unit.lines().any(|line| line == ended), "{unit}");
 
     let unit = fs::read_to_string(script("systemd/books-backup.service")).unwrap();
     assert!(unit.lines().any(|line| line == "TimeoutStartSec=6h 15min"), "{unit}");
@@ -1233,7 +1336,9 @@ async fn a_copy_is_checked_with_the_totals_that_it_was_made_with() -> laravel::R
         .arg(&books.database.0)
         .arg(&folder.0));
     assert!(copied, "{text}");
-    assert_eq!(folder.totals(), "people|1\n");
+    let totals = folder.totals();
+    assert!(totals.starts_with("database size|"), "{totals}");
+    assert_eq!(totals.lines().skip(1).collect::<Vec<_>>(), ["people|1"]);
 
     // The totals.sql of this version counts much more...
     assert_eq!(restore_check(&folder), (true, "Same\n".into()));
@@ -1251,13 +1356,16 @@ async fn a_copy_that_pg_dump_could_not_make_is_a_failure() -> laravel::Result<()
     let books = books().await?;
     let tools = Folder::new();
     stand_in(&tools, "pg_dump", "exit 1\n")?;
+    let counted = tools.0.join("counted");
+    let installed = installed_with(&format!("\\! touch '{}'\n", counted.display()))?;
     let folder = Folder::new();
-    let (copied, text) = run(command(script("bin/books-copy"))
+    let (copied, text) = run(command(installed.0.join("bin/books-copy"))
         .env("PATH", path_with(&[&tools.0]))
         .arg(&books.database.0)
         .arg(&folder.0));
     assert!(!copied, "{text}");
     assert!(text.contains("pg_dump made no copy."), "{text}");
+    assert!(!counted.exists(), "it counted without a copy");
     assert_eq!(fs::read_dir(&folder.0)?.count(), 0, "a part of a copy was kept");
     Ok(())
 }

@@ -13,13 +13,18 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv snapshot :snapshot
 \! pg_dump --format=custom --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" && mv "$folder/unfinished.dump" "$folder/database.dump"
--- A count that waits or runs too long ends without totals. The copy is already made.
+\set copied `[ -f "$folder/database.dump" ] && echo on || echo off`
+\if :copied
+-- A count that waits or runs too long ends without totals. The last limit is for all of it, and starts here.
 SET lock_timeout = '30s';
 SET statement_timeout = '15min';
+SET transaction_timeout = '30min';
 \o :output
+SELECT 'database size', pg_database_size(current_database());
 \i :totals
 \o
 COMMIT;
+\endif
 SQL
 
 # psql goes on when pg_dump fails, so only the finished file says that there is a copy.

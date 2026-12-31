@@ -27,8 +27,12 @@ missing=$(sql -At -d postgres -c "SELECT string_agg(name, ', ')
     WHERE name NOT IN (SELECT rolname FROM pg_roles)")
 [[ -z $missing ]] || { echo "Install a version of Books on this server first: it lacks the roles $missing." >&2; exit 1; }
 if [[ $EUID == 0 ]]; then
+    size=$(sed -n 's/^database size|//p' "$backup/totals.txt")
+    # A dump is compressed, so a backup that doesn't say its size gets a wide guess.
+    [[ -n $size ]] || size=$(($(wc -c < "$backup/database.dump") * 10))
+    live=$(sql -At -d postgres -c "SELECT pg_database_size('books_live')")
     # In KB, like df. The live database shares this disk.
-    needed=$(sql -At -d postgres -c "SELECT pg_database_size('books_live') * 3 / 2 / 1024")
+    needed=$(((size > live ? size : live) * 3 / 2 / 1024))
     data=$(sql -At -d postgres -c 'SHOW data_directory')
     free=$(df -Pk "$data" | awk 'NR == 2 { print $4 }')
     ((free >= needed)) || {
@@ -54,7 +58,9 @@ as_postgres pg_restore --exit-on-error --dbname "$database" < "$backup/database.
 # Counted the way the backup was, also when a newer version counts differently.
 sql -At -d "$database" < "$backup/totals.sql" > "$work/totals.txt"
 
-if ! diff "$backup/totals.txt" "$work/totals.txt" > "$work/differences"; then
+# The size is only for the free space: a database that comes back is packed tighter.
+sed '/^database size|/d' "$backup/totals.txt" > "$work/expected.txt"
+if ! diff "$work/expected.txt" "$work/totals.txt" > "$work/differences"; then
     echo "Not the same. < is the backup, > is what came back:"
     grep '^[<>]' "$work/differences"
     exit 1
