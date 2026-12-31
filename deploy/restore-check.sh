@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump and totals.txt.
+# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump, totals.txt and totals.sql.
 # It restores into a new database of its own, compares the totals, and removes that database again.
-# Exit code 3 means that another version of totals.sql counted this backup, and 1 that it isn't the same.
+# Exit code 3 means that another version of totals.sql counted this backup, and 1 that it isn't the same or
+# couldn't be checked.
 set -euo pipefail
 backup=$(cd "${1:?usage: restore-check.sh FOLDER}" && pwd)
 for file in database.dump totals.txt; do
@@ -41,10 +42,13 @@ if [[ $EUID == 0 ]]; then
     live=$(sql -At -d postgres -c "SELECT pg_database_size('books_live')")
     # In KB, like df. The live database shares this disk.
     needed=$(((size > live ? size : live) * 3 / 2 / 1024))
+    # A restore also fills PostgreSQL's journal, up to this size.
+    journal=$(($(sql -At -d postgres -c "SELECT pg_size_bytes(current_setting('max_wal_size'))") / 1024))
     data=$(sql -At -d postgres -c 'SHOW data_directory')
     free=$(df -Pk "$data" | awk 'NR == 2 { print $4 }')
-    ((free >= needed)) || {
-        echo "The check needs $((needed / 1024 + 1)) MB of free space in $data, and only $((free / 1024)) MB is left." >&2
+    ((free >= needed + journal)) || {
+        echo "The check needs $((needed / 1024 + 1)) MB for the database and $((journal / 1024)) MB for PostgreSQL's journal," \
+            "and only $((free / 1024)) MB is free in $data." >&2
         exit 1
     }
 fi
@@ -64,8 +68,15 @@ sql -d postgres -c "REVOKE CONNECT ON DATABASE $database FROM PUBLIC"
 
 as_postgres pg_restore --exit-on-error --dbname "$database" < "$backup/database.dump"
 other_version=false
-[[ ! -f $backup/totals.sql ]] || cmp -s "$backup/totals.sql" "$counting" || other_version=true
-sql -At -d "$database" < "$counting" > "$work/totals.txt"
+if [[ ! -f $backup/totals.sql ]]; then
+    echo "The folder has no totals.sql, so the check cannot tell whether another version counted this backup."
+elif ! cmp -s "$backup/totals.sql" "$counting"; then
+    other_version=true
+fi
+sql -At -d "$database" < "$counting" > "$work/totals.txt" || {
+    echo "The totals of the restored copy could not be counted." >&2
+    exit 1
+}
 
 # The size is only for the free space: a database that comes back is packed tighter.
 sed '/^database size|/d' "$backup/totals.txt" > "$work/expected.txt"

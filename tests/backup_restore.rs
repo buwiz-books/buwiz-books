@@ -616,6 +616,23 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
     assert_eq!(emails.matches("email: ").count(), 1, "{emails}");
     assert!(emails.contains("the bucket is full"), "{emails}");
     assert!(text.contains("the bucket is full"), "{text}");
+    assert!(text.contains("This backup has no totals."), "{text}");
+
+    // Without only the file that says how it was counted, the backup has its totals...
+    fs::remove_file(server.path("bucket/totals.sql"))?;
+    server.on_upload("[[ $4 != */totals.sql ]] || exit 1\ncp \"$4\" \"$bucket/\"\n")?;
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(10), "{text}");
+    let lacks = "This backup has its totals, but its totals.sql is missing.";
+    assert!(text.contains(lacks), "{text}");
+    assert!(!text.contains("no totals"), "{text}");
+    assert_eq!(
+        server.stored(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.txt"]
+    );
+    let emails = server.emails();
+    assert_eq!(emails.matches("email: ").count(), 1, "{emails}");
+    assert!(emails.contains(lacks), "{emails}");
 
     // An email that can't be sent has its own code...
     fs::create_dir(server.path("emails"))?;
@@ -845,7 +862,7 @@ async fn a_restore_is_refused_while_a_backup_runs() -> laravel::Result<()> {
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(
         fs::read_to_string(server.path("restore"))?,
-        "A release, a backup, a check or a setup is running. Try again when it is done.\n"
+        "A release, a backup, a restore, a check or a setup is running. Try again when it is done.\n"
     );
     assert!(
         !server.path("services").exists(),
@@ -968,14 +985,31 @@ async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
         .await?;
     let size = u64::try_from(size).unwrap();
 
-    server.free_space(size * 5 / 4)?;
-    let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
-    assert!(!same, "{text}");
-    assert!(text.starts_with("The check needs "), "{text}");
-    assert_eq!(text.lines().count(), 1, "{text}");
-    assert_eq!(server.checking_databases().await?, 0);
+    let journal = 64 * 1024;
+    stand_in(
+        &server.tools,
+        "psql",
+        &format!(
+            "[[ $* != *pg_size_bytes*max_wal_size* ]] || {{ echo {}; exit; }}\nPATH=${{PATH#*:}}\nexec psql \"$@\"\n",
+            journal * 1024
+        ),
+    )?;
 
-    server.free_space(size * 2)?;
+    // There is room for the database or for the journal, but not for both...
+    for free in [size * 2, journal + size] {
+        server.free_space(free)?;
+        let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
+        assert!(!same, "{text}");
+        assert!(text.starts_with("The check needs "), "{text}");
+        assert!(
+            text.contains(" MB for the database and 64 MB for PostgreSQL's journal, and only "),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(server.checking_databases().await?, 0);
+    }
+
+    server.free_space(journal + size * 2)?;
     let checked = run(server.command("restore-check.sh").arg(&folder.0));
     assert_eq!(checked, (true, "Same\n".into()));
 
@@ -1468,6 +1502,22 @@ async fn a_copy_is_made_without_the_file_that_counts() -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn a_check_that_cannot_count_is_a_failure() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 1 / 0;\n")?;
+    let folder = copy(&books.database);
+    let output = server.command("restore-check.sh").arg(&folder.0).output()?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("The totals of the restored copy could not be counted.\n"),
+        "{text}"
+    );
+    assert_eq!(server.checking_databases().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_copy_is_checked_with_the_totals_that_are_installed() -> laravel::Result<()> {
     let books = books().await?;
     let installed = installed_with("SELECT 'people', count(*) FROM users;\n")?;
@@ -1492,17 +1542,19 @@ async fn a_copy_is_checked_with_the_totals_that_are_installed() -> laravel::Resu
     );
 
     // Without it, nobody knows how the backup was counted...
+    let unknown =
+        "The folder has no totals.sql, so the check cannot tell whether another version counted this backup.\n";
     fs::remove_file(folder.0.join("totals.sql"))?;
     let output = command(script("restore-check.sh")).arg(&folder.0).output()?;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("another version"),
+        String::from_utf8_lossy(&output.stdout).starts_with(unknown),
         "{output:?}"
     );
 
     let folder = copy(&books.database);
     fs::remove_file(folder.0.join("totals.sql"))?;
-    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+    assert_eq!(restore_check(&folder), (true, format!("{unknown}Same\n")));
     Ok(())
 }
 

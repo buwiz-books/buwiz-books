@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies the live database, the uploaded files and the settings to the backup bucket: books-backup [--locked]
-# Exit code 10 means that the backup is stored without its totals and the founders got an email about it, and 11 that
-# this email could not be sent. Every other code is a failed backup. The shell never ends with 10 or 11 by itself.
+# Exit code 10 means that the backup is stored without its totals or its totals.sql and the founders got an email
+# about it, and 11 that this email could not be sent. Every other code is a failed backup. The shell never ends with 10 or 11 by itself.
 # --locked is for a release, which already holds the lock that only one of them can have.
 set -euo pipefail
 trap 'exit 1' ERR
@@ -25,8 +25,8 @@ trap 'rm -rf "$work" "$copy"' EXIT
 target=s3://$BACKUP_BUCKET/live/$(date -u +%Y-%m-%dT%H-%M-%SZ)
 
 # Without its totals a copy can't be checked, but it is still a backup.
-complete=true
-runuser -u postgres -- books-copy books_live "$copy" 2> "$work/problem" || complete=false
+lacks=
+runuser -u postgres -- books-copy books_live "$copy" 2> "$work/problem" || lacks="This backup has no totals."
 cat "$work/problem" >&2
 [[ -f $copy/database.dump ]] || exit 1
 packed=0
@@ -43,13 +43,16 @@ for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env}; do
 done
 shopt -s nullglob
 for file in "$copy"/totals.*; do
-    upload "$file" 2> "$work/upload" || complete=false
+    upload "$file" 2> "$work/upload" || case $file in
+        */totals.txt) lacks="This backup has no totals." ;;
+        *) lacks=${lacks:-"This backup has its totals, but its totals.sql is missing."} ;;
+    esac
     tee -a "$work/problem" < "$work/upload" >&2
 done
 echo "Backed up to $target"
-if ! $complete; then
-    echo "This backup has no totals." >&2
-    books-alert "Storing the totals of a backup" "The backup itself is stored. The error was: $(tail -n 20 "$work/problem")" 9>&- || {
+if [[ -n $lacks ]]; then
+    echo "$lacks" >&2
+    books-alert "Storing the totals of a backup" "The backup itself is stored. $lacks The error was: $(tail -n 20 "$work/problem")" 9>&- || {
         echo "The founders got no email about it." >&2
         exit 11
     }

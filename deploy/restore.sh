@@ -23,7 +23,7 @@ now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
 exec 9> /run/books-release-live.lock
-flock -n 9 || { echo "A release, a backup, a check or a setup is running. Try again when it is done." >&2; exit 1; }
+flock -n 9 || { echo "A release, a backup, a restore, a check or a setup is running. Try again when it is done." >&2; exit 1; }
 systemctl stop books-release@live.timer books-backup.timer
 trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 

@@ -61,13 +61,13 @@ A restore and a check load a backup with full rights in PostgreSQL, so only use 
 
 ### Check that a backup comes back
 
-Do this once a month. Put `database.dump` and `totals.txt` of one backup in a folder on the server, and run:
+Do this once a month. Put `database.dump`, `totals.txt` and `totals.sql` of one backup in a folder on the server, and run:
 
 ```bash
 sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
 ```
 
-It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. It needs free space for one and a half times the live database or the database in the backup, whichever is larger, and stops before it starts when there is less. The backup's size is in `totals.txt`; without it, the check says so and counts ten times the size of `database.dump`.
+It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. It needs free space for one and a half times the live database or the database in the backup, whichever is larger, plus the `max_wal_size` of PostgreSQL for the journal that a restore writes, and stops before it starts when there is less. The backup's size is in `totals.txt`; without it, the check says so and counts ten times the size of `database.dump`.
 
 `Same` means that these are equal in the backup and in what came back:
 
@@ -78,9 +78,9 @@ It restores the copy into a new database, counts again and removes that database
 - the table, the name, the command and the roles of each row rule
 - the table and the name of each trigger, and whether it is on
 
-Nothing else is compared: not what is in the rows, not the text of a row rule or a trigger, and not `files.tar.gz` or `live.env`. When a line differs, the check shows it and ends with exit code 1.
+Nothing else is compared: not what is in the rows, not the text of a row rule or a trigger, and not `files.tar.gz` or `live.env`. When a line differs, the check shows it and ends with exit code 1. It ends with 1 too when it can't count the restored copy.
 
-`totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted. The check always counts with the `totals.sql` that is installed on the server. When you put the one of the backup in the folder too and it is another version, the check says so and ends with exit code 3, because lines can then differ for that reason. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get one email that says why. A new version that makes such a backup is still installed. Remove the folder afterwards.
+`totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted. The check always counts with the `totals.sql` that is installed on the server. When the one of the backup is another version, the check says so and ends with exit code 3, because lines can then differ for that reason. When it is missing, the check says that it cannot tell. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get one email that says why. They also get one when only `totals.sql` could not be uploaded. A new version that makes such a backup is still installed. Remove the folder afterwards.
 
 ## Check changes
 
