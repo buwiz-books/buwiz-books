@@ -22,7 +22,7 @@ pub use business_rule::{
     BusinessRuleVersionApproval, RuleEffectApplication, RuleEvaluation, RuleGenerationBatch, RuleProposalItem,
     RuleSimulation,
 };
-pub use day::{Cost, MoneyLine, Shop, ShopPlace};
+pub use day::{Cost, MoneyLine, Sale, Shop, ShopDay, ShopPlace};
 pub use ingestion::{IngestionArtifact, IngestionEnvelope, IngestionEvent, IngestionItem};
 pub use otp::EmailOtpCode;
 pub use proposal::{
