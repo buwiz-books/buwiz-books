@@ -112,6 +112,15 @@ pub struct CoaPresetPlannedTaxCode {
     pub name: String,
 }
 
+/// A tax code and the account that it will post to.
+#[derive(Debug, Clone, Serialize)]
+pub struct CoaPresetPlannedTaxCodeLink {
+    pub code: String,
+    pub name: String,
+    pub account_number: String,
+    pub account_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CoaPresetConflict {
     pub account_number: String,
@@ -131,7 +140,7 @@ pub struct CoaPresetPreview {
     pub will_map: Vec<CoaPresetPlannedMap>,
     pub will_add_tax_codes: Vec<CoaPresetPlannedTaxCode>,
     /// Codes that the workspace has without an account.
-    pub will_link_tax_codes: Vec<CoaPresetPlannedTaxCode>,
+    pub will_link_tax_codes: Vec<CoaPresetPlannedTaxCodeLink>,
     pub changes_preset: bool,
     pub keeps_existing_mappings: usize,
     pub conflicts: Vec<CoaPresetConflict>,
@@ -143,6 +152,7 @@ pub struct CoaPresetApplyResult {
     pub created: usize,
     pub mappings_written: usize,
     pub tax_codes_added: usize,
+    pub tax_codes_linked: usize,
     pub preset_id: String,
 }
 
@@ -835,19 +845,21 @@ fn comparable_name(name: &str) -> String {
     name.trim().replace(['\u{2018}', '\u{2019}'], "'").to_lowercase()
 }
 
-/// Whether an account on the number of a strict line has a name that any template gives it, or names the VAT of the line.
-fn has_name_for_its_number(account: &ExistingAccountRow) -> bool {
-    let name = comparable_name(&account.name);
-    let names_the_vat = match account.account_number.as_str() {
-        "12000" => name.contains("input vat"),
-        "21100" => name.contains("output vat"),
-        _ => false,
-    };
-    names_the_vat
-        || CoaPreset::ALL
-            .into_iter()
-            .flat_map(preset_specs)
-            .any(|s| s.number == account.account_number && comparable_name(s.name) == name)
+fn is_named_by_a_template(name: &str, number: &str) -> bool {
+    CoaPreset::ALL
+        .into_iter()
+        .flat_map(preset_specs)
+        .any(|s| s.number == number && comparable_name(s.name) == comparable_name(name))
+}
+
+/// Whether the name is the name of the line. The VAT lines also have a short name.
+fn has_line_name(name: &str, line_name: &str) -> bool {
+    let name = comparable_name(name);
+    name == comparable_name(line_name)
+        || matches!(
+            (line_name, name.as_str()),
+            ("Input VAT Receivable", "input vat") | ("Output VAT Payable", "output vat")
+        )
 }
 
 fn strict_mappings() -> impl Iterator<Item = &'static MappingSpec> {
@@ -868,7 +880,7 @@ fn has_name_of_another_strict_line(account: &ExistingAccountRow, spec: &AccountS
                 .chain(COMMON_ACCOUNTS)
                 .find(|s| s.number == m.account_number)
         })
-        .any(|s| comparable_name(s.name) == comparable_name(&account.name))
+        .any(|s| has_line_name(&account.name, s.name))
 }
 
 /// The existing account that a line of the template uses.
@@ -906,15 +918,19 @@ impl LineLinks {
 
 /// Gives each line of the template its account. A line without one needs a new account.
 ///
-/// Owner's Draw, Input VAT and Output VAT are the strict lines. The first that fits wins: the mapped account; an active
-/// account with the name of the line, on its number first; the one on its number if its name fits the line; for
-/// Owner's Draw the only active account with that subtype. They use no account that another line has by a link.
+/// Owner's Draw, Input VAT and Output VAT are the strict lines. The first that fits wins: the mapped account; the active
+/// account that a tax code of the line posts to; an active account with the name of the line, on its number first; the
+/// one on its number with a name from any template; one with the short name of the line; for Owner's Draw the only active
+/// account with that subtype. They use no account that another line has by a link.
+///
+/// `kept_specs` are the VAT lines that the template leaves out. They get an account that the business has, but no new one.
 ///
 /// Another line uses the account on its number, or else an active one with its name. Only when the account on its number
 /// belongs to a strict line, by name or link, and does not have the name of this line, its own mapping and tax codes come
 /// first, and without them it may be left out.
 fn assign_accounts<'a>(
     specs: &[AccountSpec],
+    kept_specs: &[AccountSpec],
     mappings: &[&MappingSpec],
     links: &LineLinks,
     accounts: &'a [ExistingAccountRow],
@@ -930,7 +946,10 @@ fn assign_accounts<'a>(
     let mut assigned = HashMap::new();
     let mut strict_accounts = links.strict_accounts.clone();
 
-    for spec in strict {
+    let kept = kept_specs
+        .iter()
+        .filter(|s| !links.strict_accounts.contains_key(s.number));
+    for spec in strict.into_iter().chain(kept) {
         let account = strict_account(spec, specs, mappings, links, accounts);
         if let Some(LineAccount::Linked(a) | LineAccount::Named(a)) = account {
             strict_accounts.insert(spec.number, a.id);
@@ -994,21 +1013,27 @@ fn strict_account<'a>(
                 && !links.is_linked_to_another(mappings, spec.number, a.id)
         })
         .collect();
+    let is_kept = specs.iter().all(|s| s.number != spec.number);
     let named = usable
         .iter()
         .copied()
-        .filter(|a| comparable_name(&a.name) == comparable_name(spec.name))
-        .min_by_key(|a| a.account_number != spec.number);
-    let linked = links.mapped.get(spec.number);
-    match linked.and_then(|id| accounts.iter().find(|a| a.id == *id)) {
+        .filter(|a| {
+            has_line_name(&a.name, spec.name)
+                || (!is_kept && a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
+        })
+        .min_by_key(|a| {
+            let has_full_name = comparable_name(&a.name) == comparable_name(spec.name);
+            (!has_full_name, a.account_number != spec.number)
+        });
+    let codes = links.tax_codes.get(spec.number).map(Vec::as_slice).unwrap_or_default();
+    let linked = links
+        .mapped
+        .get(spec.number)
+        .and_then(|id| accounts.iter().find(|a| a.id == *id))
+        .or_else(|| usable.iter().copied().find(|a| codes.contains(&a.id)));
+    match linked {
         Some(account) => Some(LineAccount::Linked(account)),
         None => named
-            .or_else(|| {
-                usable
-                    .iter()
-                    .copied()
-                    .find(|a| a.account_number == spec.number && has_name_for_its_number(a))
-            })
             .or_else(|| only_owner_draw(spec, specs, accounts).filter(|a| usable.iter().any(|u| u.id == a.id)))
             .map(LineAccount::Named),
     }
@@ -1151,7 +1176,14 @@ async fn build_preset_plan(
             .filter(|c| has_no_account(c))
             .filter_map(|c| c.account_number),
     );
-    let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
+    let mut kept_specs = Vec::new();
+    if preset.is_without_vat() {
+        kept_specs = preset_specs(CoaPreset::PhilippinesSmb);
+        kept_specs.retain(|s| {
+            VAT_ACCOUNT_NUMBERS.contains(&s.number) && strict_mappings().any(|m| m.account_number == s.number)
+        });
+    }
+    let assigned = assign_accounts(&specs, &kept_specs, &mappings, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
         let is_strict = mappings
@@ -1171,12 +1203,25 @@ async fn build_preset_plan(
             });
             let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
             let other_use = matched_by == "number" && has_other_use(existing, spec.name, spec.subtype);
-            if matched_by != "link" && lacks_subtype && !spec.subtype.is_empty() && !other_use {
+            let is_the_line = matched_by != "link" || has_line_name(&existing.name, spec.name);
+            if is_the_line && lacks_subtype && !spec.subtype.is_empty() && !other_use {
                 will_fill_subtype.push(CoaPresetPlannedFillSubtype {
                     name: existing.name.clone(),
                     subtype: spec.subtype.to_string(),
                 });
                 fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
+            }
+            let has_a_free_number = preset == CoaPreset::PhilippinesSmb
+                && !is_strict
+                && matched_by == "number"
+                && existing.is_active
+                && VAT_ACCOUNT_NUMBERS.contains(&spec.number)
+                && !is_named_by_a_template(&existing.name, spec.number);
+            if has_a_free_number {
+                warnings.push(format!(
+                    "{} {} stays as it is, so {} is not added.",
+                    existing.account_number, existing.name, spec.name
+                ));
             }
             if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && other_use {
                 warnings.push(format!(
@@ -1184,10 +1229,12 @@ async fn build_preset_plan(
                     existing.name, existing.account_number
                 ));
             } else if spec.number != CWT_ACCOUNT_NUMBER && lacks_subtype && other_use {
-                warnings.push(format!(
-                    "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
-                    existing.name, existing.account_number, spec.name
-                ));
+                if !has_a_free_number {
+                    warnings.push(format!(
+                        "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+                        existing.name, existing.account_number, spec.name
+                    ));
+                }
                 explained_numbers.insert(spec.number);
                 continue;
             } else if !existing.is_active {
@@ -1231,9 +1278,19 @@ async fn build_preset_plan(
                                 spec.name, spec.number, existing.name
                             ));
                         } else if same_type {
+                            let is_used_by_another = assigned.iter().any(|(number, account)| {
+                                *number != spec.number
+                                    && matches!(
+                                        account,
+                                        LineAccount::Linked(a) | LineAccount::OnNumber(a) | LineAccount::Named(a)
+                                            if a.id == existing.id
+                                    )
+                            });
                             let (reason, hint) = if !existing.is_active {
                                 ("deactivated".into(), String::new())
-                            } else if links.is_linked_to_another(&mappings, spec.number, existing.id) {
+                            } else if is_used_by_another
+                                || links.is_linked_to_another(&mappings, spec.number, existing.id)
+                            {
                                 ("another account of the template".into(), String::new())
                             } else {
                                 (
@@ -1340,24 +1397,27 @@ async fn build_preset_plan(
     }
 
     // A business without VAT keeps the VAT accounts that it already has, so their mappings are set too.
-    if preset.is_without_vat() {
-        let vat_specs = preset_specs(CoaPreset::PhilippinesSmb);
-        for mapping in strict_mappings().filter(|m| mapped_account(m).is_none()) {
-            let vat_spec = vat_specs
-                .iter()
-                .find(|s| s.number == mapping.account_number && VAT_ACCOUNT_NUMBERS.contains(&s.number));
-            if let Some(LineAccount::Named(account)) =
-                vat_spec.and_then(|s| strict_account(s, &vat_specs, &mappings, &links, &existing_accounts))
-            {
-                resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(account.id));
-                will_map.push(CoaPresetPlannedMap {
-                    mapping_type: mapping.mapping_type.to_string(),
-                    source_key: mapping.source_key.to_string(),
-                    source: "preset".into(),
-                });
-                mappings_to_write.push(mapping);
-            }
+    for mapping in strict_mappings() {
+        let (account, matched_by) = match assigned.get(mapping.account_number) {
+            Some(LineAccount::Linked(account)) => (account, "link"),
+            Some(LineAccount::Named(account)) => (account, "name"),
+            _ => continue,
+        };
+        if kept_specs.iter().all(|s| s.number != mapping.account_number) {
+            continue;
         }
+        will_reuse.push(CoaPresetPlannedReuse {
+            name: account.name.clone(),
+            account_number: Some(account.account_number.clone()),
+            matched_by: matched_by.into(),
+        });
+        resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(account.id));
+        will_map.push(CoaPresetPlannedMap {
+            mapping_type: mapping.mapping_type.to_string(),
+            source_key: mapping.source_key.to_string(),
+            source: "preset".into(),
+        });
+        mappings_to_write.push(mapping);
     }
 
     for spec in &specs {
@@ -1413,19 +1473,31 @@ async fn build_preset_plan(
             name: spec.name.to_string(),
         })
         .collect();
-    let will_link_tax_codes: Vec<CoaPresetPlannedTaxCode> = preset_codes
+    let will_link_tax_codes: Vec<CoaPresetPlannedTaxCodeLink> = preset_codes
         .iter()
-        .filter(|spec| {
+        .filter(|code| {
             existing_tax_codes
                 .iter()
-                .any(|t| t.code == spec.code && t.account_id.is_none())
-                && spec
-                    .account_number
-                    .is_some_and(|number| resolved_spec_accounts.contains_key(number))
+                .any(|t| t.code == code.code && t.account_id.is_none())
         })
-        .map(|spec| CoaPresetPlannedTaxCode {
-            code: spec.code.to_string(),
-            name: spec.name.to_string(),
+        .filter_map(|code| {
+            let number = code.account_number?;
+            let (account_number, account_name) = match resolved_spec_accounts.get(number)? {
+                PlannedAccountTarget::Existing(id) => {
+                    let account = existing_accounts.iter().find(|a| a.id == *id)?;
+                    (account.account_number.clone(), account.name.clone())
+                }
+                PlannedAccountTarget::NewNumber(new_number) => {
+                    let spec = specs.iter().find(|s| s.number == number)?;
+                    (new_number.clone(), spec.name.to_string())
+                }
+            };
+            Some(CoaPresetPlannedTaxCodeLink {
+                code: code.code.to_string(),
+                name: code.name.to_string(),
+                account_number,
+                account_name,
+            })
         })
         .collect();
     let kept_vat_codes: Vec<&str> = existing_tax_codes
@@ -1617,18 +1689,20 @@ pub async fn apply_coa_preset_with_options(
 
     let preset_codes = preset_tax_codes(preset);
     insert_tax_codes(workspace_id, &preset_codes, &account_ids).await?;
+    let mut tax_codes_linked = 0;
     for planned in &plan.preview.will_link_tax_codes {
         let account_id = preset_codes
             .iter()
             .find(|spec| spec.code == planned.code)
             .and_then(|spec| account_ids.get(spec.account_number?))
             .copied();
-        db::query!(
+        let linked = db::query!(
             "UPDATE tax_codes SET account_id = {account_id}, updated_at = now()
              WHERE workspace_id = {workspace_id} AND code = {planned.code} AND account_id IS NULL"
         )
         .update()
         .await?;
+        tax_codes_linked += linked as usize;
     }
 
     if let Some(&first_account_id) = created_by_number
@@ -1663,6 +1737,7 @@ pub async fn apply_coa_preset_with_options(
         created: created_by_number.len(),
         mappings_written,
         tax_codes_added: plan.preview.will_add_tax_codes.len(),
+        tax_codes_linked,
         preset_id: preset_name.to_string(),
     })
 }

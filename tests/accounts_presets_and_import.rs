@@ -2123,7 +2123,12 @@ async fn a_tax_code_without_an_account_gets_the_account_of_its_line(app: Applica
     let owner = blank_workspace(&app, slug).await?;
     store_tax_code(slug, "VAT-12", None).await?;
     let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
-    assert_eq!(preview["will_link_tax_codes"][0]["code"], "VAT-12", "{preview}");
+    assert_eq!(
+        preview["will_link_tax_codes"],
+        json!([
+            { "code": "VAT-12", "name": "12% Standard VAT", "account_number": "21100", "account_name": "Output VAT Payable" }
+        ])
+    );
     accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
     assert_eq!(
         tax_code_account(slug, "VAT-12").await?.as_deref(),
@@ -2295,7 +2300,7 @@ async fn the_preview_names_a_deactivated_account_that_a_link_points_to(app: Appl
 }
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
-async fn a_vat_account_on_its_own_number_counts_by_a_part_of_its_name(app: Application) -> laravel::Result<()> {
+async fn a_vat_account_counts_by_its_short_name(app: Application) -> laravel::Result<()> {
     let slug = "short-vat-names";
     let owner = blank_workspace(&app, slug).await?;
     let rows = json!([
@@ -2310,19 +2315,24 @@ async fn a_vat_account_on_its_own_number_counts_by_a_part_of_its_name(app: Appli
     assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21100"));
     assert_eq!(tax_code_account(slug, "VAT-12").await?.as_deref(), Some("Output VAT"));
 
-    let slug = "other-tax-and-short-name";
-    let owner = blank_workspace(&app, slug).await?;
-    let rows = json!([
-        { "name": "Income Tax Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" },
-        { "name": "Output VAT", "account_number": "21500", "account_type": "liability", "subtype": "tax_liability" }
-    ]);
-    import_rows(&app, &owner, slug, rows).await;
-    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
-    assert!(added.iter().any(|a| a == "21101 Output VAT Payable"), "{added:?}");
-    assert_eq!(
-        mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
-        Some("21101")
-    );
+    for (slug, name, other, output_vat) in [
+        ("deferred-vat", "Deferred Output VAT", "Output VAT", "21500"),
+        ("deferred-vat-only", "Deferred Output VAT", "Loans", "21101"),
+        ("income-tax", "Income Tax Payable", "Loans", "21101"),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": name, "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" },
+            { "name": other, "account_number": "21500", "account_type": "liability", "subtype": "tax_liability" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
+            Some(output_vat),
+            "{slug}"
+        );
+    }
     Ok(())
 }
 
@@ -2347,6 +2357,24 @@ async fn a_list_without_vat_maps_the_vat_accounts_that_the_business_has(app: App
             ]),
             Some("12000"),
             Some("21500"),
+        ),
+        (
+            "has-sales-tax",
+            "philippines_smb_non_vat",
+            json!([
+                { "name": "Sales Tax Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+            ]),
+            None,
+            None,
+        ),
+        (
+            "has-deferred-vat",
+            "philippines_smb_non_vat",
+            json!([
+                { "name": "Deferred Output VAT", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+            ]),
+            None,
+            None,
         ),
         (
             "has-no-vat",
@@ -2379,5 +2407,151 @@ async fn a_list_without_vat_maps_the_vat_accounts_that_the_business_has(app: App
         assert_eq!(mapped_number(&mappings, "tax:input_vat"), input_vat, "{slug}");
         assert_eq!(mapped_number(&mappings, "tax:output_vat"), output_vat, "{slug}");
     }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_output_vat_account_is_found_by_its_tax_code(app: Application) -> laravel::Result<()> {
+    for (slug, number, preset) in [
+        ("vat-code", "21100", "philippines_smb"),
+        ("vat-code-without-vat", "21200", "philippines_smb_non_vat"),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "VAT Payable", "account_number": number, "account_type": "liability", "subtype": "tax_liability" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        store_tax_code(slug, "VAT-12", Some(number)).await?;
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        assert!(added.iter().all(|a| !a.contains("Output VAT")), "{added:?}");
+        let mappings = stored_mappings(slug).await?;
+        assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some(number), "{slug}");
+        assert_ne!(
+            mapped_number(&mappings, "tax:withholding_tax_payable"),
+            Some(number),
+            "{slug}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_preview_names_an_account_that_keeps_a_vat_list_line_out(app: Application) -> laravel::Result<()> {
+    for (slug, subtype) in [
+        ("delivery-with-subtype", Some("sales_revenue")),
+        ("delivery-without", None),
+    ] {
+        let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+        let rows = json!([
+            { "name": "Delivery Income", "account_number": "40300", "account_type": "revenue", "subtype": subtype }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let without_vat = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+        assert!(!warns_about(&without_vat, "Delivery Income"), "{without_vat}");
+
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        let lines: Vec<&str> = preview["warnings"]
+            .as_array()
+            .expect("warnings")
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|w| w.contains("Delivery Income"))
+            .collect();
+        assert_eq!(
+            lines,
+            ["40300 Delivery Income stays as it is, so VAT-Exempt Sales is not added."],
+            "{slug}"
+        );
+        let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+        assert!(added.iter().all(|a| !a.contains("VAT-Exempt Sales")), "{added:?}");
+    }
+
+    let slug = "general-exempt";
+    let owner = workspace_with_preset(&app, slug, "general_small_business").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert!(!warns_about(&preview, "stays as it is"), "{preview}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_gives_no_rename_hint_for_an_account_that_another_line_uses(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "withholding-on-vat-number";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Expanded Withholding Tax Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "Expanded Withholding Tax Payable (21100) is another account of the template, so Output VAT Payable gets the number 21101."
+        ])
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_vat_account_that_a_list_without_vat_mapped_gets_its_subtype_from_the_vat_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "vat-subtype-later";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([{ "name": "Output VAT Payable", "account_number": "21100", "account_type": "liability" }]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert!(
+        preview["will_reuse"]
+            .as_array()
+            .expect("will_reuse")
+            .contains(&json!({ "name": "Output VAT Payable", "account_number": "21100", "matched_by": "name" })),
+        "{preview}"
+    );
+    rename_account(slug, "21100", "Output VAT").await?;
+    let renamed = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_ne!(renamed["plan_hash"], preview["plan_hash"]);
+
+    accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["will_fill_subtype"],
+        json!([{ "name": "Output VAT", "subtype": "tax_liability" }])
+    );
+    apply_preset(&app, &owner, slug, &preview).await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn applying_a_list_counts_the_tax_codes_that_it_links(app: Application) -> laravel::Result<()> {
+    let slug = "count-linked-codes";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE tax_codes SET account_id = NULL
+             WHERE tax_type = 'ewt' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    rename_account(slug, "21200", "Tax Withheld").await?;
+    let renamed = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_ne!(renamed["plan_hash"], preview["plan_hash"]);
+    assert_eq!(renamed["will_link_tax_codes"][0]["account_name"], "Tax Withheld");
+
+    let applied = apply_preset(&app, &owner, slug, &renamed).await;
+    assert_eq!(applied["tax_codes_linked"], 5);
+    assert_eq!(applied["tax_codes_added"], 0);
+    let again = apply_preset(
+        &app,
+        &owner,
+        slug,
+        &preview_preset(&app, &owner, slug, "philippines_smb").await,
+    )
+    .await;
+    assert_eq!(again["tax_codes_linked"], 0);
     Ok(())
 }
