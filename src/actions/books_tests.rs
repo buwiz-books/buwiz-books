@@ -4,18 +4,23 @@ use laravel::Application;
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
+use laravel::testing::MakesHttpRequests;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use super::books::{Part, Record, show};
 use crate::accounting::bank_reference::{RepeatCandidate, find_possible_duplicates_except};
 use crate::accounting::journal::DoorLine;
-use crate::accounting::{AccountService, CoaPreset, PeriodCloseService, TaxExportService, apply_coa_preset};
+use crate::accounting::{
+    AccountService, CoaPreset, CreateFinancialAccountInput, CreateReconciliationInput, FinancialAccountService,
+    PeriodCloseService, ReconciliationService, StatementLineInput, TaxExportService, apply_coa_preset,
+};
 use crate::models::{User, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 
 const COSTS: &str = "60100";
 const DRAWER: &str = "10100";
+const BANK: &str = "10200";
 
 fn day(text: &str) -> Date {
     text.parse().expect("a day")
@@ -50,6 +55,12 @@ impl Carinderia {
         db::query!(
             "INSERT INTO workspaces (id, name, slug, functional_currency, timezone, created_by)
              VALUES ({id}, 'Carinderia', 'carinderia', 'PHP', 'Asia/Manila', {owner})"
+        )
+        .insert()
+        .await?;
+        let member = str::uuid();
+        db::query!(
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ({member}, {id}, {owner}, 'owner')"
         )
         .insert()
         .await?;
@@ -198,6 +209,108 @@ impl Carinderia {
             .collect())
     }
 
+    /// Starts a bank check of January with one line of the statement.
+    async fn bank_check(&self, sum: &str) -> laravel::Result<BankCheck> {
+        let (bank, line) = (self.line(BANK, "0", None).await?.account_id, amount(sum));
+        self.run(async |id| {
+            let account = FinancialAccountService::create(
+                id,
+                CreateFinancialAccountInput {
+                    account_id: bank,
+                    name: "Bank".into(),
+                    institution_name: None,
+                    account_mask: None,
+                    account_kind: "bank".into(),
+                    currency_code: Some("PHP".into()),
+                },
+            )
+            .await?
+            .id;
+            let check = self
+                .next_bank_check(id, account, ["2027-01-01", "2027-01-31"], "0", sum)
+                .await?;
+            let line = StatementLineInput {
+                transaction_date: day("2027-01-18"),
+                description: "Rice".into(),
+                reference: None,
+                amount: line,
+                external_id: None,
+                bbox: None,
+                page: None,
+            };
+            let lines = ReconciliationService::add_statement_lines(id, check, vec![line]).await?;
+            Ok(BankCheck {
+                id: check,
+                account,
+                line: lines[0].id,
+            })
+        })
+        .await
+    }
+
+    async fn next_bank_check(
+        &self,
+        id: Uuid,
+        account: Uuid,
+        [start, end]: [&str; 2],
+        opening: &str,
+        ending: &str,
+    ) -> laravel::Result<Uuid> {
+        let input = CreateReconciliationInput {
+            financial_account_id: account,
+            statement_start_date: day(start),
+            statement_end_date: day(end),
+            beginning_balance: Some(amount(opening)),
+            statement_ending_balance: amount(ending),
+        };
+        Ok(ReconciliationService::create(id, input).await?.id)
+    }
+
+    /// The line of an entry on the bank account.
+    async fn bank_line(&self, entry: Uuid) -> laravel::Result<Uuid> {
+        let line = db::query!(
+            "SELECT l.id FROM journal_lines l JOIN accounts a ON a.id = l.account_id
+             WHERE l.journal_header_id = {entry} AND a.account_number = {BANK}"
+        )
+        .scalar()
+        .await?;
+        Ok(line.expect("a line on the bank account"))
+    }
+
+    async fn match_bank(&self, check: &BankCheck, entry: Uuid) -> laravel::Result<()> {
+        let (owner, line) = (self.owner, self.bank_line(entry).await?);
+        self.run(async |id| {
+            ReconciliationService::match_statement_line(id, owner, check.id, check.line, vec![line]).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// The lines of entries that are matched in a bank check.
+    async fn matched(&self, check: &BankCheck) -> laravel::Result<Vec<Uuid>> {
+        let check = check.id;
+        let detail = self
+            .run(async |id| ReconciliationService::get_detail(id, check).await)
+            .await?;
+        Ok(detail.matches.iter().map(|matched| matched.journal_line_id).collect())
+    }
+
+    /// The lines of entries that the page of a bank check offers.
+    async fn offered(&self, app: &Application, check: Uuid) -> laravel::Result<Vec<String>> {
+        let owner = User::find(self.owner as u64).await?.expect("the owner");
+        let page = app
+            .get(format!("/w/carinderia/reconciliations/{check}"))
+            .acting_as(&owner)
+            .await;
+        assert_eq!(page.status(), 200, "{}", page.text());
+        let page = page.json();
+        let lines = page["ledger_lines"].as_array().expect("the lines");
+        Ok(lines
+            .iter()
+            .map(|line| line["journal_line_id"].as_str().expect("an id").to_string())
+            .collect())
+    }
+
     /// How many entries, and how many rows of the bridge.
     async fn counts(&self) -> laravel::Result<(Option<i64>, Option<i64>)> {
         let id = self.id;
@@ -210,6 +323,12 @@ impl Carinderia {
                 .await?,
         ))
     }
+}
+
+struct BankCheck {
+    id: Uuid,
+    account: Uuid,
+    line: Uuid,
 }
 
 fn cost_against_drawer(sum: &str) -> Vec<(String, Decimal, Decimal)> {
@@ -475,7 +594,6 @@ async fn after_a_month_is_opened_again_each_entry_is_taken_back_on_its_own_date(
 
 #[laravel::test(app = crate::testing::create)]
 async fn a_bank_file_finds_the_corrected_cost(_app: Application) -> laravel::Result<()> {
-    const BANK: &str = "10200";
     let books = Carinderia::open("2027-01-18").await?;
     books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?;
     let corrected = books.save(2, vec![books.between(COSTS, BANK, "1800").await?]).await?;
@@ -494,5 +612,146 @@ async fn a_bank_file_finds_the_corrected_cost(_app: Application) -> laravel::Res
         .await?;
     let found: Vec<Option<Uuid>> = found.into_iter().map(|entry| Some(entry?.journal_id)).collect();
     assert_eq!(found, [Some(corrected[1]), None, None]);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_finished_bank_check_stays_and_the_take_back_is_open_in_the_next(app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let owner = books.owner;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    books.match_bank(&check, saved).await?;
+    let read = async || {
+        books
+            .run(async |id| {
+                let detail = ReconciliationService::get_detail(id, check.id).await?;
+                Ok(serde_json::json!([detail.reconciliation, detail.matches]))
+            })
+            .await
+    };
+    books
+        .run(async |id| ReconciliationService::finalize(id, owner, check.id).await)
+        .await?;
+    let finished = read().await?;
+    assert_eq!(finished[0]["status"], "completed");
+
+    let back = books.save(2, Vec::new()).await?[0];
+    assert_eq!(read().await?, finished);
+
+    let next = books
+        .run(async |id| {
+            books
+                .next_bank_check(id, check.account, ["2027-02-01", "2027-02-28"], "-1500", "0")
+                .await
+        })
+        .await?;
+    let open = books.bank_line(back).await?.to_string();
+    assert_eq!(books.offered(&app, next).await?, [open]);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_fix_after_a_finished_bank_check_leaves_both_new_entries_open(app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let owner = books.owner;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    books.match_bank(&check, saved).await?;
+    books
+        .run(async |id| ReconciliationService::finalize(id, owner, check.id).await)
+        .await?;
+
+    let fixed = books.save(2, vec![books.between(COSTS, BANK, "1800").await?]).await?;
+    assert_eq!(books.matched(&check).await?, [books.bank_line(saved).await?]);
+    let next = books
+        .run(async |id| {
+            books
+                .next_bank_check(id, check.account, ["2027-02-01", "2027-02-28"], "-1500", "-1800")
+                .await
+        })
+        .await?;
+    let mut open = Vec::new();
+    for entry in fixed {
+        open.push(books.bank_line(entry).await?.to_string());
+    }
+    let mut offered = books.offered(&app, next).await?;
+    open.sort();
+    offered.sort();
+    assert_eq!(offered, open);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_bank_match_goes_along_when_the_amount_and_the_account_stay(_app: Application) -> laravel::Result<()> {
+    const RENT: &str = "60200";
+    let books = Carinderia::open("2027-01-18").await?;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    books.match_bank(&check, saved).await?;
+
+    let fixed = books.save(2, vec![books.between(RENT, BANK, "1500").await?]).await?;
+    assert_eq!(books.matched(&check).await?, [books.bank_line(fixed[1]).await?]);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_bank_match_that_does_not_fit_any_more_is_removed(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    let from_the_bank = async || books.between(COSTS, BANK, "1500").await;
+    books.match_bank(&check, saved).await?;
+
+    books.save(2, vec![books.between(COSTS, BANK, "1800").await?]).await?;
+    assert_eq!(books.matched(&check).await?, Vec::<Uuid>::new());
+
+    let again = books.save(3, vec![from_the_bank().await?]).await?[1];
+    books.match_bank(&check, again).await?;
+    books.save(4, vec![books.between(COSTS, DRAWER, "1500").await?]).await?;
+    assert_eq!(books.matched(&check).await?, Vec::<Uuid>::new());
+
+    let again = books.save(5, vec![from_the_bank().await?]).await?[1];
+    books.match_bank(&check, again).await?;
+    books.save(6, Vec::new()).await?;
+    assert_eq!(books.matched(&check).await?, Vec::<Uuid>::new());
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_bank_check_offers_only_the_entry_that_stands(app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    let fixed = books.save(2, vec![books.between(COSTS, BANK, "1800").await?]).await?;
+    let open = books.bank_line(fixed[1]).await?.to_string();
+    assert_eq!(books.offered(&app, check.id).await?, [open]);
+    let refused = books.match_bank(&check, saved).await.expect_err("it was corrected");
+    assert!(refused.to_string().contains("This entry was corrected"), "{refused}");
+
+    books.save(3, Vec::new()).await?;
+    assert_eq!(books.offered(&app, check.id).await?, Vec::<String>::new());
+    let refused = books.match_bank(&check, fixed[1]).await.expect_err("it was taken back");
+    assert!(refused.to_string().contains("This entry was corrected"), "{refused}");
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn books_that_are_closed_until_today_take_nothing(app: Application) -> laravel::Result<()> {
+    app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
+    let books = Carinderia::open("2027-01-18").await?;
+    let owner = books.owner;
+    books
+        .run(async |id| PeriodCloseService::close_period(id, day("2027-01-18"), owner).await)
+        .await?;
+    let refused = books
+        .save(1, vec![books.paid("cost", "90", "90", None).await?])
+        .await
+        .expect_err("today is closed too");
+    assert_eq!(
+        refused.to_string(),
+        "The books are closed until today. Open them first, or do this tomorrow."
+    );
+    assert_eq!(books.counts().await?, (Some(0), Some(0)));
     Ok(())
 }

@@ -6,7 +6,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 
 use crate::accounting::journal::{DoorEntryInput, DoorLine};
-use crate::accounting::{JournalService, MONEY_SCALE, date_in_timezone};
+use crate::accounting::{JournalService, MONEY_SCALE, ReconciliationService, date_in_timezone};
 use crate::migration::write_authority::assert_operational_write_allowed;
 
 /// The thing that a card saved, such as a cost.
@@ -65,19 +65,27 @@ struct Books {
 impl Books {
     /// The entry date and the tax day of an entry that belongs on `date` and counts for tax on `counts_on`. When the
     /// month of `date` is closed, the entry is written today.
-    fn days(&self, date: Date, counts_on: Date) -> (Date, Option<Date>) {
-        let entry_date = if self.books_closed_through.is_some_and(|closed| date <= closed) {
-            date_in_timezone(laravel::now().timestamp(), &self.timezone)
+    fn days(&self, date: Date, counts_on: Date) -> laravel::Result<(Date, Option<Date>)> {
+        let is_closed = |date: Date| self.books_closed_through.is_some_and(|closed| date <= closed);
+        let entry_date = if is_closed(date) {
+            let today = date_in_timezone(laravel::now().timestamp(), &self.timezone);
+            if is_closed(today) {
+                return Err(laravel::Error::msg(
+                    "The books are closed until today. Open them first, or do this tomorrow.",
+                ));
+            }
+            today
         } else {
             date
         };
-        (entry_date, (entry_date != counts_on).then_some(counts_on))
+        Ok((entry_date, (entry_date != counts_on).then_some(counts_on)))
     }
 }
 
 /// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. A part
 /// that is the same on the same day posts nothing. A part that changed is taken back in full, and then posted again in
-/// full. A part that is not in `parts` is only taken back.
+/// full. A part that is not in `parts` is only taken back. A bank match goes along when the new entry has the same amount
+/// on the same account. A finished bank check stays as it is, and the take-back is an open line of the next one.
 ///
 /// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
 /// transaction.
@@ -122,30 +130,45 @@ pub(crate) async fn show(
         }
 
         standing.dedup_by_key(|line| line.journal_id);
+        let mut taken_back_entries = Vec::new();
+        let mut replaces = None;
         for entry in standing {
-            let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on());
+            let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
+            taken_back_entries.push(JournalService::get_journal(workspace_id, entry.journal_id).await?);
+            let waits_for_the_bank = JournalService::is_in_finalized_reconciliation(entry.journal_id).await?;
+            if !waits_for_the_bank && !wanted.is_empty() {
+                replaces = Some(entry.journal_id);
+            }
             let taken_back = JournalService::take_back_door_entry(
                 workspace_id,
                 actor_user_id,
                 entry.journal_id,
                 entry_date,
                 tax_day,
+                !waits_for_the_bank && wanted.is_empty(),
             )
             .await?;
             posted.push((taken_back.header.id, name.clone(), true));
         }
+        let mut new_entry = None;
         if !wanted.is_empty() {
-            let (entry_date, tax_day) = books.days(record.day, record.day);
+            let (entry_date, tax_day) = books.days(record.day, record.day)?;
             let input = DoorEntryInput {
                 entry_date,
                 tax_day,
                 description: record.words.to_string(),
+                replaces,
                 lines: wanted,
             };
             let entry =
                 JournalService::create_door_entry(workspace_id, &books.functional_currency, actor_user_id, input)
                     .await?;
             posted.push((entry.header.id, name, false));
+            new_entry = Some(entry);
+        }
+        for old in taken_back_entries {
+            ReconciliationService::move_or_release_matches(workspace_id, actor_user_id, &old.lines, new_entry.as_ref())
+                .await?;
         }
     }
 
@@ -167,9 +190,25 @@ pub(crate) async fn show(
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
-/// The lines of the entries that stand for the record, entry by entry.
+/// The lines of the entries that stand for the record, entry by entry. It locks the entries, so that their bank matches
+/// stay as they are until the end of the save.
 async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
     let (record_type, record_id) = (record.kind, record.id);
+    db::query!(
+        "SELECT jh.id
+         FROM journal_headers jh
+         WHERE jh.workspace_id = {workspace_id}
+           AND jh.reversed_by_journal_id IS NULL
+           AND jh.id IN (
+               SELECT journal_id FROM entry_sources
+               WHERE workspace_id = {workspace_id} AND record_type = {record_type} AND record_id = {record_id}
+                 AND NOT takes_back
+           )
+         ORDER BY jh.id
+         FOR UPDATE"
+    )
+    .statement()
+    .await?;
     db::query!(
         "SELECT source.part,
                 source.journal_id,

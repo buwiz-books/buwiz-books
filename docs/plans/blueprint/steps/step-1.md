@@ -216,6 +216,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 - `books_tests::an_entry_on_an_inactive_account_is_still_taken_back`: the take-back is posted, a new entry is refused.
 - `books_tests::after_a_month_is_opened_again_each_entry_is_taken_back_on_its_own_date`: 90 on December 5. December is closed, and the fix to 100 is written on January 18. December is opened again and the cost is taken back. The sum is 0, and each take-back is linked to one entry.
 - `books_tests::a_bank_file_finds_the_corrected_cost`: 1,500 is corrected to 1,800. A row of 1,800 finds the new entry. A row of 1,500 finds nothing.
+- `books_tests::a_finished_bank_check_stays_and_the_take_back_is_open_in_the_next`, `a_fix_after_a_finished_bank_check_leaves_both_new_entries_open`, `a_bank_match_goes_along_when_the_amount_and_the_account_stay`, `a_bank_match_that_does_not_fit_any_more_is_removed`, `a_bank_check_offers_only_the_entry_that_stands` (1,500 is fixed to 1,800: only the 1,800), `books_that_are_closed_until_today_take_nothing` (one clear sentence, 0 entries, 0 bridge rows).
 - `books_tests::the_same_again_posts_nothing`: 0 entries.
 - `books_tests::every_line_keeps_its_shop`: 90 on that shop, 0 after it is taken back.
 - `books_tests::a_closed_month_writes_today_and_keeps_the_tax_day`: closed through December 31, 2026, today is January 18, 2027. The take-back and the new entry have entry_date January 18 and tax_day December 5.

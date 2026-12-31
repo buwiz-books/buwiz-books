@@ -168,6 +168,8 @@ pub(crate) struct DoorEntryInput {
     /// The day that counts for tax, when it is not the entry date.
     pub tax_day: Option<Date>,
     pub description: String,
+    /// The entry that this one is posted instead of. Then neither that entry nor its take-back waits for a bank match.
+    pub replaces: Option<Uuid>,
     pub lines: Vec<DoorLine>,
 }
 
@@ -176,6 +178,7 @@ struct EntryOrigin {
     source: &'static str,
     tax_day: Option<Date>,
     reverses: Option<Uuid>,
+    replaces: Option<Uuid>,
 }
 
 impl EntryOrigin {
@@ -184,6 +187,7 @@ impl EntryOrigin {
             source,
             tax_day: None,
             reverses: None,
+            replaces: None,
         }
     }
 }
@@ -544,6 +548,7 @@ impl JournalService {
                 source: "system",
                 tax_day: input.tax_day,
                 reverses: None,
+                replaces: input.replaces,
             },
             &locations,
         )
@@ -551,7 +556,7 @@ impl JournalService {
     }
 
     /// Posts the exact opposite of an entry of a card, and names each on the other. The accounts of its lines may be
-    /// inactive by now.
+    /// inactive by now. With `also_replaces` it stands in for the entry, so that neither waits for a bank match.
     /// Must be called inside `with_workspace_context`.
     pub(crate) async fn take_back_door_entry(
         workspace_id: Uuid,
@@ -559,6 +564,7 @@ impl JournalService {
         journal_id: Uuid,
         entry_date: Date,
         tax_day: Option<Date>,
+        also_replaces: bool,
     ) -> laravel::Result<JournalWithLines> {
         assert_operational_write_allowed(workspace_id).await?;
         PeriodCloseService::assert_date_open(workspace_id, entry_date).await?;
@@ -596,6 +602,7 @@ impl JournalService {
             source: "system",
             tax_day,
             reverses: Some(journal_id),
+            replaces: also_replaces.then_some(journal_id),
         };
         let taken_back = Self::write_entry(workspace_id, actor_user_id, entry, &lines, true, origin).await?;
         Self::link_take_back(workspace_id, journal_id, taken_back.header.id).await?;
@@ -722,17 +729,22 @@ impl JournalService {
         let sequence = kind.sequence_key_and_prefix();
         let header_id = str::uuid();
         let tx_type = kind.as_str();
-        let (source, tax_day, reverses) = (origin.source, origin.tax_day, origin.reverses);
+        let EntryOrigin {
+            source,
+            tax_day,
+            reverses,
+            replaces,
+        } = origin;
         let header: JournalHeader = db::query!(
             "INSERT INTO journal_headers (
                  id, workspace_id, entry_date, transaction_type, status,
                  description, reference, currency_code, party_id, idempotency_key, created_by, source,
-                 tax_day, reverses_journal_id
+                 tax_day, reverses_journal_id, replaces_journal_id
              )
              VALUES (
                  {header_id}, {workspace_id}, {entry_date}, {tx_type}, 'draft',
                  {description}, {reference}, {currency}, {party_id}, {idem_key}, {actor_user_id}, {source},
-                 {tax_day}, {reverses}
+                 {tax_day}, {reverses}, {replaces}
              )
              RETURNING id, workspace_id, entry_number, entry_date, transaction_type, status,
                        description, reference, currency_code, party_id,
@@ -2115,8 +2127,8 @@ impl JournalService {
         Ok(())
     }
 
-    async fn assert_not_in_finalized_reconciliation(journal_id: Uuid) -> laravel::Result<()> {
-        let cleared_in_finalized: bool = db::query!(
+    pub(crate) async fn is_in_finalized_reconciliation(journal_id: Uuid) -> laravel::Result<bool> {
+        let cleared_in_finalized = db::query!(
             "SELECT EXISTS(
                  SELECT 1
                  FROM reconciliation_matches rm
@@ -2127,10 +2139,12 @@ impl JournalService {
              )"
         )
         .scalar::<bool>()
-        .await?
-        .unwrap_or(false);
+        .await?;
+        Ok(cleared_in_finalized.unwrap_or(false))
+    }
 
-        if cleared_in_finalized {
+    async fn assert_not_in_finalized_reconciliation(journal_id: Uuid) -> laravel::Result<()> {
+        if Self::is_in_finalized_reconciliation(journal_id).await? {
             return Err(laravel::Error::msg(
                 "Journal is cleared in a finalized reconciliation; reopen the reconciliation first",
             ));

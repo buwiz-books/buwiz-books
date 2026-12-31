@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use laravel::db;
 use laravel::numeric::Decimal;
@@ -1334,14 +1334,61 @@ impl ReconciliationService {
         )
     }
 
-    /// Moves the matches of an entry to the entry that replaces it. The caller holds the lock of the original entry,
-    /// so no match of it can appear or be released.
+    /// Moves the matches of an entry to the entry that replaces it, and refuses when one fits no line of it. The caller
+    /// holds the lock of the original entry, so no match of it can appear or be released.
     pub(crate) async fn move_matches_to_replacement(
         workspace_id: Uuid,
         actor_user_id: i64,
         original_lines: &[JournalLine],
         replacement: &JournalWithLines,
     ) -> laravel::Result<()> {
+        for (matched, new_line) in Self::fit_matches(workspace_id, original_lines, Some(replacement)).await? {
+            let Some(new_line_id) = new_line else {
+                return Err(laravel::Error::msg(
+                    "This entry is matched in an open reconciliation. Unmatch it first.",
+                ));
+            };
+            Self::move_match(workspace_id, actor_user_id, &matched, new_line_id).await?;
+        }
+        Ok(())
+    }
+
+    /// Moves the matches of an entry that a card took back to the entry that the card posted instead. A statement line
+    /// whose match fits no line of it, or has no such entry, is open again. A finished reconciliation keeps its matches.
+    /// The caller holds the lock of the original entry.
+    pub(crate) async fn move_or_release_matches(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        original_lines: &[JournalLine],
+        replacement: Option<&JournalWithLines>,
+    ) -> laravel::Result<()> {
+        let matches = Self::fit_matches(workspace_id, original_lines, replacement).await?;
+        let released: BTreeSet<(Uuid, Uuid)> = matches
+            .iter()
+            .filter(|(_, new_line)| new_line.is_none())
+            .map(|(matched, _)| (matched.reconciliation_id, matched.statement_line_id))
+            .collect();
+        for (matched, new_line) in &matches {
+            if let Some(new_line_id) = new_line
+                && !released.contains(&(matched.reconciliation_id, matched.statement_line_id))
+            {
+                Self::move_match(workspace_id, actor_user_id, matched, *new_line_id).await?;
+            }
+        }
+        for (reconciliation_id, statement_line_id) in released {
+            Self::release_statement_line(workspace_id, actor_user_id, reconciliation_id, statement_line_id).await?;
+            let rec = Self::fetch_reconciliation(workspace_id, reconciliation_id).await?;
+            Self::announce_update(&rec, "unmatched").await?;
+        }
+        Ok(())
+    }
+
+    /// The matches of an entry outside finished reconciliations, each with the line of the replacement that it fits.
+    async fn fit_matches(
+        workspace_id: Uuid,
+        original_lines: &[JournalLine],
+        replacement: Option<&JournalWithLines>,
+    ) -> laravel::Result<Vec<(MatchToMove, Option<Uuid>)>> {
         let original_line_ids: Vec<Uuid> = original_lines.iter().map(|line| line.id).collect();
         let matches: Vec<MatchToMove> = db::query!(
             "SELECT rm.id, rm.reconciliation_id, rm.statement_line_id, rm.journal_line_id,
@@ -1354,11 +1401,15 @@ impl ReconciliationService {
              INNER JOIN financial_accounts fa ON fa.id = r.financial_account_id
              INNER JOIN workspaces w ON w.id = rm.workspace_id
              WHERE rm.workspace_id = {workspace_id} AND jl.id IN ({...original_line_ids})
+               AND r.status <> 'completed'
              ORDER BY jl.line_number"
         )
         .select_as()
         .await?;
 
+        let Some(replacement) = replacement else {
+            return Ok(matches.into_iter().map(|matched| (matched, None)).collect());
+        };
         // The second of several equal lines moves to the second equal one. Only then do the others take what is left.
         let same_lines: Vec<Option<&JournalLine>> = matches
             .iter()
@@ -1373,54 +1424,58 @@ impl ReconciliationService {
             .iter()
             .filter(|line| !same_lines.iter().flatten().any(|taken| taken.id == line.id))
             .collect();
-        for (matched, same_line) in matches.into_iter().zip(same_lines) {
-            let fitting = same_line.or_else(|| {
-                let position = free_lines.iter().position(|line| matched.fits(line))?;
-                Some(free_lines.remove(position))
-            });
-            let Some(new_line) = fitting.filter(|_| replacement.header.entry_date <= matched.statement_end_date) else {
-                return Err(laravel::Error::msg(
-                    "This entry is matched in an open reconciliation. Unmatch it first.",
-                ));
-            };
-            let (match_id, new_line_id) = (matched.id, new_line.id);
-            db::query!(
-                "UPDATE reconciliation_matches SET journal_line_id = {new_line_id}
-                 WHERE id = {match_id} AND workspace_id = {workspace_id}"
-            )
-            .update()
-            .await?;
-            Self::log_activity(
-                workspace_id,
-                actor_user_id,
-                matched.reconciliation_id,
-                "reconciliation.match_moved",
-                json!({
-                    "statement_line_id": matched.statement_line_id,
-                    "from_journal_line_id": matched.journal_line_id,
-                    "to_journal_line_id": new_line_id,
-                }),
-            )
-            .await?;
-            let rec = Self::fetch_reconciliation(workspace_id, matched.reconciliation_id).await?;
-            Self::announce_update(&rec, "match_moved").await?;
-        }
-        Ok(())
+        Ok(matches
+            .into_iter()
+            .zip(same_lines)
+            .map(|(matched, same_line)| {
+                let fitting = same_line.or_else(|| {
+                    let position = free_lines.iter().position(|line| matched.fits(line))?;
+                    Some(free_lines.remove(position))
+                });
+                let new_line_id = fitting
+                    .filter(|_| replacement.header.entry_date <= matched.statement_end_date)
+                    .map(|line| line.id);
+                (matched, new_line_id)
+            })
+            .collect())
     }
 
-    pub async fn unmatch_statement_line(
+    async fn move_match(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        matched: &MatchToMove,
+        new_line_id: Uuid,
+    ) -> laravel::Result<()> {
+        let match_id = matched.id;
+        db::query!(
+            "UPDATE reconciliation_matches SET journal_line_id = {new_line_id}
+             WHERE id = {match_id} AND workspace_id = {workspace_id}"
+        )
+        .update()
+        .await?;
+        Self::log_activity(
+            workspace_id,
+            actor_user_id,
+            matched.reconciliation_id,
+            "reconciliation.match_moved",
+            json!({
+                "statement_line_id": matched.statement_line_id,
+                "from_journal_line_id": matched.journal_line_id,
+                "to_journal_line_id": new_line_id,
+            }),
+        )
+        .await?;
+        let rec = Self::fetch_reconciliation(workspace_id, matched.reconciliation_id).await?;
+        Self::announce_update(&rec, "match_moved").await
+    }
+
+    /// Removes every match of a statement line, and returns how many. The caller holds the lock of a matched entry, or of the reconciliation.
+    async fn release_statement_line(
         workspace_id: Uuid,
         actor_user_id: i64,
         reconciliation_id: Uuid,
         statement_line_id: Uuid,
     ) -> laravel::Result<u64> {
-        assert_operational_write_allowed(workspace_id).await?;
-        let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
-        if rec.status != "in_progress" {
-            return Err(laravel::Error::msg("Only in-progress reconciliations can be unmatched"));
-        }
-
-        Self::lock_matched_entries(workspace_id, reconciliation_id, Some(statement_line_id), &[]).await?;
         let removed = db::query!(
             "DELETE FROM reconciliation_matches
              WHERE workspace_id = {workspace_id}
@@ -1439,6 +1494,24 @@ impl ReconciliationService {
             )
             .await?;
         }
+        Ok(removed)
+    }
+
+    pub async fn unmatch_statement_line(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        reconciliation_id: Uuid,
+        statement_line_id: Uuid,
+    ) -> laravel::Result<u64> {
+        assert_operational_write_allowed(workspace_id).await?;
+        let rec = Self::fetch_reconciliation_for_update(workspace_id, reconciliation_id).await?;
+        if rec.status != "in_progress" {
+            return Err(laravel::Error::msg("Only in-progress reconciliations can be unmatched"));
+        }
+
+        Self::lock_matched_entries(workspace_id, reconciliation_id, Some(statement_line_id), &[]).await?;
+        let removed =
+            Self::release_statement_line(workspace_id, actor_user_id, reconciliation_id, statement_line_id).await?;
 
         ReconciliationUpdated {
             workspace_id,
