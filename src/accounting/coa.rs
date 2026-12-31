@@ -1077,20 +1077,23 @@ fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow
     if label.is_some_and(|label| !list_labels.contains(&label)) {
         sentences.push(vat_label_sentence(account));
     }
-    match preset {
-        CoaPreset::PhilippinesSmbNonVat if code.is_empty() && !is_exempt && !is_exempt_number => {
-            sentences.push(format!(
-                "{} ({}) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax.",
-                account.name, account.account_number
-            ));
-        }
-        CoaPreset::PhilippinesSmbEightPercent if code.eq_ignore_ascii_case("PT010") => {
-            sentences.push(format!(
-                "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
-                account.name, account.account_number
-            ));
-        }
-        _ => {}
+    if preset == CoaPreset::PhilippinesSmbNonVat && code.is_empty() && !is_exempt {
+        sentences.push(format!(
+            "{} ({}) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax.",
+            account.name, account.account_number
+        ));
+    }
+    // PT010 is only for sales with the 3% percentage tax.
+    let reason_to_remove = match preset {
+        CoaPreset::PhilippinesSmb => Some("the business is registered for VAT"),
+        CoaPreset::PhilippinesSmbEightPercent => Some("the business uses the 8% income tax rate"),
+        _ => is_exempt.then_some("its sales are VAT-exempt"),
+    };
+    if let Some(reason) = reason_to_remove.filter(|_| code.eq_ignore_ascii_case("PT010")) {
+        sentences.push(format!(
+            "{} ({}) keeps the 3% tax code PT010. Remove it if {reason}.",
+            account.name, account.account_number
+        ));
     }
     sentences
 }

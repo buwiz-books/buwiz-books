@@ -2437,7 +2437,12 @@ async fn the_preview_names_an_account_that_keeps_a_vat_list_line_out(app: Applic
         ]);
         import_rows(&app, &owner, slug, rows).await;
         let without_vat = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
-        assert!(!warns_about(&without_vat, "Delivery Income"), "{without_vat}");
+        assert_eq!(label_warnings(&without_vat, "40300"), ["Add"]);
+        assert_eq!(
+            without_vat["warnings"].to_string().matches("Delivery Income").count(),
+            1,
+            "{without_vat}"
+        );
 
         let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
         let lines: Vec<&str> = preview["warnings"]
@@ -3300,23 +3305,27 @@ async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) ->
         (
             Some("vatable"),
             None,
-            [["", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
+            [["", "Label"], ["Label, Add", "Label, Add"], ["Label", "Label"]],
         ),
         (
             Some("vatable"),
             pt010,
-            [["", "Label"], ["Label", "Label"], ["Label, Remove", "Label, Remove"]],
+            [
+                ["Remove", "Label, Remove"],
+                ["Label", "Label"],
+                ["Label, Remove", "Label, Remove"],
+            ],
         ),
         (
             Some("zero_rated"),
             None,
-            [["Label", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
+            [["Label", "Label"], ["Label, Add", "Label, Add"], ["Label", "Label"]],
         ),
         (
             Some("zero_rated"),
             pt010,
             [
-                ["Label", "Label"],
+                ["Label, Remove", "Label, Remove"],
                 ["Label", "Label"],
                 ["Label, Remove", "Label, Remove"],
             ],
@@ -3325,16 +3334,20 @@ async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) ->
         (
             Some("vat_exempt"),
             pt010,
-            [["Label", ""], ["Label", ""], ["Label, Remove", "Remove"]],
+            [
+                ["Label, Remove", "Remove"],
+                ["Label, Remove", "Remove"],
+                ["Label, Remove", "Remove"],
+            ],
         ),
-        (Some("non_vat"), None, [["Label", "Label"], ["Add", ""], ["", ""]]),
+        (Some("non_vat"), None, [["Label", "Label"], ["Add", "Add"], ["", ""]]),
         (
             Some("non_vat"),
             pt010,
-            [["Label", "Label"], ["", ""], ["Remove", "Remove"]],
+            [["Label, Remove", "Label, Remove"], ["", ""], ["Remove", "Remove"]],
         ),
-        (None, None, [["", ""], ["Add", ""], ["", ""]]),
-        (None, pt010, [["", ""], ["", ""], ["Remove", "Remove"]]),
+        (None, None, [["", ""], ["Add", "Add"], ["", ""]]),
+        (None, pt010, [["Remove", "Remove"], ["", ""], ["Remove", "Remove"]]),
     ];
     for (label, code, cells) in table {
         for number in ["40100", "40200", "40300"] {
@@ -3747,5 +3760,51 @@ async fn applying_a_list_once_is_enough_when_names_and_numbers_are_mixed(app: Ap
             }
         }
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_3_percent_list_adds_pt010_to_ordinary_sales_on_the_exempt_number(app: Application) -> laravel::Result<()> {
+    let slug = "delivery-without-code";
+    let preset = "philippines_smb_non_vat";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    rename_account(slug, "40300", "Delivery Income").await?;
+    label_account(slug, "40300", Some("non_vat"), None).await?;
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert!(
+        warns_about(
+            &preview,
+            "Delivery Income (40300) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax."
+        ),
+        "{preview}"
+    );
+
+    label_account(slug, "40300", Some("vat_exempt"), Some("PT010")).await?;
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert!(
+        warns_about(
+            &preview,
+            "Delivery Income (40300) keeps the 3% tax code PT010. Remove it if its sales are VAT-exempt."
+        ),
+        "{preview}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_vat_list_asks_to_remove_pt010_after_the_label_is_changed(app: Application) -> laravel::Result<()> {
+    let slug = "now-registered";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+    accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    label_account(slug, "40100", Some("vatable"), Some("PT010")).await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(label_warnings(&preview, "40100"), ["Remove"]);
+    assert!(
+        warns_about(
+            &preview,
+            "Sales Revenue (40100) keeps the 3% tax code PT010. Remove it if the business is registered for VAT."
+        ),
+        "{preview}"
+    );
     Ok(())
 }

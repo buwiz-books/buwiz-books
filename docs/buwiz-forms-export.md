@@ -63,9 +63,11 @@ Every line of a list finds its account in one fixed order.
    a second account for it.
 
 While the number of a line is empty, a deactivated account on another number that has only the line's name does not
-count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT,
-an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed
-by a strict line.
+count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In the 3% list, the 8%
+list and the general list, an account that is mapped to input or output VAT, that a VAT tax code posts to, or that has
+the name of one of these two VAT lines counts as claimed by a strict line. Of these three, only the general list has
+lines on 12000 and 21100: its line on 12000 can still take the input VAT account, and its line on 21100 the output VAT
+account.
 
 Every line judges an account as it will be after the same run: with the subtype that the list gives it and the category
 mappings that the list writes. So one run decides everything, and applying the same list again with the same on_conflict
@@ -83,22 +85,24 @@ line. One exception: when the VAT list leaves an account with another name on 40
 
 - **Label**: the account keeps its VAT label. Change it if the business changed its VAT registration.
 - **Add**: the account has no tax code. Add PT010 if the business pays the 3% percentage tax.
-- **Remove**: the account keeps PT010. Remove it if the business uses the 8% income tax rate.
+- **Remove**: the account keeps PT010. The reason to remove it depends on the list: the business is registered for VAT (VAT
+  list), its sales are VAT-exempt (3% list), or the business uses the 8% income tax rate (8% list).
 
 | VAT label | PT010 | VAT list, 40100 and 40200 | VAT list, 40300 | 3% list, 40100 and 40200 | 3% list, 40300 | 8% list, 40100 and 40200 | 8% list, 40300 |
 |---|---|---|---|---|---|---|---|
-| Vatable | no | - | Label | Label, Add | Label | Label | Label |
-| Vatable | yes | - | Label | Label | Label | Label, Remove | Label, Remove |
-| Zero-rated | no | Label | Label | Label, Add | Label | Label | Label |
-| Zero-rated | yes | Label | Label | Label | Label | Label, Remove | Label, Remove |
+| Vatable | no | - | Label | Label, Add | Label, Add | Label | Label |
+| Vatable | yes | Remove | Label, Remove | Label | Label | Label, Remove | Label, Remove |
+| Zero-rated | no | Label | Label | Label, Add | Label, Add | Label | Label |
+| Zero-rated | yes | Label, Remove | Label, Remove | Label | Label | Label, Remove | Label, Remove |
 | VAT-exempt | no | Label | - | Label | - | Label | - |
-| VAT-exempt | yes | Label | - | Label | - | Label, Remove | Remove |
-| Non-VAT | no | Label | Label | Add | - | - | - |
-| Non-VAT | yes | Label | Label | - | - | Remove | Remove |
-| None | no | - | - | Add | - | - | - |
-| None | yes | - | - | - | - | Remove | Remove |
+| VAT-exempt | yes | Label, Remove | Remove | Label, Remove | Remove | Label, Remove | Remove |
+| Non-VAT | no | Label | Label | Add | Add | - | - |
+| Non-VAT | yes | Label, Remove | Label, Remove | - | - | Remove | Remove |
+| None | no | - | - | Add | Add | - | - |
+| None | yes | Remove | Remove | - | - | Remove | Remove |
 
-**Add** never comes for an account that is marked VAT-exempt or has an exempt income category, whatever its label. An
+**Add** never comes for an account that is marked VAT-exempt or has an exempt income category, whatever its label. In the
+3% list, such an account with PT010 gets **Remove**. An
 account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels, so
 it gives none of these sentences.
 
