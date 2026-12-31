@@ -90,10 +90,6 @@ impl Books {
 ///
 /// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
 /// transaction.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the door calls it once it has an action that books")
-)]
 pub(crate) async fn show(
     workspace_id: Uuid,
     actor_user_id: i64,

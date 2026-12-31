@@ -1,0 +1,223 @@
+//! Saves one cost, the money that left for it, and its entry.
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
+use serde_json::{Value, json};
+
+use super::books::{self, Part, Record};
+use super::cost_words::{CostAccount, account_for};
+use super::door::{Plan, Save, Work, Written};
+use super::kinds::{Blanks, NeedsBlank};
+use super::shop_save::open_shop;
+use crate::accounting::journal::DoorLine;
+use crate::lock_order::lock_financial_account_scope;
+use crate::models::{Shop, ShopPlace};
+
+pub(crate) struct CostSave {
+    shop_id: Uuid,
+    day: Date,
+    what: String,
+    amount: Decimal,
+    place_id: Uuid,
+    person_id: Option<Uuid>,
+}
+
+impl Work for CostSave {
+    type Plan = CostPlan;
+
+    fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>> {
+        let amount = blanks.money("amount").expect("a needed blank");
+        if amount.is_zero() {
+            return Err(vec![NeedsBlank::new("amount", "Write an amount above zero.")]);
+        }
+        Ok(Self {
+            shop_id: blanks.id("shop").expect("a needed blank"),
+            day: blanks.day("day").expect("a needed blank"),
+            what: blanks.words("what").expect("a needed blank"),
+            amount,
+            place_id: blanks.id("paid_from").expect("a needed blank"),
+            person_id: blanks.id("who_got_it"),
+        })
+    }
+
+    async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        let shop_id = self.shop_id;
+        db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
+            .statement()
+            .await?;
+        lock_financial_account_scope(workspace_id, self.place_id).await
+    }
+
+    /// Decided: the same shop, day, words and amount make the same cost, whatever place or person it names, because a
+    /// second person may remember those differently. The price is one question too many for two equal costs.
+    async fn same_again(&self, workspace_id: Uuid) -> laravel::Result<Option<String>> {
+        let Self {
+            shop_id,
+            day,
+            what,
+            amount,
+            ..
+        } = self;
+        let same: Option<i64> = db::query!(
+            "SELECT 1::BIGINT FROM costs
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'counted'
+               AND total = {amount} AND lower(what) = lower({what})
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        Ok(same.map(|_| format!("{what} {amount} is saved for {day} already. Is this another one?")))
+    }
+
+    fn books_on(&self) -> Option<Date> {
+        Some(self.day)
+    }
+
+    async fn plan(self, workspace_id: Uuid) -> laravel::Result<CostPlan> {
+        let shop = open_shop(workspace_id, self.shop_id).await?;
+        let place_id = self.place_id;
+        let place: ShopPlace = db::query!(
+            "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
+             FROM financial_accounts p
+             JOIN workspaces w ON w.id = p.workspace_id
+             WHERE p.workspace_id = {workspace_id} AND p.id = {place_id} AND p.is_active
+               AND p.currency_code = w.functional_currency"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| {
+            laravel::Error::msg("This place of money is not in this business, is closed, or holds another currency.")
+        })?;
+        // Decided: a cost is never paid from the drawer of another shop, because that shop counts its drawer in the
+        // evening and would miss the money. The price is that such a cost is saved in the shop whose drawer paid it.
+        if place.shop_id.is_some_and(|shop_id| shop_id != shop.id) {
+            return Err(laravel::Error::msg(format!(
+                "{} is the drawer of another shop.",
+                place.name
+            )));
+        }
+        if let Some(person_id) = self.person_id {
+            let exists: Option<i64> = db::query!(
+                "SELECT 1::BIGINT FROM parties WHERE workspace_id = {workspace_id} AND id = {person_id} AND is_active"
+            )
+            .scalar()
+            .await?;
+            if exists.is_none() {
+                return Err(laravel::Error::msg("The person who got it is not in this business."));
+            }
+        }
+        let account_id = place.account_id;
+        let place_account: CostAccount = db::query!(
+            "SELECT id, account_number, name FROM accounts WHERE workspace_id = {workspace_id} AND id = {account_id}"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+        let currency: String = db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id}")
+            .scalar()
+            .await?
+            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        Ok(CostPlan {
+            account: account_for(workspace_id, &self.what).await?,
+            cost: self,
+            shop,
+            place,
+            place_account,
+            currency,
+        })
+    }
+}
+
+pub(crate) struct CostPlan {
+    cost: CostSave,
+    shop: Shop,
+    place: ShopPlace,
+    account: CostAccount,
+    place_account: CostAccount,
+    currency: String,
+}
+
+impl Plan for CostPlan {
+    fn shown(&self) -> Value {
+        let amount = &self.cost.amount;
+        let line = |account: &CostAccount, side: &str| {
+            json!({
+                "account_id": account.id,
+                "account_number": account.account_number,
+                "account": account.name,
+                "side": side,
+                "amount": amount,
+            })
+        };
+        json!({
+            "currency": self.currency,
+            "lines": [line(&self.account, "debit"), line(&self.place_account, "credit")],
+        })
+    }
+
+    async fn write(self, save: &Save) -> laravel::Result<Written> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+        } = save;
+        let CostSave {
+            day,
+            what,
+            amount,
+            person_id,
+            ..
+        } = self.cost;
+        let (cost_id, line_id) = (str::uuid(), str::uuid());
+        let (shop_id, place_id, account_id, currency) = (self.shop.id, self.place.id, self.account.id, self.currency);
+        db::query!(
+            "INSERT INTO costs (
+                 id, workspace_id, shop_id, day, person_id, what, account_id, total, currency, created_by
+             )
+             VALUES (
+                 {cost_id}, {workspace_id}, {shop_id}, {day}, {person_id}, {what}, {account_id}, {amount}, {currency},
+                 {actor_user_id}
+             )"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "INSERT INTO money_lines (
+                 id, workspace_id, group_id, day, shop_id, place_id, direction, amount, why, person_id, cost_id,
+                 created_by
+             )
+             VALUES (
+                 {line_id}, {workspace_id}, {receipt_id}, {day}, {shop_id}, {place_id}, 'out', {amount}, 'cost',
+                 {person_id}, {cost_id}, {actor_user_id}
+             )"
+        )
+        .insert()
+        .await?;
+
+        let line = |account_id: Uuid, amount: Decimal| DoorLine {
+            account_id,
+            party_id: person_id,
+            tax_code_id: None,
+            location_id: Some(self.shop.dimension_id),
+            amount,
+        };
+        let part = Part {
+            name: "cost".into(),
+            lines: vec![line(account_id, amount.clone()), line(self.place.account_id, -amount)],
+        };
+        let record = Record {
+            kind: "cost",
+            id: cost_id,
+            day,
+            words: &what,
+        };
+        let version = 1;
+        let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, version, vec![part]).await?;
+        Ok(Written {
+            before: None,
+            records: json!([{ "type": "cost", "id": cost_id, "version": version, "entries": entries.len() }]),
+        })
+    }
+}

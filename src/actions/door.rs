@@ -8,6 +8,7 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use super::cost_save::CostSave;
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
@@ -156,6 +157,7 @@ pub(crate) async fn knock(
 
     let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {
         Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
+        Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
     })
     .await;
     match answer {

@@ -1,0 +1,407 @@
+//! "Ice 90", from the card to the books.
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::testing::prelude::*;
+use migration_state::set_migration_state;
+use serde_json::{Value, json};
+use shop::{Business, NOTHING, ONE_COST, shop, with};
+
+#[path = "support/migration_state.rs"]
+mod migration_state;
+#[path = "support/shop.rs"]
+mod shop;
+
+const TWO_COSTS: shop::Rows = [2; 5];
+
+/// The Carinderia with its shop.
+async fn carinderia(app: &Application) -> laravel::Result<(Business, Uuid)> {
+    let jen = Business::without_vat(app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    Ok((jen, shop_id))
+}
+
+#[laravel::test]
+async fn ice_paid_from_the_drawer(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let answer = jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    assert_eq!(answer["answer"], "done", "{answer}");
+    assert_eq!(answer["receipt"]["blanks"]["amount"], "90");
+    assert_eq!(answer["receipt"]["records"][0]["entries"], 1);
+    assert_eq!(jen.rows().await?, ONE_COST);
+    assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+    assert_eq!(jen.balance("10100").await?, Decimal::from(-90));
+
+    // The entry is on the location of the shop, and the rows say the same as the books.
+    let id = jen.id;
+    let same: Option<i64> = db::query!(
+        "SELECT COUNT(*)
+         FROM costs c
+         JOIN money_lines m ON m.cost_id = c.id AND m.direction = 'out' AND m.why = 'cost' AND m.amount = c.total
+         JOIN shops s ON s.id = c.shop_id AND m.place_id = s.drawer_place_id
+         JOIN entry_sources e ON e.record_id = c.id AND e.record_type = 'cost' AND e.receipt_id = m.group_id
+         JOIN journal_lines l ON l.journal_header_id = e.journal_id AND l.location_dimension_id = s.dimension_id
+         WHERE c.workspace_id = {id} AND c.total = 90 AND c.currency = 'PHP' AND c.state = 'counted'"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(same, Some(2), "both lines of the entry");
+    Ok(())
+}
+
+#[laravel::test]
+async fn save_pressed_twice_gives_one_entry(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    let first = jen.knock(&jen.owner, body.clone()).await.json();
+    let second = jen.knock(&jen.owner, body.clone()).await.json();
+    assert_eq!(
+        (&first["answer"], &second["answer"]),
+        (&json!("done"), &json!("already_done"))
+    );
+    assert_eq!(first["receipt"], second["receipt"]);
+
+    // The hash is made from the checked values.
+    let typed_in_another_way = with(
+        body,
+        json!({ "blanks": with(jen.ice(shop_id).await?, json!({ "amount": " 90.00 " })) }),
+    );
+    let third = jen.knock(&jen.owner, typed_in_another_way).await.json();
+    assert_eq!(third["answer"], "already_done", "{third}");
+    assert_eq!(jen.rows().await?, ONE_COST);
+    assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_same_key_with_another_amount_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let ice = jen.ice(shop_id).await?;
+    jen.act("cost.save", "ice-key-1", ice.clone()).await;
+    let answer = jen
+        .act("cost.save", "ice-key-1", with(ice, json!({ "amount": "95" })))
+        .await;
+    assert_eq!(answer["answer"], "refused", "{answer}");
+    assert_eq!(answer["receipt"]["blanks"]["amount"], "90");
+    assert_eq!(jen.rows().await?, ONE_COST);
+    assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_same_cost_with_a_new_key_is_asked(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let ice = jen.ice(shop_id).await?;
+    jen.act("cost.save", "ice-key-1", ice.clone()).await;
+    let mut body = jen
+        .seen("cost.save", "ice-key-2", with(ice, json!({ "what": "ice" })))
+        .await;
+    let asked = jen.knock(&jen.owner, body.clone()).await.json();
+    assert_eq!(asked["answer"], "question", "{asked}");
+    assert_eq!(asked["question"], "another_one", "{asked}");
+    assert_eq!(jen.rows().await?, ONE_COST);
+
+    body["answers"] = json!({ "another_one": true });
+    let saved = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(saved["answer"], "done", "{saved}");
+    assert_eq!(jen.rows().await?, TWO_COSTS);
+    assert_eq!(jen.balance("60100").await?, Decimal::from(180));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_day_in_a_closed_month_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let id = jen.id;
+    let ice = jen.ice(shop_id).await?;
+    let body = jen.seen("cost.save", "ice-key-1", ice.clone()).await;
+    db::query!("UPDATE workspaces SET books_closed_through = '2027-01-18' WHERE id = {id}")
+        .update()
+        .await?;
+    for save in [false, true] {
+        let answer = jen.knock(&jen.owner, with(body.clone(), json!({ "save": save }))).await;
+        answer.assert_status(200);
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert!(
+            answer["why"].as_str().unwrap().contains("closed until 2027-01-18"),
+            "{answer}"
+        );
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+
+    let next_day = with(ice, json!({ "day": "2027-01-19" }));
+    assert_eq!(jen.act("cost.save", "ice-key-1", next_day).await["answer"], "done");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_missing_blank_writes_nothing(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    for blank in ["shop", "day", "what", "amount", "paid_from"] {
+        let answer = jen
+            .act(
+                "cost.save",
+                "ice-key-1",
+                with(jen.ice(shop_id).await?, json!({ blank: "" })),
+            )
+            .await;
+        assert_eq!(answer["answer"], "needs_blank", "{answer}");
+        assert_eq!(answer["blanks"][0]["name"], blank, "{answer}");
+    }
+    for amount in ["0", "1,50", "-90"] {
+        let answer = jen
+            .act(
+                "cost.save",
+                "ice-key-1",
+                with(jen.ice(shop_id).await?, json!({ "amount": amount })),
+            )
+            .await;
+        assert_eq!(answer["answer"], "needs_blank", "{answer}");
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_bookkeeper_a_viewer_and_a_stranger_can_not_save(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    let stranger = shop::person("stranger@example.com").await?;
+    for user in [jen.member("bookkeeper").await?, jen.member("viewer").await?, stranger] {
+        jen.knock(&user, body.clone()).await.assert_status(403);
+        jen.knock(&user, with(body.clone(), json!({ "save": false })))
+            .await
+            .assert_status(403);
+    }
+    let nobody = jen.app.post("/w/carinderia/act").json(body.clone()).await;
+    nobody.assert_status(401);
+    assert_eq!(jen.rows().await?, NOTHING);
+
+    let accountant = jen.member("accountant").await?;
+    assert_eq!(jen.knock(&accountant, body).await.json()["answer"], "done");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_or_supplier_of_another_business_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let luz = Business::without_vat(&app, "carwash").await?;
+    let her_shop = luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    let (supplier, her_id) = (str::uuid(), luz.id);
+    db::query!(
+        "INSERT INTO parties (id, workspace_id, name, party_type)
+         VALUES ({supplier}, {her_id}, 'Sabon Supply', 'vendor')"
+    )
+    .insert()
+    .await?;
+    for other in [
+        json!({ "shop": her_shop }),
+        json!({ "paid_from": luz.place("10100").await? }),
+        json!({ "who_got_it": supplier }),
+    ] {
+        let answer = jen
+            .act("cost.save", "ice-key-1", with(jen.ice(shop_id).await?, other))
+            .await;
+        assert_eq!(answer["answer"], "refused", "{answer}");
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+    assert_eq!(luz.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_drawer_of_another_shop_and_a_closed_place_are_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let second = jen.save_shop("shop-key-2", shop("Night Food")).await;
+    let ice = jen.ice(shop_id).await?;
+    let answer = jen
+        .act("cost.save", "ice-key-1", with(ice.clone(), json!({ "shop": second })))
+        .await;
+    assert_eq!(answer["answer"], "refused", "{answer}");
+
+    let drawer = jen.place("10100").await?;
+    db::query!("UPDATE financial_accounts SET is_active = false WHERE id = {drawer}")
+        .update()
+        .await?;
+    let answer = jen.act("cost.save", "ice-key-1", ice).await;
+    assert_eq!(answer["answer"], "refused", "{answer}");
+    assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_look_writes_nothing(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let mut body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    body["save"] = json!(false);
+    let look = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(look["answer"], "ready", "{look}");
+    let line = |line: &Value| {
+        (
+            line["account_number"].clone(),
+            line["side"].clone(),
+            line["amount"].clone(),
+        )
+    };
+    let lines: Vec<_> = look["lines"].as_array().unwrap().iter().map(line).collect();
+    assert_eq!(
+        lines,
+        [
+            (json!("60100"), json!("debit"), json!("90")),
+            (json!("10100"), json!("credit"), json!("90")),
+        ]
+    );
+    assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn numbers_that_changed_since_the_look_are_asked(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let id = jen.id;
+    let mut body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    db::query!(
+        "UPDATE category_mappings
+         SET account_id = (SELECT id FROM accounts WHERE workspace_id = {id} AND account_number = '60400')
+         WHERE workspace_id = {id} AND source_key = 'default_expense'"
+    )
+    .update()
+    .await?;
+    let without_a_look = with(body.clone(), json!({ "seen_hash": null }));
+    for unseen in [without_a_look, body.clone()] {
+        let asked = jen.knock(&jen.owner, unseen).await.json();
+        assert_eq!(asked["question"], "look_again", "{asked}");
+        assert_eq!(asked["lines"][0]["account_number"], "60400", "{asked}");
+        assert_eq!(jen.rows().await?, NOTHING);
+        body["seen_hash"] = asked["seen_hash"].clone();
+    }
+    assert_eq!(jen.knock(&jen.owner, body).await.json()["answer"], "done");
+    assert_eq!(jen.balance("60400").await?, Decimal::from(90));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_receipt_that_can_not_be_written_takes_the_entry_back_too(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    db::query!("REVOKE INSERT ON action_receipts FROM app_runtime")
+        .statement()
+        .await?;
+    jen.knock(&jen.owner, body.clone()).await.assert_status(500);
+    assert_eq!(jen.rows().await?, NOTHING);
+
+    db::query!("GRANT INSERT ON action_receipts TO app_runtime")
+        .statement()
+        .await?;
+    assert_eq!(jen.knock(&jen.owner, body).await.json()["answer"], "done");
+    assert_eq!(jen.rows().await?, ONE_COST);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_late_repeat_of_a_cost_that_was_taken_back_says_so(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    jen.knock(&jen.owner, body.clone()).await.assert_status(200);
+    let (undo, id, hash, owner) = (str::uuid(), jen.id, "a".repeat(64), jen.owner.id as i64);
+    db::query!(
+        "INSERT INTO action_receipts (
+             id, workspace_id, action, action_version, effect, repeat_key, request_hash, blanks, actor_id,
+             undoes_receipt_id
+         )
+         SELECT {undo}::uuid, workspace_id, 'undo', 1, 'book', 'undo-key-1', {hash}::text, '{{}}', {owner}::bigint, id
+         FROM action_receipts WHERE workspace_id = {id} AND action = 'cost.save'"
+    )
+    .insert()
+    .await?;
+    assert_eq!(jen.knock(&jen.owner, body).await.json()["answer"], "already_taken_back");
+    assert_eq!(jen.rows().await?, ONE_COST);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_words_say_which_account(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    for (what, account) in [
+        ("Market", "50100"),
+        ("palengke", "50100"),
+        ("Sweldo", "60500"),
+        ("washers", "60500"),
+        ("light", "60400"),
+        ("Water bill", "60400"),
+        ("Rent", "60200"),
+        ("rent expense", "60200"),
+        ("Ice", "60100"),
+        ("water bottles to sell", "60100"),
+    ] {
+        let body = jen
+            .seen(
+                "cost.save",
+                "words-key",
+                with(jen.ice(shop_id).await?, json!({ "what": what })),
+            )
+            .await;
+        let look = jen.knock(&jen.owner, with(body, json!({ "save": false }))).await.json();
+        assert_eq!(look["lines"][0]["account_number"], account, "{what}: {look}");
+    }
+
+    // With two accounts for it, nobody knows which one was meant.
+    let id = jen.id;
+    db::query!("UPDATE accounts SET subtype = 'utilities' WHERE workspace_id = {id} AND account_number = '60300'")
+        .update()
+        .await?;
+    let look = jen
+        .knock(
+            &jen.owner,
+            json!({
+                "action": "cost.save", "version": 1, "repeat_key": "words-key", "save": false,
+                "blanks": with(jen.ice(shop_id).await?, json!({ "what": "light" })),
+            }),
+        )
+        .await
+        .json();
+    assert_eq!(look["lines"][0]["account_number"], "60100", "{look}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_broken_body_is_not_an_answer(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    for broken in [
+        json!({ "action": "cost.erase" }),
+        json!({ "version": 2 }),
+        json!({ "repeat_key": "short" }),
+        json!({ "repeat_key": "ice key 1" }),
+        json!({ "save": "yes" }),
+        json!({ "blanks": [] }),
+        json!({ "blanks": { "amuont": "90" } }),
+        json!({ "answers": { "sure": true } }),
+    ] {
+        let answer = jen.knock(&jen.owner, with(body.clone(), broken.clone())).await;
+        assert_eq!(answer.status(), 422, "{broken}: {}", answer.text());
+    }
+    let cut_off = jen
+        .app
+        .post("/w/carinderia/act")
+        .acting_as(&jen.owner)
+        .header("content-type", "application/json")
+        .body(r#"{"action": "cost.save""#)
+        .await;
+    // The framework refuses what is not JSON before the handler, as at every address.
+    assert_eq!(cut_off.status(), 400, "{}", cut_off.text());
+    assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_business_that_is_being_moved_saves_nothing(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    set_migration_state(jen.id, "migration_trial", None).await?;
+    jen.knock(&jen.owner, body).await.assert_status(409);
+    assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}

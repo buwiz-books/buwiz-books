@@ -3,6 +3,8 @@
 pub(crate) mod books;
 #[cfg(test)]
 mod books_tests;
+mod cost_save;
+mod cost_words;
 pub(crate) mod door;
 pub mod kinds;
 mod receipts;
@@ -59,14 +61,16 @@ pub(crate) struct Listed {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Action {
     ShopSave,
+    CostSave,
 }
 
 impl Action {
-    const ALL: [Self; 1] = [Self::ShopSave];
+    const ALL: [Self; 2] = [Self::ShopSave, Self::CostSave];
 
     pub fn listed(self) -> &'static Listed {
         match self {
             Self::ShopSave => &SHOP_SAVE,
+            Self::CostSave => &COST_SAVE,
         }
     }
 
@@ -117,4 +121,20 @@ static SHOP_SAVE: Listed = Listed {
     ],
     effect: Effect::Set,
     who: Who::Owner,
+};
+
+static COST_SAVE: Listed = Listed {
+    name: "cost.save",
+    version: 1,
+    words: "Save a cost",
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("day", Kind::Day),
+        needed("what", Kind::Words { longest: 120 }),
+        needed("amount", Kind::Money),
+        needed("paid_from", Kind::Place),
+        may_stay_empty("who_got_it", Kind::Person),
+    ],
+    effect: Effect::Book,
+    who: Who::WhoMayBook,
 };
