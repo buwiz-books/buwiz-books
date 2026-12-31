@@ -6,7 +6,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 
 use crate::accounting::journal::{DoorEntryInput, DoorLine};
-use crate::accounting::{JournalService, MONEY_SCALE, ReconciliationService, date_in_timezone};
+use crate::accounting::{JournalService, MONEY_SCALE, date_in_timezone};
 use crate::migration::write_authority::assert_operational_write_allowed;
 
 /// The thing that a card saved, such as a cost.
@@ -84,9 +84,8 @@ impl Books {
 
 /// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. A part
 /// that is the same on the same day posts nothing. A part that changed is taken back in full, and then posted again in
-/// full. A part that is not in `parts` is only taken back. When the take-back has the date of the old entry, its bank
-/// match goes along to a new line with the same amount on the same account, or is removed when there is none. When the
-/// take-back has a later date, the match stays where it is, and so it does in a finished bank check.
+/// full. A part that is not in `parts` is only taken back. Bank matching treats a changed part as an amendment, and
+/// one that is only taken back as a reversal. What refuses an amendment or a reversal also refuses the save.
 ///
 /// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
 /// transaction.
@@ -131,17 +130,12 @@ pub(crate) async fn show(
         }
 
         standing.dedup_by_key(|line| line.journal_id);
-        let mut taken_back_on_their_day = Vec::new();
         let replaces = match standing.first() {
             Some(line) => Some(line.journal_id),
             None => last_taken_back(workspace_id, record, &name).await?,
         };
         for entry in standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
-            let old = JournalService::get_journal(workspace_id, entry.journal_id).await?;
-            if entry_date == entry.entry_date {
-                taken_back_on_their_day.push(old);
-            }
             let taken_back = JournalService::take_back_door_entry(
                 workspace_id,
                 actor_user_id,
@@ -152,7 +146,6 @@ pub(crate) async fn show(
             .await?;
             posted.push((taken_back.header.id, name.clone(), true));
         }
-        let mut new_entry = None;
         if !wanted.is_empty() {
             let (entry_date, tax_day) = books.days(record.day, record.day)?;
             let input = DoorEntryInput {
@@ -166,17 +159,6 @@ pub(crate) async fn show(
                 JournalService::create_door_entry(workspace_id, &books.functional_currency, actor_user_id, input)
                     .await?;
             posted.push((entry.header.id, name, false));
-            new_entry = Some(entry);
-        }
-        for old in taken_back_on_their_day {
-            ReconciliationService::move_matches_to_replacement(
-                workspace_id,
-                actor_user_id,
-                &old.lines,
-                new_entry.as_ref(),
-                true,
-            )
-            .await?;
         }
     }
 
@@ -198,15 +180,14 @@ pub(crate) async fn show(
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
-/// The lines of the entries that stand for the record, entry by entry. It locks the entries, so that their bank matches
-/// stay as they are until the end of the save.
+/// The lines of the entries that stand for the record, entry by entry. It locks every entry of the record,
+/// also one that an Undo took back, so that their bank matches stay as they are until the end of the save.
 async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<StandingLine>> {
     let (record_type, record_id) = (record.kind, record.id);
     db::query!(
         "SELECT jh.id
          FROM journal_headers jh
          WHERE jh.workspace_id = {workspace_id}
-           AND jh.reversed_by_journal_id IS NULL
            AND jh.id IN (
                SELECT journal_id FROM entry_sources
                WHERE workspace_id = {workspace_id} AND record_type = {record_type} AND record_id = {record_id}

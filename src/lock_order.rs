@@ -37,9 +37,7 @@
 //! then moves the matches of that entry without the lock of their reconciliation: while the entry is locked, a match
 //! cannot be added or released, and a reconciliation cannot be finalized. Who waited for an entry reads the matches again,
 //! because the amendment may have moved one. In that case the locks are given back and taken again for the entries of
-//! now, so that they are always taken in the order of the IDs. After three times the request is refused. A card that takes
-//! an entry back does as an amendment does, and also removes the matches of a statement line that has no fitting entry
-//! any more: the lock of one matched entry is enough for that, because a match, its release and a finalization need it.
+//! now, so that they are always taken in the order of the IDs. After three times the request is refused.
 //!
 //! Writers may skip levels they do not use, but must not acquire a higher-numbered row before
 //! a lower-numbered one. Party creation has no database uniqueness invariant, so cooperative

@@ -485,7 +485,8 @@ impl JournalService {
     }
 
     /// Posts one entry for a card, in the currency of the business. Once it is posted, only the entry that takes it
-    /// back can still be named on it, by [`Self::take_back_door_entry`].
+    /// back can still be named on it, by [`Self::take_back_door_entry`]. As in an amendment, it takes over the bank
+    /// matches of the entry that it replaces. The caller holds the lock of that entry.
     /// Must be called inside `with_workspace_context`.
     pub(crate) async fn create_door_entry(
         workspace_id: Uuid,
@@ -494,6 +495,9 @@ impl JournalService {
         input: DoorEntryInput,
     ) -> laravel::Result<JournalWithLines> {
         assert_operational_write_allowed(workspace_id).await?;
+        if let Some(original_id) = input.replaces {
+            Self::assert_not_in_finalized_reconciliation(original_id).await?;
+        }
         let locations: Vec<Option<Uuid>> = input.lines.iter().map(|line| line.location_id).collect();
         for location_id in locations.iter().flatten().collect::<HashSet<_>>() {
             let exists: Option<i64> = db::query!(
@@ -528,7 +532,7 @@ impl JournalService {
                 }
             })
             .collect();
-        Self::create_journal_with_source(
+        let entry = Self::create_journal_with_source(
             workspace_id,
             functional_currency,
             actor_user_id,
@@ -552,7 +556,13 @@ impl JournalService {
             },
             &locations,
         )
-        .await
+        .await?;
+        if let Some(original_id) = input.replaces {
+            let original_lines = Self::fetch_lines(original_id).await?;
+            ReconciliationService::move_matches_to_replacement(workspace_id, actor_user_id, &original_lines, &entry)
+                .await?;
+        }
+        Ok(entry)
     }
 
     /// Posts the exact opposite of an entry of a card, and names each on the other. The accounts of its lines may be
@@ -567,6 +577,7 @@ impl JournalService {
     ) -> laravel::Result<JournalWithLines> {
         assert_operational_write_allowed(workspace_id).await?;
         PeriodCloseService::assert_date_open(workspace_id, entry_date).await?;
+        Self::assert_not_in_finalized_reconciliation(journal_id).await?;
         let original = Self::get_journal(workspace_id, journal_id).await?;
         let locations = Self::load_line_locations(workspace_id, journal_id).await?;
         let lines: Vec<ResolvedLine> = original
@@ -1608,14 +1619,8 @@ impl JournalService {
                 header: rep_header,
                 lines: rep_lines,
             };
-            ReconciliationService::move_matches_to_replacement(
-                workspace_id,
-                actor_user_id,
-                &orig_lines,
-                Some(&replacement),
-                false,
-            )
-            .await?;
+            ReconciliationService::move_matches_to_replacement(workspace_id, actor_user_id, &orig_lines, &replacement)
+                .await?;
             Some(replacement)
         } else {
             None

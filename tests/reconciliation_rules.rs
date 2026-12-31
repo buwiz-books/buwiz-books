@@ -932,38 +932,6 @@ async fn a_reversal_without_a_replacement_can_be_matched(app: Application) -> la
 }
 
 #[laravel::test]
-async fn an_entry_that_is_reversed_later_gives_way_to_its_replacement(app: Application) -> laravel::Result<()> {
-    let books = Books::open(&app, "reversed-later").await?;
-    let (day, reversed_on) = ("2026-11-05", "2026-12-03");
-    let rec = books.start("2026-11-01", "2026-11-30", "0", "1500").await?;
-    let show = format!("reconciliations/{rec}");
-    let mut live = Vec::new();
-    for replaced_on in [day, "2026-11-06"] {
-        let deposit = books.post_entry(day, "500").await?;
-        let lines = books.add_lines(rec, &[(day, "500"), (day, "500")]).await?;
-        books.match_line(rec, lines[0], &deposit).await.assert_status(200);
-        let replacement = books.deposit(replaced_on, "PHP", None, "500");
-        books
-            .amend(&deposit, reversed_on, Some(replacement))
-            .await
-            .assert_status(200);
-
-        let (_, replacement) = books.reversal_and_replacement(&deposit).await?;
-        live.push(replacement.bank_line_id.to_string());
-        let page = books.get(&show).await.json();
-        assert_eq!(offered_lines(&page), live);
-        assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
-        let refused = books.match_line(rec, lines[1], &deposit).await;
-        assert_eq!(refused.status(), 422, "body: {}", refused.text());
-        assert_eq!(
-            refused.json()["message"],
-            "This entry was corrected. Match the entry that replaced it."
-        );
-    }
-    Ok(())
-}
-
-#[laravel::test]
 async fn an_entry_voided_after_a_reopen_keeps_the_reconciliation_open_for_repair(
     app: Application,
 ) -> laravel::Result<()> {

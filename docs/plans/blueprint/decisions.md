@@ -70,7 +70,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-36 | 2026-12-25 | The older open work in [the index of plans](../README.md) waits while this plan runs. | [README.md](README.md) |
 | BP-37 | 2026-12-25 | When one business pays for another, each business gets its own save, and both carry the same pair number. The door still opens one business at a time. | [steps/step-3.md](steps/step-3.md) |
 | BP-38 | 2026-12-31 | A fix or an Undo takes the old entry back in full and posts the new one in full, each on its own day. Nothing is erased. | [engine.md](engine.md#9-undo-and-fixing) |
-| BP-39 | 2026-12-31 | For entries saved by a card, bank matching looks at each line on a bank account, not at the whole entry. All other entries keep their behaviour. For one fix there are up to three lines: the old one, its take-back and the new one. A save after an Undo is one fix too. The first rule that fits counts. 1. The new line has the amount and the date of the old one: it stands in for it, and the old line and its take-back are left out. 2. The old line and its take-back have the same date: these two are left out. 3. The take-back and the new line cancel on the same date: these two are left out. 4. Else every line can be matched. A matched line is never left out. When the take-back has the date of the old entry, a match goes along to a new line that fits, or is removed. When the take-back has a later date, the match stays. A finished bank check never changes. | [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards) |
+| BP-39 | 2026-12-31 | For bank matching, a card fix is an amendment and an Undo is a reversal. Bank matching has no rule of its own for card entries. | [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards) |
 
 ## Replaced
 
@@ -81,3 +81,4 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | Screens that are picked page by page, each in three designs. The mechanics of those pages stay. | 2026-12-24 | BP-13 |
 | A proposal that the app never sends a tax return | 2026-12-23 | BP-04 |
 | One Undo, which writes only the difference. It was the first half of BP-26. | 2026-12-31 | BP-38 |
+| A rule of its own for card entries in bank matching. It looked at each line on a bank account. A new line with the amount and the date of the old one stood in for it. Lines that cancel on one day were left out. All other lines could be matched. A match that fitted no new line was removed, and a finished bank check never stopped a fix. | 2026-12-31 | BP-39 |
