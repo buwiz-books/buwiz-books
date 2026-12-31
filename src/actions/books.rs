@@ -29,6 +29,7 @@ pub(crate) struct Part {
 struct StandingLine {
     part: String,
     journal_id: Uuid,
+    entry_number: String,
     entry_date: Date,
     tax_day: Option<Date>,
     account_id: Uuid,
@@ -131,7 +132,8 @@ pub(crate) async fn show(
 
         standing.dedup_by_key(|line| line.journal_id);
         let replaces = standing.first().map(|line| line.journal_id);
-        for entry in standing {
+        let mut taken_back_by = Vec::new();
+        for &entry in &standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
             let taken_back = JournalService::take_back_door_entry(
                 workspace_id,
@@ -142,7 +144,9 @@ pub(crate) async fn show(
             )
             .await?;
             posted.push((taken_back.header.id, name.clone(), true));
+            taken_back_by.push(taken_back.header.id);
         }
+        let mut replacement = None;
         if !wanted.is_empty() {
             let (entry_date, tax_day) = books.days(record.day, record.day)?;
             let input = DoorEntryInput {
@@ -156,6 +160,19 @@ pub(crate) async fn show(
                 JournalService::create_door_entry(workspace_id, &books.functional_currency, actor_user_id, input)
                     .await?;
             posted.push((entry.header.id, name, false));
+            replacement = Some(entry.header.id);
+        }
+        for (original, reversal_id) in standing.into_iter().zip(taken_back_by) {
+            JournalService::announce_amendment(
+                workspace_id,
+                actor_user_id,
+                original.journal_id,
+                &original.entry_number,
+                reversal_id,
+                replacement,
+                None,
+            )
+            .await?;
         }
     }
 
@@ -199,6 +216,7 @@ async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Res
     db::query!(
         "SELECT source.part,
                 source.journal_id,
+                jh.entry_number,
                 jh.entry_date,
                 jh.tax_day,
                 jl.account_id,

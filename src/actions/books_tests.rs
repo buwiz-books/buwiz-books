@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use laravel::Application;
 use laravel::db;
+use laravel::event;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
@@ -16,6 +17,7 @@ use crate::accounting::{
     CreateReconciliationInput, FinancialAccountService, JournalLineInput, JournalService, PeriodCloseService,
     ReconciliationService, StatementLineInput, TaxExportService, TransactionKind, apply_coa_preset,
 };
+use crate::events::{JournalAmended, JournalPosted};
 use crate::models::{User, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
 
@@ -377,6 +379,22 @@ impl Carinderia {
             .collect())
     }
 
+    /// The activity log of the entries: what happened, to which entry, and by which entries.
+    async fn told(&self) -> laravel::Result<Vec<Told>> {
+        let id = self.id;
+        db::query!(
+            "SELECT action, entity_id,
+                    metadata->>'original_entry_number' AS original_number,
+                    (metadata->>'reversal_id')::uuid AS reversal_id,
+                    (metadata->>'replacement_id')::uuid AS replacement_id
+             FROM activity_logs
+             WHERE workspace_id = {id} AND entity_type = 'journal'
+             ORDER BY ctid"
+        )
+        .select_as()
+        .await
+    }
+
     /// How many entries, and how many rows of the bridge.
     async fn counts(&self) -> laravel::Result<(Option<i64>, Option<i64>)> {
         let id = self.id;
@@ -391,10 +409,63 @@ impl Carinderia {
     }
 }
 
+#[derive(Debug, PartialEq, db::FromRow)]
+struct Told {
+    action: String,
+    entity_id: Uuid,
+    original_number: Option<String>,
+    reversal_id: Option<Uuid>,
+    replacement_id: Option<Uuid>,
+}
+
+impl Told {
+    fn posted(entry: Uuid) -> Self {
+        Self {
+            action: "journal.posted".into(),
+            entity_id: entry,
+            original_number: None,
+            reversal_id: None,
+            replacement_id: None,
+        }
+    }
+
+    fn amended(original: Uuid, number: &str, reversal: Uuid, replacement: Option<Uuid>) -> Self {
+        Self {
+            action: "journal.amended".into(),
+            entity_id: original,
+            original_number: Some(number.into()),
+            reversal_id: Some(reversal),
+            replacement_id: replacement,
+        }
+    }
+}
+
 struct BankCheck {
     id: Uuid,
     account: Uuid,
     line: Uuid,
+}
+
+/// The entry of each posting, and the business, original, reversal and replacement of each amendment.
+type Events = (Vec<Uuid>, Vec<(Uuid, Uuid, Uuid, Option<Uuid>)>);
+
+fn events_of(events: &event::EventFake) -> Events {
+    let posted = events.dispatched::<JournalPosted>();
+    let amended = events.dispatched::<JournalAmended>();
+    (
+        posted.iter().map(|event| event.journal_id).collect(),
+        amended
+            .iter()
+            .map(|event| {
+                (
+                    event.workspace_id,
+                    event.original_journal_id,
+                    event.reversal_journal_id,
+                    event.replacement_journal_id,
+                )
+            })
+            .collect(),
+    )
 }
 
 fn cost_against_drawer(sum: &str) -> Vec<(String, Decimal, Decimal)> {
@@ -942,6 +1013,91 @@ async fn a_save_after_an_undo_is_a_new_entry_for_the_bank_check(app: Application
     entries.extend(books.save(3, vec![books.between(COSTS, BANK, "1500").await?]).await?);
     let side = payment.bank_side(&app, check, &entries).await?;
     assert_eq!(side, bank_side(&["old", "back", "new"], &["old", "back"], "-1500"));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_correction_by_a_card_tells_what_one_by_a_person_tells(_app: Application) -> laravel::Result<()> {
+    let events = event::fake();
+    let mut amended = Vec::new();
+    let mut posted = Vec::new();
+    for by in [By::Person, By::Card] {
+        let payment = Payment::made(by, "2027-01-18", JANUARY).await?;
+        let entries = payment.corrected("2027-01-18", Some((RENT, "1800"))).await?;
+        let [old, back, new] = entries[..] else {
+            panic!("three entries: {entries:?}")
+        };
+        let told = [
+            Told::posted(old),
+            Told::posted(back),
+            Told::posted(new),
+            Told::amended(old, "JE-000001", back, Some(new)),
+        ];
+        assert_eq!(payment.books.told().await?, told, "{by:?}");
+        posted.extend(entries);
+        amended.push((payment.books.id, old, back, Some(new)));
+    }
+    assert_eq!(events_of(&events), (posted, amended));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn an_undo_tells_what_a_reversal_tells(_app: Application) -> laravel::Result<()> {
+    let events = event::fake();
+    let mut amended = Vec::new();
+    let mut posted = Vec::new();
+    for by in [By::Person, By::Card] {
+        let payment = Payment::made(by, "2027-01-18", JANUARY).await?;
+        let entries = payment.corrected("2027-01-18", None).await?;
+        let [old, back] = entries[..] else {
+            panic!("two entries: {entries:?}")
+        };
+        let told = [
+            Told::posted(old),
+            Told::posted(back),
+            Told::amended(old, "JE-000001", back, None),
+        ];
+        assert_eq!(payment.books.told().await?, told, "{by:?}");
+        posted.extend(entries);
+        amended.push((payment.books.id, old, back, None));
+    }
+    assert_eq!(events_of(&events), (posted, amended));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_fix_of_two_parts_tells_of_each_original(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let parts = async |cost: &str, owner: &str| {
+        laravel::Result::<Vec<Part>>::Ok(vec![
+            books.paid("cost", cost, cost, None).await?,
+            books.paid("owner", owner, owner, None).await?,
+        ])
+    };
+    let old = books.save(1, parts("90", "300").await?).await?;
+    let events = event::fake();
+    let new = books.save(2, parts("95", "350").await?).await?;
+    let amended = vec![
+        (books.id, old[0], new[0], Some(new[1])),
+        (books.id, old[1], new[2], Some(new[3])),
+    ];
+    assert_eq!(events_of(&events), (new, amended));
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_fix_that_fails_tells_nothing(_app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    books.save(1, vec![books.paid("cost", "90", "90", None).await?]).await?;
+    let told = books.told().await?;
+    let events = event::fake();
+    // The first part is corrected already when the second one fails.
+    let good = books.paid("cost", "95", "95", None).await?;
+    let unbalanced = books.paid("owner", "100", "99", None).await?;
+    let refused = books.save(2, vec![good, unbalanced]).await.expect_err("100 against 99");
+    assert!(refused.to_string().contains("unbalanced"), "{refused}");
+    assert_eq!(books.told().await?, told);
+    events.assert_nothing_dispatched();
     Ok(())
 }
 

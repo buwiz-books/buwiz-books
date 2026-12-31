@@ -1623,28 +1623,15 @@ impl JournalService {
             None
         };
 
-        Self::log_activity(
+        Self::announce_amendment(
             workspace_id,
             actor_user_id,
-            "journal.amended",
             original_id,
-            json!({
-                "original_entry_number": original_number,
-                "reversal_id": rev_header.id,
-                "replacement_id": replacement.as_ref().map(|r| r.header.id),
-                "reason": reason,
-            }),
+            &original_number,
+            rev_header.id,
+            replacement.as_ref().map(|entry| entry.header.id),
+            Some(&reason),
         )
-        .await?;
-
-        crate::events::JournalAmended {
-            workspace_id,
-            original_journal_id: original_id,
-            reversal_journal_id: rev_header.id,
-            replacement_journal_id: replacement.as_ref().map(|r| r.header.id),
-            occurred_at: crate::events::now_iso8601(),
-        }
-        .dispatch()
         .await?;
 
         Ok(AmendJournalResult {
@@ -1655,6 +1642,42 @@ impl JournalService {
             },
             replacement,
         })
+    }
+
+    /// Writes to the activity log, and tells the listeners, that an entry was reversed and what replaces it.
+    pub(crate) async fn announce_amendment(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        original_id: Uuid,
+        original_number: &str,
+        reversal_id: Uuid,
+        replacement_id: Option<Uuid>,
+        reason: Option<&str>,
+    ) -> laravel::Result<()> {
+        Self::log_activity(
+            workspace_id,
+            actor_user_id,
+            "journal.amended",
+            original_id,
+            json!({
+                "original_entry_number": original_number,
+                "reversal_id": reversal_id,
+                "replacement_id": replacement_id,
+                "reason": reason,
+            }),
+        )
+        .await?;
+
+        crate::events::JournalAmended {
+            workspace_id,
+            original_journal_id: original_id,
+            reversal_journal_id: reversal_id,
+            replacement_journal_id: replacement_id,
+            occurred_at: crate::events::now_iso8601(),
+        }
+        .dispatch()
+        .await?;
+        Ok(())
     }
 
     pub async fn get_journal(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<JournalWithLines> {
