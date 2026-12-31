@@ -5,13 +5,13 @@ use laravel::prelude::*;
 use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
-    account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
-    ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications,
-    ingestion, invitations, language, ledger_batch, ledger_transfer, manifest, migration_bank_staging,
-    migration_batches, migration_cutover, migration_imports, migration_initial_commit, migration_journal_history,
-    migration_mappings, migration_parallel_run, migration_reference_data, migration_remediation,
-    migration_verification, password_confirmations, password_links, passwords, periods, proposals,
-    reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
+    account_activity, accounts, acts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications,
+    ai_models, ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes,
+    email_verifications, ingestion, invitations, language, ledger_batch, ledger_transfer, manifest,
+    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
+    migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
+    migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
+    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
     statement_extractions, statement_proof_pages, transactions, two_factor, two_factor_challenges, two_factor_setups,
     webhooks, welcome, workspaces,
 };
@@ -155,6 +155,7 @@ pub fn routes(route: &mut Router) {
             route.get("/", workspaces::show);
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
+            route.post("/act", acts::store);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

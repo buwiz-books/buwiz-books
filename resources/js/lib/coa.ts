@@ -49,6 +49,7 @@ export const SUBTYPES_BY_TYPE = {
         'additional_paid_in_capital',
         'common_stock',
         'other_comprehensive_income',
+        'owner_draw',
         'owners_equity',
         'preferred_stock',
         'retained_earnings',
@@ -127,6 +128,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     additional_paid_in_capital: 'Additional Paid-In Capital',
     common_stock: 'Common Stock',
     other_comprehensive_income: 'Other Comprehensive Income',
+    owner_draw: "Owner's Draw",
     owners_equity: "Owner's Equity",
     preferred_stock: 'Preferred Stock',
     retained_earnings: 'Retained Earnings',
@@ -170,7 +172,7 @@ export const SUBTYPE_LABELS: Record<AccountSubtype, string> = {
     taxes: 'Taxes',
 };
 
-/** The subtypes that the templates, the reports and the demo use beside the ones to choose from. */
+/** The subtypes that the templates, the shops, the reports and the demo use beside the ones to choose from. */
 export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
     // Asset
     cash: 'Cash',
@@ -193,7 +195,6 @@ export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
     short_term_loan: 'Short-Term Loan',
     // Equity
     owner_equity: 'Owner Equity',
-    owner_draw: "Owner's Draw",
     // Income
     sales: 'Sales',
     service_revenue: 'Service Revenue',
@@ -207,6 +208,7 @@ export const TEMPLATE_SUBTYPE_LABELS: Readonly<Record<string, string>> = {
     utilities: 'Utilities',
     depreciation: 'Depreciation',
     fx_loss: 'Foreign Exchange Loss',
+    cash_over_short: 'Cash Short or Over',
 };
 
 export interface SubtypeOption {

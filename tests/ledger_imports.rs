@@ -387,6 +387,31 @@ async fn a_name_that_two_records_share_is_not_guessed(app: Application) {
     }
 }
 
+/// The key of a replay is built from the records that an import finds, so the name rule of an import stays as it is.
+#[laravel::test]
+async fn a_party_with_another_apostrophe_is_not_found_and_a_replay_posts_nothing(app: Application) {
+    let books = Books::open(&app).await;
+    books.party("Jen's Supplies", "vendor").await;
+    let rows = json!([bank_row(2, "2026-12-01", json!({ "party": "Jen\u{2019}s Supplies" }))]);
+
+    let first = books.bank("commit", "YYYY-MM-DD", &rows).await;
+    assert_eq!(first["imported"], 1, "{first}");
+    assert_eq!(
+        texts(&first["results"][0]["warnings"]),
+        ["Party 'Jen\u{2019}s Supplies' is not in this business; the row is saved without a party."]
+    );
+    let entry = books.journal(&first["results"][0]["journal_id"]).await;
+    assert_eq!(entry["header"]["party_id"], Value::Null, "{entry}");
+
+    let again = books.bank("commit", "YYYY-MM-DD", &rows).await;
+    assert_eq!(
+        (&again["created"], &again["already_imported"]),
+        (&json!(0), &json!(1)),
+        "{again}"
+    );
+    assert_eq!(again["results"][0]["journal_id"], first["results"][0]["journal_id"]);
+}
+
 #[laravel::test]
 async fn a_category_number_that_no_active_account_has_is_an_error(app: Application) {
     let books = Books::open(&app).await;

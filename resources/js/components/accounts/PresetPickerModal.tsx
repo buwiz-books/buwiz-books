@@ -13,10 +13,11 @@ interface PresetPickerModalProps {
 
 type Step = 'choose' | 'preview' | 'done';
 
-interface PresetApplied {
+export interface PresetApplied {
     created: number;
     mappings_written: number;
     tax_codes_added: number;
+    tax_codes_linked: number;
 }
 
 const DEFAULT_CATALOG: CoaPresetCatalog = {
@@ -58,12 +59,18 @@ const secondaryButton =
 const primaryButton =
     'h-11 cursor-pointer rounded-lg bg-[var(--color-app-header-teal)] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#248f82] disabled:cursor-not-allowed disabled:opacity-50';
 
+function plural(count: number, singular: string, pluralWord = `${singular}s`): string {
+    return count === 1 ? singular : pluralWord;
+}
+
 /** What the template changes when it is applied. */
 export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview }) => {
     if (preview.is_noop) {
         return (
             <p className="text-sm text-[#6b7c93] dark:text-slate-400">
-                Nothing to do — this template is already fully applied.
+                {preview.warnings.length > 0
+                    ? 'Nothing more to add.'
+                    : 'Nothing to do — this template is already fully applied.'}
             </p>
         );
     }
@@ -71,29 +78,47 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
     return (
         <ul className="mb-3 space-y-1 text-sm text-[#6b7c93] dark:text-slate-300">
             <li>
-                <strong className="tabular-figures">{preview.will_create.length}</strong> categories will be created
+                <strong className="tabular-figures">{preview.will_create.length}</strong>{' '}
+                {plural(preview.will_create.length, 'category', 'categories')} will be created
             </li>
             {preview.will_reuse.length > 0 && (
                 <li>
-                    <strong className="tabular-figures">{preview.will_reuse.length}</strong> existing categories will be
-                    reused as-is
+                    <strong className="tabular-figures">{preview.will_reuse.length}</strong> existing{' '}
+                    {plural(preview.will_reuse.length, 'category', 'categories')} will be reused as-is
                 </li>
             )}
             {preview.will_fill_subtype.length > 0 && (
                 <li>
-                    <strong className="tabular-figures">{preview.will_fill_subtype.length}</strong> categories will have
-                    a missing subtype filled in: {preview.will_fill_subtype.map((a) => a.name).join(', ')}
+                    <strong className="tabular-figures">{preview.will_fill_subtype.length}</strong>{' '}
+                    {plural(preview.will_fill_subtype.length, 'category', 'categories')} will have a missing subtype
+                    filled in: {preview.will_fill_subtype.map((a) => a.name).join(', ')}
                 </li>
             )}
             <li>
-                <strong className="tabular-figures">{preview.will_map.length}</strong> category mappings will be set
+                <strong className="tabular-figures">{preview.will_map.length}</strong> category{' '}
+                {plural(preview.will_map.length, 'mapping')} will be set
                 {preview.keeps_existing_mappings > 0 &&
-                    ` (${preview.keeps_existing_mappings} you already set are left alone)`}
+                    ` (${preview.keeps_existing_mappings} you already set ${plural(preview.keeps_existing_mappings, 'is', 'are')} left alone)`}
             </li>
             {preview.will_add_tax_codes.length > 0 && (
                 <li>
-                    <strong className="tabular-figures">{preview.will_add_tax_codes.length}</strong> tax codes will be
-                    added: {preview.will_add_tax_codes.map((t) => t.code).join(', ')}
+                    <strong className="tabular-figures">{preview.will_add_tax_codes.length}</strong> tax{' '}
+                    {plural(preview.will_add_tax_codes.length, 'code')} will be added:{' '}
+                    {preview.will_add_tax_codes.map((t) => t.code).join(', ')}
+                </li>
+            )}
+            {preview.will_link_tax_codes.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_link_tax_codes.length}</strong> tax{' '}
+                    {plural(preview.will_link_tax_codes.length, 'code')} without a category will get one:{' '}
+                    {preview.will_link_tax_codes.map((t, index, codes) => (
+                        <React.Fragment key={t.code}>
+                            {index > 0 && ', '}
+                            <span className="whitespace-nowrap">{t.code}</span>
+                            {codes[index + 1]?.account_number !== t.account_number &&
+                                ` (${t.account_number} ${t.account_name})`}
+                        </React.Fragment>
+                    ))}
                 </li>
             )}
             {preview.changes_preset && <li>This becomes the template of the workspace</li>}
@@ -101,6 +126,17 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
         </ul>
     );
 };
+
+export const PresetAppliedCounts: React.FC<{ applied: PresetApplied }> = ({ applied }) => (
+    <p className="tabular-figures text-sm text-[#6b7c93] dark:text-slate-400">
+        {applied.created} {plural(applied.created, 'category', 'categories')} created and {applied.mappings_written}{' '}
+        {plural(applied.mappings_written, 'mapping')} set.
+        {applied.tax_codes_added > 0 &&
+            ` ${applied.tax_codes_added} tax ${plural(applied.tax_codes_added, 'code')} added.`}
+        {applied.tax_codes_linked > 0 &&
+            ` ${applied.tax_codes_linked} tax ${plural(applied.tax_codes_linked, 'code')} linked.`}
+    </p>
+);
 
 export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
     isOpen,
@@ -294,7 +330,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                                         {preset.description}
                                     </div>
                                     <div className="tabular-figures mt-1 text-xs text-[#6b7c93] dark:text-slate-500">
-                                        {preset.account_count} categories
+                                        {preset.account_count} {plural(preset.account_count, 'category', 'categories')}
                                     </div>
                                 </button>
                             );
@@ -344,7 +380,8 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                     {preview.will_create.length > 0 && (
                         <details className="text-xs text-[#6b7c93] dark:text-slate-400">
                             <summary className="cursor-pointer select-none py-2">
-                                Show the {preview.will_create.length} categories
+                                Show the {preview.will_create.length}{' '}
+                                {plural(preview.will_create.length, 'category', 'categories')}
                             </summary>
                             <ul className="mt-2 max-h-48 space-y-0.5 overflow-y-auto">
                                 {preview.will_create.map((a) => (
@@ -378,10 +415,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                     <div className="mb-1 font-semibold text-[var(--color-app-text-navy)] dark:text-slate-100">
                         Chart of accounts ready
                     </div>
-                    <p className="tabular-figures text-sm text-[#6b7c93] dark:text-slate-400">
-                        {applied.created} categories created and {applied.mappings_written} mappings set.
-                        {applied.tax_codes_added > 0 && ` ${applied.tax_codes_added} tax codes added.`}
-                    </p>
+                    <PresetAppliedCounts applied={applied} />
                 </div>
             )}
         </Modal>

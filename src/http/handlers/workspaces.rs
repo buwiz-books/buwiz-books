@@ -14,7 +14,7 @@ use crate::accounting::{
     is_valid_timezone, normalize_country, normalize_currency, seed_preset_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
-use crate::lock_order::lock_financial_account_scopes;
+use crate::lock_order::{lock_financial_account_scopes, lock_shops};
 use crate::migration;
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspacePolicy, WorkspaceRole};
@@ -995,6 +995,7 @@ pub async fn members_destroy(
         revoke_invitations(ws_id, removed_user_id, None, actor_user_id).await?;
         WorkspaceApiTokenService::revoke_all_by(ws_id, removed_user_id, actor_user_id).await?;
         WebhookService::pause_all_by(ws_id, removed_user_id, actor_user_id).await?;
+        stop_asking_at_closing_time(ws_id, removed_user_id).await?;
 
         crate::events::MemberUpdated {
             workspace_id: ws_id,
@@ -1010,6 +1011,19 @@ pub async fn members_destroy(
     .await?;
 
     Ok(saved(is_inertia, Redirect::back(), Json(json!({ "deleted": true }))))
+}
+
+/// The shops that asked this person at closing time ask nobody. A shop that is saved at the same moment is either saved
+/// first and changed here, or sees that the person is gone.
+async fn stop_asking_at_closing_time(ws_id: Uuid, member_user_id: i64) -> laravel::Result<()> {
+    lock_shops(ws_id).await?;
+    db::query!(
+        "UPDATE shops SET asks_user_id = NULL, updated_at = now()
+         WHERE workspace_id = {ws_id} AND asks_user_id = {member_user_id}"
+    )
+    .update()
+    .await?;
+    Ok(())
 }
 
 /// Revokes the open invitations that a member could not send in their new role. Without a role, they were removed: then
