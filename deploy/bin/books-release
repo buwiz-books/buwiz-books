@@ -39,7 +39,8 @@ switch_to() {
     mv -T "$root/current.new" "$root/current"
     systemctl restart "books-web@$copy" "books-reverb@$copy"
     # A worker first finishes the job it is on, which can take minutes.
-    systemctl restart --no-block "books-worker-webhooks@$copy" "books-worker-default@$copy" "books-worker-ai@$copy"
+    systemctl restart --no-block "books-worker-sign-in@$copy" "books-worker-webhooks@$copy" \
+        "books-worker-default@$copy" "books-worker-ai@$copy"
 }
 
 is_healthy() {
@@ -106,8 +107,8 @@ if ! is_healthy; then
 fi
 
 # They already run. With --now, this would wait until a busy worker finished its job.
-systemctl enable -q "books-web@$copy" "books-reverb@$copy" "books-worker-webhooks@$copy" \
-    "books-worker-default@$copy" "books-worker-ai@$copy"
+systemctl enable -q "books-web@$copy" "books-reverb@$copy" "books-worker-sign-in@$copy" \
+    "books-worker-webhooks@$copy" "books-worker-default@$copy" "books-worker-ai@$copy"
 systemctl enable -q --now "books-schedule@$copy.timer"
 touch "$root/passed/$build"
 echo "$build runs on the $copy copy."

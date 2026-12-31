@@ -403,7 +403,7 @@ async fn read_a_statement(books: &Books<'_>) -> String {
 async fn run_the_queues(books: &mut Books<'_>) -> laravel::Result<()> {
     books
         .app
-        .command("queue:work --queue webhooks,proposals,default,ingestion,ai --stop-when-empty")
+        .command("queue:work --queue sign-in,webhooks,proposals,default,ingestion,ai --stop-when-empty")
         .await
         .assert_successful();
     for left in ["jobs", "failed_jobs"] {

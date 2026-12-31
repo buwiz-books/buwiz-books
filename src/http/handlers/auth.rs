@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use laravel::auth::{Auth, Authenticated};
 use laravel::db;
 use laravel::errors::Errors;
@@ -16,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
 use crate::http::json::is_inertia;
+use crate::jobs::SendSignInCodeJob;
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
 use crate::sign_up;
@@ -39,12 +42,17 @@ pub struct RegisterInput {
     pub password: Password,
     #[serde(default)]
     pub redirect: Option<String>,
+    /// Decided once by `rules`, for the rules and the handler.
+    #[serde(skip)]
+    may_open_account: OnceLock<bool>,
 }
 
 impl RegisterInput {
     /// An address that may not open an account gets one answer from `register`, whether it is known or not.
     async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
-        if !sign_up::may_open_account(&self.email).await? {
+        let may_open_account = sign_up::may_open_account(&self.email).await?;
+        let _ = self.may_open_account.set(may_open_account);
+        if !may_open_account {
             return Ok(rules);
         }
         Ok(rules.field("email", [Rule::unique(User::email)]))
@@ -243,15 +251,20 @@ async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
 
 pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
-    if !sign_up::may_open_account(&input.email).await? {
+    if input.may_open_account.get() != Some(&true) {
         invalid!(email => sign_up::INVITATION_NEEDED);
     }
-    let user = create!(User {
+    let created = create!(User {
         name: &input.name,
         email: &input.email,
         password: &input.password,
     })
-    .await?;
+    .await;
+    let user = match created {
+        // Somebody else can take the address between the rules and here.
+        Err(error) if db::is_unique_violation(&error) => invalid!(email => "The email has already been taken."),
+        created => created?,
+    };
 
     auth.login(&user).await?;
 
@@ -355,13 +368,11 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     let email = input.email.trim().to_lowercase();
     AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
     let status = if sign_up::is_open() {
-        EmailOtpCode::send(&email, sign_in_code).await?;
+        EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
-        if sign_up::may_get_code(&email).await? {
-            // The answer is the same for everybody, so it doesn't depend on how sending the email goes.
-            EmailOtpCode::queue(&email, sign_in_code).await?;
-        }
+        // The job looks up who the address is, so the request does the same work and gives the same answer for all.
+        SendSignInCodeJob { email: email.clone() }.dispatch().await?;
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
 
@@ -375,13 +386,6 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
-}
-
-fn sign_in_code(code: String) -> EmailOtpMailable {
-    EmailOtpMailable {
-        code,
-        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-    }
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {

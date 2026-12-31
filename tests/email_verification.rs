@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 #[path = "support/external_database.rs"]
 mod external_database;
 
+use external_database::finish_once_waited_for;
+use external_database::raw_postgres::PgConnection;
+
 const PASSWORD: &str = "password123";
 
 async fn open_page(app: &Application, session: &TestResponse, page: &str) -> TestResponse {
@@ -454,5 +457,55 @@ async fn codes_tried_at_the_same_time_stay_within_the_limits(_app: Application) 
     external_database::drop_database(database).await?;
 
     assert_eq!(outcome?, ([0, 0, 1], Some(5)));
+    Ok(())
+}
+
+/// Signs up with an address that a colleague takes while the request waits to save it.
+async fn sign_up_at_the_same_moment(app: &Application, url: &str) -> laravel::Result<TestResponse> {
+    let mut colleague = PgConnection::connect(url).await?;
+    colleague
+        .batch(
+            "BEGIN;
+             INSERT INTO users (name, email, password, created_at, updated_at)
+             VALUES ('First Person', 'taken@books.test', 'hash', now(), now())",
+        )
+        .await?;
+    let form = json!({
+        "name": "New Person",
+        "email": "taken@books.test",
+        "password": PASSWORD,
+        "password_confirmation": PASSWORD,
+    });
+    let sign_up = async { app.post("/auth/register").json(form).await };
+    let (answer, taken) = tokio::join!(sign_up, finish_once_waited_for(&mut colleague, 1, "SELECT 1"));
+    taken?;
+    Ok(answer)
+}
+
+#[laravel::test]
+async fn an_address_taken_at_the_same_moment_is_an_error_on_the_field(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app("taken_address").await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let answers = external_app
+        .scope(async move || {
+            let at_once = sign_up_at_the_same_moment(&app, &url).await?;
+            let later = app
+                .post("/auth/register")
+                .json(json!({
+                    "name": "New Person",
+                    "email": "taken@books.test",
+                    "password": PASSWORD,
+                    "password_confirmation": PASSWORD,
+                }))
+                .await;
+            Ok::<_, laravel::Error>([at_once, later])
+        })
+        .await;
+    external_database::drop_database(database).await?;
+
+    let [at_once, later] = answers?;
+    at_once.assert_status(422).assert_invalid(&["email"]);
+    assert_eq!(at_once.json(), later.json());
     Ok(())
 }

@@ -1,17 +1,40 @@
+use laravel::cache;
 use laravel::crypt;
 use laravel::db;
 use laravel::http::{StatusCode, client};
 use laravel::queue::{Job, Queueable, job};
 use laravel::str::{self, Uuid};
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::http::outbound::send_for_status;
+use crate::mail::EmailOtpMailable;
 use crate::migration::write_authority::assert_operational_write_allowed;
-use crate::models::WorkspaceRole;
+use crate::models::{EmailOtpCode, WorkspaceRole};
 use crate::proposals::{MAX_APPLY_ATTEMPTS, ProposalService};
+use crate::sign_up;
 use crate::tenancy::{with_admin_context, with_workspace_context};
 use crate::webhooks::{WebhookService, sign_payload, verify_delivery_target_ssrf};
+
+/// Emails a sign-in code to an address that may get one. Each try makes a new code.
+#[derive(Debug, Clone, Queueable)]
+pub struct SendSignInCodeJob {
+    pub email: String,
+}
+
+#[job(queue = "sign-in", tries = 3, backoff = [10.seconds(), 1.minutes()])]
+impl SendSignInCodeJob {
+    pub async fn handle(self) -> laravel::Result<()> {
+        if !sign_up::may_get_code(&self.email).await? {
+            return Ok(());
+        }
+        // One at a time for each address, so the code of the newest email is also the last one stored.
+        cache::lock(&format!("sign-in-code:{}", self.email), 2.minutes())?
+            .block(30.seconds())
+            .get(async || EmailOtpCode::send(&self.email, EmailOtpMailable::new).await)
+            .await
+    }
+}
 
 #[derive(Debug, Clone, Queueable)]
 pub struct DeliverWebhookJob {

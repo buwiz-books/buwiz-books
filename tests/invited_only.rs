@@ -9,9 +9,10 @@ use laravel::testing::prelude::*;
 const FOUNDER: &str = "founder@books.test";
 const JEN: &str = "jen@books.test";
 
-const INVITED_ONLY: [(&str, &str); 2] = [
+const INVITED_ONLY: [(&str, &str); 3] = [
     ("BOOKS_SIGN_UP", "invited"),
     ("BOOKS_FOUNDERS", "somebody@books.test, Founder@Books.test"),
+    ("QUEUE_CONNECTION", "database"),
 ];
 
 fn invited_only() -> Application {
@@ -21,11 +22,7 @@ fn invited_only() -> Application {
 fn invited_only_with_resend() -> Application {
     app::testing::configure()
         .with_envs(INVITED_ONLY)
-        .with_envs([
-            ("MAIL_MAILER", "resend"),
-            ("RESEND_API_KEY", "re_test"),
-            ("QUEUE_CONNECTION", "database"),
-        ])
+        .with_envs([("MAIL_MAILER", "resend"), ("RESEND_API_KEY", "re_test")])
         .create()
 }
 
@@ -50,9 +47,18 @@ async fn verify_code(app: &Application, email: &str, code: &str) -> TestResponse
         .await
 }
 
-fn queued_codes(mail: &MailFake) -> Vec<String> {
-    let queued = mail.queued::<EmailOtpMailable>();
-    queued.iter().map(|email| email.mailable().code.clone()).collect()
+/// Runs the worker for the next `count` jobs that send sign-in codes.
+async fn work_sign_in(app: &Application, count: usize) {
+    app.command(&format!(
+        "queue:work --queue sign-in --stop-when-empty --max-jobs {count}"
+    ))
+    .await
+    .assert_successful();
+}
+
+fn sent_codes(mail: &MailFake) -> Vec<String> {
+    let sent = mail.sent::<EmailOtpMailable>();
+    sent.iter().map(|email| email.mailable().code.clone()).collect()
 }
 
 async fn create_workspace(app: &Application, person: &User, slug: &str) -> TestResponse {
@@ -91,6 +97,9 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
     ] {
         let ask = json!({ "email": "stranger@books.test" });
         app.post(paths[0]).json(ask).await.assert_ok();
+        app.assert_database_count("jobs", 1).await;
+        work_sign_in(&app, 1).await;
+        app.assert_database_count("jobs", 0).await;
         mail.assert_not_sent::<EmailOtpMailable>();
 
         // The invitation of someone with a code can end before they use it.
@@ -151,8 +160,12 @@ async fn asking_for_a_code_says_the_same_to_everybody(app: Application) -> larav
     member.assert_ok();
     assert_eq!(stranger.json(), member.json());
 
-    mail.assert_queued_times::<EmailOtpMailable>(1);
-    mail.assert_queued_to::<EmailOtpMailable>(JEN);
+    app.assert_database_count("jobs", 2).await;
+    mail.assert_not_sent::<EmailOtpMailable>();
+    work_sign_in(&app, 2).await;
+    app.assert_database_count("jobs", 0).await;
+    mail.assert_sent_times::<EmailOtpMailable>(1);
+    mail.assert_sent_to::<EmailOtpMailable>(JEN);
     Ok(())
 }
 
@@ -188,13 +201,14 @@ async fn the_page_for_the_code_says_the_same_to_everybody(app: Application) -> l
 }
 
 #[laravel::test(app = invited_only)]
-async fn the_code_of_the_newest_request_works(app: Application) -> laravel::Result<()> {
+async fn the_code_of_the_newest_email_works(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     User::factory().state(|user, _| user.email(JEN)).create().await?;
     for _ in 0..2 {
         ask_for_code(&app, JEN).await.assert_ok();
     }
-    let codes = queued_codes(&mail);
+    work_sign_in(&app, 2).await;
+    let codes = sent_codes(&mail);
     assert_eq!(codes.len(), 2);
     if codes[0] != codes[1] {
         verify_code(&app, JEN, &codes[0]).await.assert_status(422);
@@ -203,32 +217,57 @@ async fn the_code_of_the_newest_request_works(app: Application) -> laravel::Resu
     Ok(())
 }
 
-async fn work_mail(app: &Application) {
-    app.command("queue:work --queue default --stop-when-empty --max-jobs 1")
-        .await
-        .assert_successful();
+#[laravel::test(app = invited_only)]
+async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    app.freeze_time();
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    for email in ["stranger@books.test", JEN] {
+        let ask = |network: u8| {
+            app.post("/auth/otp/request")
+                .with_ip([203, 0, 113, network])
+                .json(json!({ "email": email }))
+        };
+        for network in 1..=10 {
+            ask(network).await.assert_ok();
+        }
+        ask(11).await.assert_status(429);
+    }
+    app.assert_database_count("jobs", 20).await;
+    Ok(())
 }
 
 #[laravel::test(app = invited_only_with_resend)]
-async fn asking_for_a_code_says_the_same_when_the_email_fails(app: Application) -> laravel::Result<()> {
-    let outage = client::fake().with("api.resend.com/*", 503);
+async fn a_code_email_that_fails_is_tried_again_while_the_last_code_works(app: Application) -> laravel::Result<()> {
     User::factory().state(|user, _| user.email(JEN)).create().await?;
+    let mail = mail::fake();
+    ask_for_code(&app, JEN).await.assert_ok();
+    work_sign_in(&app, 1).await;
+    let first = sent_codes(&mail).remove(0);
+    drop(mail);
+
+    let outage = client::fake().with("api.resend.com/*", 503);
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;
     stranger.assert_ok();
     member.assert_ok();
     assert_eq!(stranger.json(), member.json());
-
-    app.assert_database_count("jobs", 1).await;
-    work_mail(&app).await;
+    work_sign_in(&app, 2).await;
     outage.assert_sent_count(1);
     app.assert_database_count("jobs", 1).await;
     app.assert_database_count("failed_jobs", 0).await;
+    assert!(EmailOtpCode::is_usable(JEN).await?, "the first code still works");
+    drop(outage);
 
-    let again = ask_for_code(&app, JEN).await;
-    again.assert_ok();
-    assert_eq!(again.json(), member.json());
-    app.assert_database_count("jobs", 2).await;
+    let mail = mail::fake();
+    app.travel(11.seconds());
+    work_sign_in(&app, 1).await;
+    app.assert_database_count("jobs", 0).await;
+    let second = sent_codes(&mail).remove(0);
+    if first != second {
+        verify_code(&app, JEN, &first).await.assert_status(422);
+    }
+    verify_code(&app, JEN, &second).await.assert_ok();
     Ok(())
 }
 
@@ -265,7 +304,8 @@ async fn an_invited_person_opens_an_account_with_a_code(app: Application) -> lar
     let founder = founder_with_workspace(&app).await?;
     invite(&app, &founder, JEN).await;
     ask_for_code(&app, JEN).await.assert_ok();
-    verify_code(&app, JEN, &queued_codes(&mail)[0]).await.assert_ok();
+    work_sign_in(&app, 1).await;
+    verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();
     app.assert_database_count("users", 2).await;
     Ok(())
 }

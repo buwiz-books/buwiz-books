@@ -48,10 +48,6 @@ pub(crate) async fn may_open_account(email: &str) -> laravel::Result<bool> {
     if is_open() || is_founder(email) {
         return Ok(true);
     }
-    has_invitation(email).await
-}
-
-async fn has_invitation(email: &str) -> laravel::Result<bool> {
     let email = email.trim().to_lowercase();
     let is_invited: Option<bool> = with_admin_context(async move || {
         db::query!(
@@ -71,16 +67,16 @@ async fn has_invitation(email: &str) -> laravel::Result<bool> {
     Ok(is_invited.unwrap_or(false))
 }
 
-/// Whether a sign-in code goes to this address on a server for invited people: it has an account, or may open one.
-/// Every address takes the same lookups.
+/// Whether a sign-in code goes to this address: it has an account, or may open one.
 pub(crate) async fn may_get_code(email: &str) -> laravel::Result<bool> {
-    let is_founder = is_founder(email);
-    let has_invitation = has_invitation(email).await?;
+    if may_open_account(email).await? {
+        return Ok(true);
+    }
     let email = email.trim().to_lowercase();
     let has_account: Option<bool> = db::query!("SELECT EXISTS(SELECT 1 FROM users WHERE email = {email})")
         .scalar()
         .await?;
-    Ok(is_founder || has_invitation || has_account.unwrap_or(false))
+    Ok(has_account.unwrap_or(false))
 }
 
 #[cfg(test)]

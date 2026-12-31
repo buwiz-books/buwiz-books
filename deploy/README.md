@@ -41,7 +41,7 @@ journalctl -u books-web@live -n 100                    # what the web server sai
 journalctl -u books-release@live -n 50                 # what the last release did
 ```
 
-To install changes to this folder, run `sudo git -C /opt/books-setup pull` and then `sudo /opt/books-setup/deploy/setup.sh`.
+To install changes to this folder, run `sudo git -C /opt/books-setup pull` and then `sudo /opt/books-setup/deploy/setup.sh`. Do this before the release of a version that adds a worker, such as `books-worker-sign-in`, which sends the sign-in codes: the release then starts it.
 
 ## Backups
 
