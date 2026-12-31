@@ -891,6 +891,8 @@ struct LineLinks {
     tax_codes: HashMap<&'static str, Vec<Uuid>>,
     /// The accounts of VAT, when the list has no VAT mappings: mapped, posted to by a VAT code, or with a VAT name.
     vat_accounts: Vec<(&'static str, Uuid)>,
+    /// The same accounts for every list.
+    used_by_vat: HashSet<Uuid>,
 }
 
 /// Gives each line of a list the account it uses. The rule is in `docs/buwiz-forms-export.md`, under "How a list finds
@@ -960,7 +962,6 @@ fn lacks_subtype(account: &ExistingAccountRow) -> bool {
     account.subtype.as_deref().is_none_or(|s| s.trim().is_empty())
 }
 
-/// Whether a line claims the account by its name.
 fn has_claimed_name(account: &ExistingAccountRow, spec: &AccountSpec, is_strict: bool) -> bool {
     has_line_name(&account.name, spec.name)
         || (is_strict && account.account_number == spec.number && is_named_by_a_template(&account.name, spec.number))
@@ -1109,13 +1110,16 @@ impl IncomeCategory {
 }
 
 /// Whether the account holds sales that the 3% percentage tax is on when the business is not registered for VAT: a
-/// revenue account that is not VAT-exempt, with an ordinary sales or service category or with none. An import can bring
-/// a category that is not in the list, and that one does not count.
+/// revenue account that is not VAT-exempt, with an ordinary sales or service category or with none. The general list
+/// gives its exempt sales no label and no category, so the subtype and the name count too. An import can bring a
+/// category that is not in the list, and that one does not count.
 fn takes_percentage_tax(account: &ExistingAccountRow) -> bool {
     let category = account.bir_income_category.as_deref().map_or("", str::trim);
     account.account_type == "revenue"
         && !account.is_vat_exempt
         && account.vat_classification.as_deref() != Some("vat_exempt")
+        && normalize_subtype(account.subtype.as_deref()).as_deref() != Some("exempt_sales")
+        && !is_named_by_a_template(&account.name, VAT_EXEMPT_SALES_NUMBER)
         && (category.is_empty() || IncomeCategory::from_label(category).is_some_and(|c| c.is_ordinary_sales()))
 }
 
@@ -1188,7 +1192,6 @@ fn mapped_account(existing_mappings: &[ExistingMappingRow], mapping: &MappingSpe
         .map(|m| m.account_id)
 }
 
-/// Collects what the mappings and the tax codes of a business point to.
 fn collect_links(
     mappings: &[&'static MappingSpec],
     existing_mappings: &[ExistingMappingRow],
@@ -1202,6 +1205,7 @@ fn collect_links(
             .collect(),
         tax_codes: HashMap::new(),
         vat_accounts: Vec::new(),
+        used_by_vat: HashSet::new(),
     };
     for (number, code) in PH_BIR_TAX_CODES
         .iter()
@@ -1219,9 +1223,6 @@ fn collect_links(
         .iter()
         .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number))
     {
-        if mappings.iter().any(|m| m.source_key == mapping.source_key) {
-            continue;
-        }
         let number = mapping.account_number;
         let codes = links.tax_codes.get(number).into_iter().flatten().copied();
         let vat_line = COMMON_ACCOUNTS.iter().find(|s| s.number == number);
@@ -1229,11 +1230,15 @@ fn collect_links(
             .iter()
             .filter(|a| vat_line.is_some_and(|s| has_line_name(&a.name, s.name)))
             .map(|a| a.id);
-        let accounts = mapped_account(existing_mappings, mapping)
+        let accounts: Vec<Uuid> = mapped_account(existing_mappings, mapping)
             .into_iter()
             .chain(codes)
-            .chain(named);
-        links.vat_accounts.extend(accounts.map(|id| (number, id)));
+            .chain(named)
+            .collect();
+        links.used_by_vat.extend(&accounts);
+        if mappings.iter().all(|m| m.source_key != mapping.source_key) {
+            links.vat_accounts.extend(accounts.into_iter().map(|id| (number, id)));
+        }
     }
     links
 }
@@ -1246,7 +1251,6 @@ fn keeps_exempt_sales_out(preset: CoaPreset, account: &ExistingAccountRow, spec:
         && !is_named_by_a_template(&account.name, spec.number)
 }
 
-/// What the lines of a list decide, collected line by line.
 #[derive(Default)]
 struct LinePlan<'a> {
     used_numbers: HashSet<String>,
@@ -1279,7 +1283,6 @@ impl LinePlan<'_> {
     }
 }
 
-/// What every line of a list reads to decide on its account.
 struct LineContext<'a> {
     preset: CoaPreset,
     on_conflict: &'a str,
@@ -1289,11 +1292,11 @@ struct LineContext<'a> {
     existing_tax_codes: &'a [ExistingTaxCodeRow],
     by_number: &'a HashMap<&'a str, &'a ExistingAccountRow>,
     assigned: &'a HashMap<&'static str, LineAccount<'a>>,
+    used_by_vat: &'a HashSet<Uuid>,
     withheld_hint: &'static str,
 }
 
 impl<'a> LineContext<'a> {
-    /// Decides for one line: use an account, leave the line out, give it another number, skip it or refuse the list.
     fn plan_line(&self, idx: usize, spec: &AccountSpec, plan: &mut LinePlan<'a>) -> laravel::Result<()> {
         if let Some(line) = self.assigned.get(spec.number) {
             self.use_account(spec, line, plan);
@@ -1384,7 +1387,7 @@ impl<'a> LineContext<'a> {
         existing: &ExistingAccountRow,
         plan: &mut LinePlan<'a>,
     ) -> laravel::Result<()> {
-        let has_name_advice = self.has_name_advice(spec);
+        let is_strict = is_strict_line(self.preset, spec.number) && !TAX_PAYABLE_NUMBERS.contains(&spec.number);
         let same_type = existing.account_type == spec.account_type;
         let stays = same_type && keeps_exempt_sales_out(self.preset, existing, spec);
         match self.on_conflict {
@@ -1411,7 +1414,7 @@ impl<'a> LineContext<'a> {
             "renumber" => {
                 self.renumber(idx, spec, existing, plan);
             }
-            "skip" if has_name_advice || same_type => {
+            "skip" if is_strict || same_type => {
                 let sentence = format!(
                     "Skipped {}: number {} is already used by {}. It gets no account and no category mapping.",
                     spec.name, spec.number, existing.name
@@ -1446,7 +1449,7 @@ impl<'a> LineContext<'a> {
             });
         }
         let new_num = allocate_non_conflicting_number(spec.number, &mut plan.used_numbers);
-        if same_type && !self.has_name_advice(spec) {
+        if same_type && !self.has_name_advice(spec, existing) {
             plan.warnings.push(format!(
                 "{} gets the number {new_num}: {} is used by {}.",
                 spec.name, spec.number, existing.name
@@ -1476,9 +1479,11 @@ impl<'a> LineContext<'a> {
         plan.create(idx, spec, new_num, Some(spec.number.to_string()));
     }
 
-    /// The account on a tax-payable number can belong to VAT, so its sentence gives no advice to rename it.
-    fn has_name_advice(&self, spec: &AccountSpec) -> bool {
-        is_strict_line(self.preset, spec.number) && !TAX_PAYABLE_NUMBERS.contains(&spec.number)
+    /// An account of VAT on a tax-payable number must keep its name, so its sentence gives no advice to rename it.
+    fn has_name_advice(&self, spec: &AccountSpec, existing: &ExistingAccountRow) -> bool {
+        is_strict_line(self.preset, spec.number)
+            && (!TAX_PAYABLE_NUMBERS.contains(&spec.number)
+                || (!is_another_kind(existing, spec) && !self.used_by_vat.contains(&existing.id)))
     }
 
     fn has_no_account(&self, code: &TaxCodeSpec) -> bool {
@@ -1627,10 +1632,16 @@ async fn build_preset_plan(
         existing_tax_codes: &existing_tax_codes,
         by_number: &by_number,
         assigned: &assigned,
+        used_by_vat: &links.used_by_vat,
         withheld_hint,
     };
     let mut lines = LinePlan {
-        used_numbers: existing_accounts.iter().map(|a| a.account_number.clone()).collect(),
+        // A new number must not be one that a later line of the list creates its account on.
+        used_numbers: existing_accounts
+            .iter()
+            .map(|a| a.account_number.clone())
+            .chain(specs.iter().map(|s| s.number.to_string()))
+            .collect(),
         ..LinePlan::default()
     };
     for (idx, spec) in specs.iter().enumerate() {

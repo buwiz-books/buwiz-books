@@ -93,20 +93,24 @@ nothing, and no sentence asks to make it VAT-exempt.
 
 | VAT label | PT010 | VAT list, 40100 and 40200 | VAT list, 40300 | 3% list, 40100 and 40200 | 3% list, 40300 | 8% list, 40100 and 40200 | 8% list, 40300 |
 |---|---|---|---|---|---|---|---|
-| Vatable | no | - | Label | Label, Add | Label, Add | Label | Label |
-| Vatable | yes | Remove | Label, Remove | Label | Label | Label, Remove | Label, Remove |
-| Zero-rated | no | Label | Label | Label, Add | Label, Add | Label | Label |
-| Zero-rated | yes | Label, Remove | Label, Remove | Label | Label | Label, Remove | Label, Remove |
+| Vatable | no | - | Label | Label, Add | Label | Label | Label |
+| Vatable | yes | Remove | Label, Remove | Label | Label, Remove | Label, Remove | Label, Remove |
+| Zero-rated | no | Label | Label | Label, Add | Label | Label | Label |
+| Zero-rated | yes | Label, Remove | Label, Remove | Label | Label, Remove | Label, Remove | Label, Remove |
 | VAT-exempt | no | Label | - | Label | - | Label | - |
 | VAT-exempt | yes | Label, Remove | Remove | Label, Remove | Remove | Label, Remove | Remove |
-| Non-VAT | no | Label | Label | Add | Add | - | - |
-| Non-VAT | yes | Label, Remove | Label, Remove | - | - | Remove | Remove |
+| Non-VAT | no | Label | Label | Add | - | - | - |
+| Non-VAT | yes | Label, Remove | Label, Remove | - | Remove | Remove | Remove |
 | Non-VAT, but not sales that the 3% tax is on | no | Label | Label | - | - | - | - |
 | Non-VAT, but not sales that the 3% tax is on | yes | Label, Remove | Label, Remove | Remove | Remove | Remove | Remove |
-| None | no | - | - | Add | Add | - | - |
-| None | yes | Remove | Remove | - | - | Remove | Remove |
+| None | no | - | - | Add | - | - | - |
+| None | yes | Remove | Remove | - | Remove | Remove | Remove |
 
-The income category says whether an account holds sales that the 3% tax is on:
+The cells of 40300 are for exempt sales: an account with the subtype Exempt Sales, or with a name that a list gives to its
+line on 40300 (VAT-Exempt Sales, Tax-Exempt Sales). Another account on 40300 gets **Add** and **Remove** in the 3% list as on
+40100 and 40200.
+
+For other accounts, the income category says whether an account holds sales that the 3% tax is on:
 
 | Income category | Sales that the 3% tax is on |
 |---|---|
@@ -118,7 +122,8 @@ The income category says whether an account holds sales that the 3% tax is on:
 | Other Taxable Income (exchange gains) | no |
 | any other text, for example from an import | no |
 
-An account with the label VAT-exempt or the VAT-exempt mark is never such sales, whatever its category. In the 3% list, an
+An account with the label VAT-exempt, the VAT-exempt mark, the subtype Exempt Sales or one of those names is never such
+sales, whatever its category. In the 3% list, an
 account that is not such sales never gets **Add**, whatever its label, and it gets **Remove** when it has PT010.
 
 An account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels,

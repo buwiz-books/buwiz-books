@@ -3305,28 +3305,28 @@ async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) ->
         (
             Some("vatable"),
             None,
-            [["", "Label"], ["Label, Add", "Label, Add"], ["Label", "Label"]],
+            [["", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
         ),
         (
             Some("vatable"),
             pt010,
             [
                 ["Remove", "Label, Remove"],
-                ["Label", "Label"],
+                ["Label", "Label, Remove"],
                 ["Label, Remove", "Label, Remove"],
             ],
         ),
         (
             Some("zero_rated"),
             None,
-            [["Label", "Label"], ["Label, Add", "Label, Add"], ["Label", "Label"]],
+            [["Label", "Label"], ["Label, Add", "Label"], ["Label", "Label"]],
         ),
         (
             Some("zero_rated"),
             pt010,
             [
                 ["Label, Remove", "Label, Remove"],
-                ["Label", "Label"],
+                ["Label", "Label, Remove"],
                 ["Label, Remove", "Label, Remove"],
             ],
         ),
@@ -3340,14 +3340,18 @@ async fn the_preview_gives_the_label_sentences_of_the_table(app: Application) ->
                 ["Label, Remove", "Remove"],
             ],
         ),
-        (Some("non_vat"), None, [["Label", "Label"], ["Add", "Add"], ["", ""]]),
+        (Some("non_vat"), None, [["Label", "Label"], ["Add", ""], ["", ""]]),
         (
             Some("non_vat"),
             pt010,
-            [["Label, Remove", "Label, Remove"], ["", ""], ["Remove", "Remove"]],
+            [["Label, Remove", "Label, Remove"], ["", "Remove"], ["Remove", "Remove"]],
         ),
-        (None, None, [["", ""], ["Add", "Add"], ["", ""]]),
-        (None, pt010, [["Remove", "Remove"], ["", ""], ["Remove", "Remove"]]),
+        (None, None, [["", ""], ["Add", ""], ["", ""]]),
+        (
+            None,
+            pt010,
+            [["Remove", "Remove"], ["", "Remove"], ["Remove", "Remove"]],
+        ),
     ];
     for (label, code, cells) in table {
         for number in ["40100", "40200", "40300"] {
@@ -3768,7 +3772,7 @@ async fn the_3_percent_list_adds_pt010_to_ordinary_sales_on_the_exempt_number(ap
     let slug = "delivery-without-code";
     let preset = "philippines_smb_non_vat";
     let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
-    rename_account(slug, "40300", "Delivery Income").await?;
+    use_exempt_number_for_delivery(slug).await?;
     label_account(slug, "40300", Some("non_vat"), None).await?;
     let preview = preview_preset(&app, &owner, slug, preset).await;
     assert!(
@@ -3807,6 +3811,21 @@ async fn the_vat_list_asks_to_remove_pt010_after_the_label_is_changed(app: Appli
         "{preview}"
     );
     Ok(())
+}
+
+/// Makes the account on 40300 an ordinary sales account.
+async fn use_exempt_number_for_delivery(slug: &str) -> laravel::Result<()> {
+    let slug = slug.to_string();
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Delivery Income', subtype = 'sales_revenue'
+             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
 }
 
 async fn set_income_category(slug: &str, number: &str, category: Option<&str>) -> laravel::Result<()> {
@@ -3853,6 +3872,7 @@ async fn the_income_category_says_whether_pt010_belongs_on_an_account(app: Appli
 
     let slug = "category-table";
     let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    use_exempt_number_for_delivery(slug).await?;
     let others = [(None, true), (Some("Grants"), false)];
     let categories = categories.map(|(category, takes_tax)| (Some(category), takes_tax));
     for (category, takes_tax) in categories.into_iter().chain(others) {
@@ -3988,15 +4008,7 @@ async fn an_account_that_stays_on_the_exempt_number_is_checked_like_ordinary_sal
 ) -> laravel::Result<()> {
     let slug = "delivery-stays";
     let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
-    with_admin_context(async move || {
-        db::query!(
-            "UPDATE accounts SET name = 'Delivery Income', subtype = 'sales_revenue'
-             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
-        )
-        .update()
-        .await
-    })
-    .await?;
+    use_exempt_number_for_delivery(slug).await?;
     let stays = "40300 Delivery Income stays as it is, so VAT-Exempt Sales is not added.";
     let keeps_label = "Delivery Income (40300) keeps its VAT label. Change it on the account if the business changed its VAT registration.";
     let keeps_code =
@@ -4018,6 +4030,88 @@ async fn an_account_that_stays_on_the_exempt_number_is_checked_like_ordinary_sal
         set_income_category(slug, "40300", Some("sales_of_goods_and_services")).await?;
         let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
         assert_eq!(preview["warnings"], json!(expected), "{label:?} {code:?}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_3_percent_list_keeps_pt010_off_the_exempt_sales_of_the_general_list(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "general-tax-exempt";
+    let owner = workspace_with_preset(&app, slug, "general_small_business").await?;
+    for (name, subtype) in [
+        ("Tax-Exempt Sales", "exempt_sales"),
+        ("Rice", "exempt_sales"),
+        ("VAT-Exempt Sales", "sales"),
+    ] {
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET name = {name}, subtype = {subtype}
+                 WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        for (code, expected) in [(None, vec![]), (Some("PT010"), vec!["Remove"])] {
+            label_account(slug, "40300", None, code).await?;
+            let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+            assert_eq!(label_warnings(&preview, "40300"), expected, "{name}: {preview}");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_new_number_is_never_the_number_of_another_line(app: Application) -> laravel::Result<()> {
+    let slug = "many-inventories";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows: Vec<Value> = (12000..12100)
+        .map(|number| {
+            json!({ "name": format!("Inventory {number}"), "account_number": number.to_string(), "account_type": "asset", "subtype": "inventory" })
+        })
+        .collect();
+    import_rows(&app, &owner, slug, json!(rows)).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    for account in [
+        "12101 Input VAT Receivable",
+        "12100 Creditable Withholding Tax (Form 2307)",
+        "12200 Percentage Tax Withheld (Form 2307)",
+    ] {
+        assert!(added.iter().any(|a| a == account), "{account}: {added:?}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_gives_the_rename_hint_for_the_tax_payable_lines(app: Application) -> laravel::Result<()> {
+    let preset = "philippines_smb_non_vat";
+    for (slug, name, number, new_number, line) in [
+        (
+            "ewt-payable",
+            "EWT Payable",
+            "21200",
+            "21201",
+            "Expanded Withholding Tax Payable",
+        ),
+        ("tax-3-payable", "3% Tax", "21300", "21301", "Percentage Tax Payable"),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": name, "account_number": number, "account_type": "liability", "subtype": "tax_liability" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let preview = preview_preset(&app, &owner, slug, preset).await;
+        assert_eq!(
+            preview["warnings"],
+            json!([format!(
+                "{name} ({number}) is not {line} from the template, so {line} gets the number {new_number}. To use {name} instead, rename it to \"{line}\" first."
+            )])
+        );
+        rename_account(slug, number, line).await?;
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        assert!(added.iter().all(|a| !a.contains(line)), "{added:?}");
     }
     Ok(())
 }
