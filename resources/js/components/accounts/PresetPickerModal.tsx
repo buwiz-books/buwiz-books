@@ -64,7 +64,9 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
     if (preview.is_noop) {
         return (
             <p className="text-sm text-[#6b7c93] dark:text-slate-400">
-                Nothing to do — this template is already fully applied.
+                {preview.warnings.length > 0
+                    ? 'Nothing more to add.'
+                    : 'Nothing to do — this template is already fully applied.'}
             </p>
         );
     }

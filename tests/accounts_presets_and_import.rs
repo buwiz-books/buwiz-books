@@ -3483,3 +3483,83 @@ async fn an_expense_account_gets_the_label_sentence_on_its_number_or_by_its_name
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_that_a_list_made_stays_its_account_after_a_rename(app: Application) -> laravel::Result<()> {
+    let slug = "renamed-percentage-tax";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb_8_percent").await?;
+    rename_account(slug, "21300", "3% tax").await?;
+    let again = preview_preset(&app, &owner, slug, "philippines_smb_8_percent").await;
+    assert_eq!(again["warnings"], json!([]));
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    assert!(added.is_empty(), "{added:?}");
+    assert_eq!(tax_code_account(slug, "NON-VAT-3").await?.as_deref(), Some("3% tax"));
+
+    let slug = "renamed-general";
+    let owner = workspace_with_preset(&app, slug, "general_small_business").await?;
+    for (number, name) in [
+        ("12000", "Tax to claim"),
+        ("21100", "Tax on sales"),
+        ("21200", "Tax we withheld"),
+    ] {
+        rename_account(slug, number, name).await?;
+    }
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert_eq!(
+        added,
+        [
+            "12100 Creditable Withholding Tax (Form 2307)",
+            "12200 Percentage Tax Withheld (Form 2307)",
+            "21300 Percentage Tax Payable"
+        ]
+    );
+    let mappings = stored_mappings(slug).await?;
+    for (key, number) in [
+        ("tax:input_vat", "12000"),
+        ("tax:output_vat", "21100"),
+        ("tax:withholding_tax_payable", "21200"),
+    ] {
+        assert_eq!(mapped_number(&mappings, key), Some(number), "{key}");
+    }
+    for (code, name) in [("VAT-12", "Tax on sales"), ("EWT-WC100", "Tax we withheld")] {
+        assert_eq!(tax_code_account(slug, code).await?.as_deref(), Some(name), "{code}");
+    }
+
+    let slug = "changed-general";
+    let owner = workspace_with_preset(&app, slug, "general_small_business").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'SSS Payable', subtype = 'payroll_liabilities'
+             WHERE account_number = '21200' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(
+        added.iter().any(|a| a == "21201 Expanded Withholding Tax Payable"),
+        "{added:?}"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_lines_can_share_an_account_by_a_mapping_and_by_its_number(app: Application) -> laravel::Result<()> {
+    let slug = "shop-rent";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    remap(slug, "default_expense", "60200").await?;
+    rename_account(slug, "60200", "Shop rent").await?;
+    for on_conflict in ["error", "skip", "renumber"] {
+        let resp = app
+            .post(format!("/w/{slug}/accounts/presets/preview"))
+            .acting_as(&owner)
+            .json(json!({ "preset_id": "philippines_smb", "options": { "on_conflict": on_conflict } }))
+            .await;
+        resp.assert_status(200);
+        let preview: Value = resp.json();
+        assert_eq!(preview["warnings"], json!([]), "{on_conflict}");
+        assert_eq!(preview["is_noop"], true, "{on_conflict}: {preview}");
+    }
+    Ok(())
+}

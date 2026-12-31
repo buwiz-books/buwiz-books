@@ -760,6 +760,7 @@ struct ExistingAccountRow {
     name: String,
     account_type: String,
     subtype: Option<String>,
+    is_system: bool,
     is_active: bool,
     vat_classification: Option<String>,
     is_vat_exempt: bool,
@@ -846,7 +847,7 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// Lines that never take an account by its number: their subtypes cover several kinds of account.
+/// Lines whose subtypes cover several kinds of account, so the number and the subtype alone do not prove the account.
 fn is_strict_line(preset: CoaPreset, number: &str) -> bool {
     match number {
         "30300" => true,
@@ -893,7 +894,7 @@ struct LineLinks {
 
 /// Gives each line of a list the account it uses. The rule is in `docs/buwiz-forms-export.md`, under "How a list finds
 /// the accounts that a business already has". Claims come before numbers, so that a number never gives a line an account
-/// that belongs to another line.
+/// that a strict line claimed.
 fn assign_accounts<'a>(
     preset: CoaPreset,
     specs: &[AccountSpec],
@@ -913,18 +914,28 @@ fn assign_accounts<'a>(
         }
 
         let claimed: HashSet<Uuid> = assigned.values().map(|line| line.account.id).collect();
+        let claimed_by_strict_line: HashSet<Uuid> = assigned
+            .iter()
+            .filter(|(number, _)| is_strict_line(preset, number))
+            .map(|(_, line)| line.account.id)
+            .collect();
         for spec in specs {
             if assigned.contains_key(spec.number) {
                 continue;
             }
+            let taken = if is_strict(spec) {
+                &claimed
+            } else {
+                &claimed_by_strict_line
+            };
             let is_free = |a: &ExistingAccountRow| {
-                !claimed.contains(&a.id)
+                !taken.contains(&a.id)
                     && links
                         .vat_accounts
                         .iter()
                         .all(|(number, id)| *number == spec.number || *id != a.id)
             };
-            let (account, matched_by) = if is_strict(spec) {
+            let (account, matched_by) = if spec.subtype == "owner_draw" {
                 (only_owner_draw(spec, specs, accounts), "name")
             } else {
                 let on_number = accounts.iter().find(|a| {
@@ -932,6 +943,7 @@ fn assign_accounts<'a>(
                         && a.account_number == spec.number
                         && a.account_type == spec.account_type
                         && !is_another_kind(a, spec)
+                        && (!is_strict(spec) || (a.is_system && normalize_subtype(a.subtype.as_deref()).is_some()))
                 });
                 (on_number, "number")
             };
@@ -1087,7 +1099,7 @@ async fn build_preset_plan(
     let specs = preset_specs(preset);
 
     let existing_accounts: Vec<ExistingAccountRow> = db::query!(
-        "SELECT id, account_number, name, account_type, subtype, is_active, vat_classification,
+        "SELECT id, account_number, name, account_type, subtype, is_system, is_active, vat_classification,
                 is_vat_exempt, bir_income_category, default_atc_code
          FROM accounts
          WHERE workspace_id = {workspace_id}

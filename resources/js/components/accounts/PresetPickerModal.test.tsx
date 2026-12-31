@@ -54,6 +54,15 @@ it('names the tax codes that the template adds', () => {
     expect(html).not.toContain('Nothing to do');
 });
 
+it('says that nothing more is added when the template leaves something as it is', () => {
+    const text = (warnings: string[]) =>
+        renderToStaticMarkup(<PresetChanges preview={preview({ is_noop: true, warnings })} />);
+    expect(text(['Percentage Tax Payable is left out: 21300 is used by Output VAT Payable.'])).toContain(
+        'Nothing more to add.',
+    );
+    expect(text([])).toContain('this template is already fully applied');
+});
+
 it('names the tax codes that get a category, with the category, and keeps each code on one line', () => {
     const withholding = { account_number: '21200', account_name: 'Expanded Withholding Tax Payable' };
     const html = renderToStaticMarkup(

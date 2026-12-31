@@ -45,10 +45,16 @@ Every line of a list finds its account in one fixed order.
 
 1. Claims among active accounts: its category mapping, then the account that its own tax codes post to, then the line's
    exact name. Two lines may claim the same account.
-2. Its number: a line with no claim takes the active account on its own number when that account has the line's type,
-   has no subtype or one that fits, and no other line claimed it. An account there with no subtype and another name is
-   not used: the preview says that it gets no subtype and no category mapping, and the line gets no account. Owner's
-   Draw, the VAT lines and the two tax-payable lines (21200 and 21300) never take an account by number.
+2. Its number. A line with no claim takes the active account on its own number when that account has the line's type and
+   no subtype or a fitting one. An account that another line claimed still counts, because two lines may share one
+   account; only an account that a strict line claimed belongs to that line alone. A strict line (in the Philippine
+   lists: Input VAT 12000, Output VAT 21100, expanded withholding tax 21200, percentage tax 21300) takes the account on
+   its own number only when a list made that account (`is_system`), its subtype fits and no other line claimed it: a
+   list's own account stays the list's account after a rename. An account that the business added or imported itself on
+   that number is left alone. In the general list these lines are not strict. Owner's Draw never takes an account by its
+   number, and in every list an account that it claimed belongs to it alone. For the other lines, an account there with
+   no subtype and another name is not used: the preview says that it gets no subtype and no category mapping, and the
+   line gets no account.
 3. Only when 1 and 2 found nothing does a deactivated account count: one that the line would claim as in 1, or the one
    on its number as in 2. Then the line stops with the sentence that the account is deactivated.
 4. Otherwise the line makes its account on its own number. When that number is taken: a line that has a category mapping
@@ -58,7 +64,8 @@ Every line of a list finds its account in one fixed order.
 
 While the number of a line is empty, a deactivated account on another number that has only the line's name does not
 count in 3. An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT,
-an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed.
+an account that is mapped to VAT, that a VAT tax code posts to, or that has the name of a VAT line counts as claimed
+by a strict line.
 
 ### What the preview says about the labels of an account
 
