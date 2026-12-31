@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use laravel::db;
+use laravel::http::client;
 use laravel::mail::{self, Mailable};
 use laravel::model::model;
 use laravel::str::{self, Uuid};
@@ -39,7 +40,8 @@ impl EmailOtpCode {
         Self::send_within(Self::MAIL_LIMIT, email, mailable).await
     }
 
-    /// A mail that takes longer than `mail_limit` fails and stores no code. Storing a mailed code has no limit.
+    /// A mail that takes longer than `mail_limit` may still arrive, so its code is stored too. A mail that failed for
+    /// sure stores no code. Storing a code has no limit.
     pub async fn send_within<M: Mailable + 'static>(
         mail_limit: Duration,
         email: &str,
@@ -50,7 +52,13 @@ impl EmailOtpCode {
         let (email, mailable) = (email.to_owned(), mailable(code));
         // A spawned task finishes even when the person leaves the page, so a code that was sent is stored too.
         task::spawn(async move {
-            task::timeout(mail_limit, mail::to(&email).send(mailable)).await??;
+            let mailed = task::timeout(mail_limit, mail::to(&email).send(mailable)).await;
+            if let Err(error) = mailed.and_then(|mailed| mailed) {
+                if !ran_out_of_time(&error) {
+                    return Err(error);
+                }
+                tracing::warn!(%error, "the email with a code is slow and may still arrive");
+            }
 
             // Together, so the earlier code works until the new one is stored.
             db::transaction(async |_| {
@@ -120,6 +128,15 @@ impl EmailOtpCode {
             .await?;
         Ok(())
     }
+}
+
+/// The limit of the mailer's own request to the provider can also end the wait.
+fn ran_out_of_time(error: &laravel::Error) -> bool {
+    error.is::<task::TimedOut>()
+        || error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<client::Error>())
+            .any(client::Error::is_timeout)
 }
 
 fn hash_code(email: &str, code: &str) -> String {

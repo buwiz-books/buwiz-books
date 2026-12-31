@@ -275,7 +275,7 @@ async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
 pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     if input.may_open_account.get() != Some(&true) {
-        invalid!(email => sign_up::INVITATION_NEEDED);
+        invalid!(email => sign_up::SIGN_UP_REFUSED);
     }
     let created = create!(User {
         name: &input.name,
@@ -289,7 +289,7 @@ pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> l
             let refusal = if sign_up::is_open() {
                 "The email has already been taken."
             } else {
-                sign_up::INVITATION_NEEDED
+                sign_up::SIGN_UP_REFUSED
             };
             invalid!(email => refusal);
         }

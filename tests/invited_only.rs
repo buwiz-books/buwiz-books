@@ -1,10 +1,12 @@
+use std::net::TcpListener;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use app::http::handlers::auth::send_sign_in_code;
 use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use app::models::{EmailOtpCode, User};
 use laravel::cache;
-use laravel::config::mail::MailerConfig;
+use laravel::config::mail::{MailerConfig, Resend};
 use laravel::db;
 use laravel::http::client;
 use laravel::mail::{self, Email, MailFake, SentMessage, Transport};
@@ -144,11 +146,15 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
             }
         })
         .await?;
-        app.post(paths[1])
+        let refused = app
+            .post(paths[1])
             .json(json!({ "email": "stranger@books.test", "code": code }))
-            .await
-            .assert_status(422)
-            .assert_invalid(&["code"]);
+            .await;
+        refused.assert_status(422).assert_invalid(&["code"]);
+        assert_eq!(
+            refused.json()["errors"]["code"][0],
+            "Only invited people can create an account. Ask the owner of your business for an invitation."
+        );
     }
     app.assert_database_count("users", 0).await;
     Ok(())
@@ -397,20 +403,52 @@ fn invited_only_with_held_mail() -> Application {
         .create()
 }
 
-#[laravel::test(app = invited_only_with_held_mail)]
-async fn a_mail_past_its_limit_fails_and_stores_no_code(app: Application) -> laravel::Result<()> {
-    app.freeze_time();
-    let error = send_sign_in_code(FOUNDER, Duration::from_millis(100))
-        .await
-        .expect_err("a mail past its limit");
-    assert!(error.is::<task::TimedOut>());
-    app.assert_database_count("email_otp_codes", 0).await;
+/// Takes connections and never answers.
+static SILENT_PROVIDER: LazyLock<TcpListener> = LazyLock::new(|| TcpListener::bind("127.0.0.1:0").unwrap());
 
+fn invited_only_with_silent_provider() -> Application {
+    app::testing::configure()
+        .with_envs(INVITED_ONLY)
+        .with_env("MAIL_MAILER", "silent")
+        .with_config(|config, _| {
+            let mut provider = Resend::new("re_test");
+            provider.endpoint = format!("http://{}", SILENT_PROVIDER.local_addr().unwrap());
+            provider.timeout = 100.milliseconds().into();
+            config.mail.add_mailer("silent", provider);
+        })
+        .create()
+}
+
+/// Uses the code of a mail that takes longer than its limit, and then asks for a new one.
+async fn use_the_code_of_a_slow_mail(app: &Application, mail_limit: Duration) -> laravel::Result<()> {
+    app.freeze_time();
+    let mut code = String::new();
+    EmailOtpCode::send_within(mail_limit, FOUNDER, |sent| {
+        code.clone_from(&sent);
+        EmailOtpMailable {
+            code: sent,
+            expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
+        }
+    })
+    .await?;
+    verify_code(app, FOUNDER, &code).await.assert_ok();
+
+    send_sign_in_code(FOUNDER, mail_limit).await?;
     let mail = mail::fake();
-    ask_for_code(&app, FOUNDER).await.assert_ok();
-    wait_for_codes(FOUNDER, 1).await?;
-    verify_code(&app, FOUNDER, &sent_codes(&mail)[0]).await.assert_ok();
+    ask_for_code(app, FOUNDER).await.assert_ok();
+    wait_for_codes(FOUNDER, 3).await?;
+    verify_code(app, FOUNDER, &sent_codes(&mail)[0]).await.assert_ok();
     Ok(())
+}
+
+#[laravel::test(app = invited_only_with_held_mail)]
+async fn the_code_of_a_mail_past_its_limit_works(app: Application) -> laravel::Result<()> {
+    use_the_code_of_a_slow_mail(&app, Duration::from_millis(100)).await
+}
+
+#[laravel::test(app = invited_only_with_silent_provider)]
+async fn the_code_of_a_mail_works_when_the_provider_does_not_answer_in_time(app: Application) -> laravel::Result<()> {
+    use_the_code_of_a_slow_mail(&app, EmailOtpCode::MAIL_LIMIT).await
 }
 
 /// Stores a code only after the time limit of its mail has passed, and returns the answer to that code.
