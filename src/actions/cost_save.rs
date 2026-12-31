@@ -16,6 +16,8 @@ use crate::accounting::journal::DoorLine;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
 
+const FIRST_DAY: Date = Date::constant(2000, 1, 1);
+
 pub(crate) struct CostSave {
     shop_id: Uuid,
     day: Date,
@@ -86,6 +88,11 @@ impl Work for CostSave {
         // mistake that no closed month catches. The price is that a cost paid ahead is saved on the day it was paid.
         if self.day > date_in_timezone(laravel::now().timestamp(), &timezone) {
             return Err(laravel::Error::msg("This day is after today."));
+        }
+        // Decided: a day before the year 2000 is a typing mistake in the year. The price is that a cost from before then is
+        // not saved here.
+        if self.day < FIRST_DAY {
+            return Err(laravel::Error::msg("This day is too long ago. Check the year."));
         }
         let shop = open_shop(workspace_id, self.shop_id).await?;
         let place_id = self.place_id;

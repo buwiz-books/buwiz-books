@@ -584,6 +584,62 @@ async fn a_drawer_that_the_shop_gave_up_pays_nothing(app: Application) -> larave
 }
 
 #[laravel::test]
+async fn a_place_that_a_shop_uses_stays_active(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let from_the_bank = json!({ "what": "Rent", "paid_from": jen.place("10200").await? });
+    let paid = jen
+        .act("cost.save", "rent-key-1", with(jen.ice(shop_id).await?, from_the_bank))
+        .await;
+    assert_eq!(paid["answer"], "done", "{paid}");
+    let close = json!({ "is_active": false });
+    for (number, reason) in &KEPT_PLACES[..3] {
+        let refused = change_place(&jen, jen.place(number).await?, close.clone()).await?;
+        assert_eq!(refused.status(), 422, "{number}: {}", refused.text());
+        let why = format!("Cannot deactivate financial account while {reason}");
+        assert_eq!(refused.json()["message"], why);
+    }
+    // Money lines alone do not keep a place active.
+    let closed = change_place(&jen, jen.place("10200").await?, close.clone()).await?;
+    closed.assert_status(200);
+    assert_eq!(closed.json()["financial_account"]["is_active"], false);
+
+    // A closed shop names no place any more.
+    db::query!("UPDATE shops SET closed_on = '2027-01-19' WHERE id = {shop_id}")
+        .update()
+        .await?;
+    for (number, _) in &KEPT_PLACES[..3] {
+        change_place(&jen, jen.place(number).await?, close.clone())
+            .await?
+            .assert_status(200);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_day_before_the_year_2000_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    for day in ["0027-01-18", "1999-12-31"] {
+        let mut body = jen
+            .seen(
+                "cost.save",
+                "ice-key-1",
+                with(jen.ice(shop_id).await?, json!({ "day": day })),
+            )
+            .await;
+        for save in [false, true] {
+            body["save"] = json!(save);
+            let answer = jen.knock(&jen.owner, body.clone()).await.json();
+            assert_eq!(answer["answer"], "refused", "{answer}");
+            assert_eq!(answer["why"], "This day is too long ago. Check the year.");
+        }
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+    let first = with(jen.ice(shop_id).await?, json!({ "day": "2000-01-01" }));
+    assert_eq!(jen.act("cost.save", "ice-key-1", first).await["answer"], "done");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_day_after_today_is_refused(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let id = jen.id;

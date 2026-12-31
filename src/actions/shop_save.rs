@@ -6,6 +6,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::{Date, Time};
 use serde_json::{Value, json};
 
+use super::cost_words::CostAccount;
 use super::door::{Plan, Save, Work, Written};
 use super::kinds::{Blanks, NeedsBlank};
 use crate::accounting::accounts_service::MappedAccount;
@@ -234,7 +235,7 @@ impl Work for ShopSave {
             CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
         }
 
-        let location_id = location_of(workspace_id, name, old.as_ref()).await?;
+        let location = location_of(workspace_id, name, old.as_ref()).await?;
         self.assert_one_role_each(workspace_id).await?;
         // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
         // to one shop. The price is that two shops with a box each see one sum for both.
@@ -250,16 +251,16 @@ impl Work for ShopSave {
         if !has_bank_place {
             places.push(mapped_place(workspace_id, "bank", "bank", &BANK).await?);
         }
-        let drawer_to_rename = match &old {
-            Some(old) if old.name != self.name => own_drawer(workspace_id, self.shop_id)
-                .await?
-                .filter(|own| own.name == drawer_name(&old.name)),
+        let new_drawer_name = match &old {
+            Some(old) if old.name != self.name => NewDrawerName::of(workspace_id, old, &self.name).await?,
             _ => None,
         };
         if self.has_drawer {
             let mut drawer = drawer(workspace_id, self.shop_id, &self.name).await?;
-            if drawer_to_rename.is_some() {
-                drawer.name = drawer_name(&self.name);
+            if let Some(new) = &new_drawer_name
+                && new.place_id.is_some()
+            {
+                drawer.name = new.name.clone();
             }
             places.push(drawer);
         }
@@ -272,10 +273,10 @@ impl Work for ShopSave {
         Ok(ShopPlan {
             shop: self,
             old,
-            location_id,
+            location,
             income,
             places,
-            drawer_to_rename,
+            new_drawer_name,
         })
     }
 }
@@ -286,6 +287,8 @@ struct PlannedPlace {
     name: String,
     account_kind: &'static str,
     account: PlannedAccount,
+    /// The account that is there already.
+    known_account: Option<CostAccount>,
     place_id: Option<Uuid>,
 }
 
@@ -298,12 +301,18 @@ enum PlannedAccount {
 pub(crate) struct ShopPlan {
     shop: ShopSave,
     old: Option<Shop>,
-    /// The location that is there already.
-    location_id: Option<Uuid>,
+    /// The location that is there already, with its name after the save.
+    location: Option<(Uuid, String)>,
     income: Account,
     places: Vec<PlannedPlace>,
-    /// The own drawer of a shop that gets another name, when the drawer has the name that it was made with.
-    drawer_to_rename: Option<ShopPlace>,
+    new_drawer_name: Option<NewDrawerName>,
+}
+
+/// The name that the drawer of a shop gets when the shop gets another name, and what of the drawer takes it.
+struct NewDrawerName {
+    name: String,
+    place_id: Option<Uuid>,
+    account_id: Option<Uuid>,
 }
 
 pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Shop> {
@@ -321,14 +330,23 @@ pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
 
 /// The location of a shop, or nothing when it gets a new one.
 ///
-/// Decided: the name of a shop is the name of at most one active location, by the rule of the import for names, so that
-/// an import always finds it. A new shop takes the location that has its name already, unless a shop has it or there
-/// are two. The price is that a rename never joins two locations: it is refused, and joining them is a later change.
-async fn location_of(workspace_id: Uuid, name: &str, old: Option<&Shop>) -> laravel::Result<Option<Uuid>> {
+/// Decided: the door keeps the name of a shop on one active location, by the rule of the import for names, so that an
+/// import finds it. A new shop takes the location that has its name already, unless a shop has it or there are two. The
+/// price is that a rename never joins two locations: it is refused, and joining them is a later change. The other ways to
+/// add a location, the reference page and a move from another program, do not check names yet, which is a later change.
+///
+/// Decided: a location gets the spelling of the shop when the shop takes it or gets another name, and in no other save.
+/// The price is that a location that a person renamed on its own keeps that name until the shop is renamed.
+async fn location_of(workspace_id: Uuid, name: &str, old: Option<&Shop>) -> laravel::Result<Option<(Uuid, String)>> {
     if let Some(old) = old
         && old.name == name
     {
-        return Ok(Some(old.dimension_id));
+        let location_id = old.dimension_id;
+        return db::query!(
+            "SELECT id, name FROM dimensions WHERE workspace_id = {workspace_id} AND id = {location_id}"
+        )
+        .select_one_as()
+        .await;
     }
     let own_id = old.map(|old| old.dimension_id);
     let mut found: Vec<(Uuid, String, bool)> = db::query!(
@@ -342,8 +360,8 @@ async fn location_of(workspace_id: Uuid, name: &str, old: Option<&Shop>) -> lara
     .await?;
     found.retain(|(_, other, _)| name_key(other) == name_key(name));
     let why = match (own_id, found.as_slice()) {
-        (_, []) => return Ok(own_id),
-        (None, [(id, _, false)]) => return Ok(Some(*id)),
+        (_, []) => return Ok(own_id.map(|id| (id, name.to_string()))),
+        (None, [(id, _, false)]) => return Ok(Some((*id, name.to_string()))),
         (None, [(_, other, true)]) => format!("The location {other} belongs to another shop. Choose another name."),
         (None, _) => format!("More than one location is called {name}. Choose another name."),
         (Some(_), [(_, other, _), ..]) => format!("A location called {other} already exists. Choose another name."),
@@ -489,13 +507,21 @@ impl ShopSave {
     /// Decided: shop.save never makes a place of money on an account that another role's mapping points at, whether or
     /// not this shop uses that role. A place that is there already is not checked when the shop does not use it. The
     /// price is that a shop without a drawer is refused too, until the bank has an account of its own.
+    ///
+    /// Decided: for a role that this shop does not use and that this save does not make, only the mapping is looked at,
+    /// so that two accounts with the name of that role do not stop this shop. The price is that they are noticed only by
+    /// the first shop that uses the role.
     async fn assert_one_role_each(&self, workspace_id: Uuid) -> laravel::Result<()> {
-        let cash = CategoryMappingService::find_account_to_use(workspace_id, &CASH)
-            .await?
-            .map(|cash| cash.id);
+        let own = own_drawer(workspace_id, self.shop_id).await?;
+        let cash = if self.has_drawer && own.is_none() {
+            CategoryMappingService::find_account_to_use(workspace_id, &CASH).await?
+        } else {
+            CategoryMappingService::find_account(workspace_id, CASH.source_key).await?
+        };
+        let cash = cash.map(|cash| cash.id);
         let mut others: Vec<(&str, Uuid, bool)> = Vec::new();
         if self.has_drawer {
-            let account_id = match own_drawer(workspace_id, self.shop_id).await? {
+            let account_id = match own {
                 Some(own) => Some(own.account_id),
                 None if is_cash_free(workspace_id, self.shop_id).await? => cash,
                 None => None,
@@ -508,7 +534,12 @@ impl ShopSave {
             ("the box at home", &BOX_AT_HOME, self.has_box, self.has_box),
             ("GCash", &GCASH, self.has_gcash, self.has_gcash),
         ] {
-            let Some(account) = CategoryMappingService::find_account_to_use(workspace_id, wanted).await? else {
+            let account = if is_made_when_missing {
+                CategoryMappingService::find_account_to_use(workspace_id, wanted).await?
+            } else {
+                CategoryMappingService::find_account(workspace_id, wanted.source_key).await?
+            };
+            let Some(account) = account else {
                 continue;
             };
             let place = place_on(workspace_id, account.id).await?;
@@ -553,6 +584,11 @@ async fn mapped_place(
             .map_or(wanted.name.to_string(), |place| place.name.clone()),
         account_kind,
         account: PlannedAccount::Mapped(wanted),
+        known_account: account.map(|account| CostAccount {
+            id: account.id,
+            account_number: account.account_number,
+            name: account.name,
+        }),
         place_id: place.map(|place| place.id),
     })
 }
@@ -562,30 +598,96 @@ fn drawer_name(shop_name: &str) -> String {
     format!("Drawer {shop_name}")
 }
 
-/// An account that a person renamed keeps its name.
-async fn rename_drawer(workspace_id: Uuid, drawer: &ShopPlace, name: &str) -> laravel::Result<()> {
-    let place_id = drawer.id;
-    db::query!(
-        "UPDATE financial_accounts SET name = {name}, updated_at = now()
-         WHERE workspace_id = {workspace_id} AND id = {place_id}"
+/// Whether a drawer still has a name that it was given for a shop with this name: "Drawer Night Food", or that with a
+/// number from 2.
+fn is_given_name(name: &str, shop_name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(&drawer_name(shop_name)) else {
+        return false;
+    };
+    let number = rest.strip_prefix(' ').and_then(|number| number.parse::<u32>().ok());
+    rest.is_empty() || number.is_some_and(|number| number >= 2)
+}
+
+/// Decided: a drawer gets a name that no other active account and no other active place has, by the rule of the import
+/// for names, so that an import that names it finds exactly one. A number follows when the name is taken. The price is a
+/// name such as "Drawer Night Food 2".
+async fn free_drawer_name(workspace_id: Uuid, shop_name: &str, own: Option<&ShopPlace>) -> laravel::Result<String> {
+    let (own_place_id, own_account_id) = (own.map(|own| own.id), own.map(|own| own.account_id));
+    let names: Vec<String> = db::query!(
+        "SELECT name FROM accounts
+         WHERE workspace_id = {workspace_id} AND is_active AND id IS DISTINCT FROM {own_account_id}
+         UNION ALL
+         SELECT name FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND is_active AND id IS DISTINCT FROM {own_place_id}"
     )
-    .update()
+    .select_as()
     .await?;
-    let account = held_account(workspace_id, drawer.account_id).await?;
-    if account.name == drawer.name {
-        let input = UpdateAccountInput {
-            parent_id: account.parent_id,
-            name: name.to_string(),
-            subtype: account.subtype,
-            description: account.description,
-            bir_income_category: account.bir_income_category,
-            vat_classification: account.vat_classification,
-            is_vat_exempt: account.is_vat_exempt,
-            default_atc_code: account.default_atc_code,
-        };
-        AccountService::update(workspace_id, account.id, input).await?;
+    let is_free = |wanted: &str| names.iter().all(|name| name_key(name) != name_key(wanted));
+    let first = drawer_name(shop_name);
+    if is_free(&first) {
+        return Ok(first);
     }
-    Ok(())
+    (2..=names.len() + 2)
+        .map(|number| format!("{first} {number}"))
+        .find(|name| is_free(name))
+        .ok_or_else(|| laravel::Error::msg("There is no free name for the drawer"))
+}
+
+impl NewDrawerName {
+    /// Decided: the place and the account of a drawer take the new name of the shop each on its own, only while they have
+    /// the name that they were given here. The price is that a name that a person typed in the same form changes too.
+    async fn of(workspace_id: Uuid, old: &Shop, shop_name: &str) -> laravel::Result<Option<Self>> {
+        let Some(own) = own_drawer(workspace_id, Some(old.id)).await? else {
+            return Ok(None);
+        };
+        let account = account_with_number(workspace_id, own.account_id).await?;
+        let place_id = is_given_name(&own.name, &old.name).then_some(own.id);
+        let account_id = is_given_name(&account.name, &old.name).then_some(account.id);
+        if place_id.is_none() && account_id.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            name: free_drawer_name(workspace_id, shop_name, Some(&own)).await?,
+            place_id,
+            account_id,
+        }))
+    }
+
+    async fn write(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        let name = &self.name;
+        if let Some(place_id) = self.place_id {
+            db::query!(
+                "UPDATE financial_accounts SET name = {name}, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND id = {place_id}"
+            )
+            .update()
+            .await?;
+        }
+        if let Some(account_id) = self.account_id {
+            let account = held_account(workspace_id, account_id).await?;
+            let input = UpdateAccountInput {
+                parent_id: account.parent_id,
+                name: name.clone(),
+                subtype: account.subtype,
+                description: account.description,
+                bir_income_category: account.bir_income_category,
+                vat_classification: account.vat_classification,
+                is_vat_exempt: account.is_vat_exempt,
+                default_atc_code: account.default_atc_code,
+            };
+            AccountService::update(workspace_id, account_id, input).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn account_with_number(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<CostAccount> {
+    db::query!(
+        "SELECT id, account_number, name FROM accounts WHERE workspace_id = {workspace_id} AND id = {account_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("An account of this shop is gone"))
 }
 
 async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<Option<ShopPlace>> {
@@ -642,6 +744,7 @@ async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> l
             name: own.name,
             account_kind: "cash",
             account: PlannedAccount::OfDrawer,
+            known_account: Some(account_with_number(workspace_id, own.account_id).await?),
             place_id: Some(own.id),
         });
     }
@@ -650,9 +753,10 @@ async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> l
     }
     Ok(PlannedPlace {
         role: "drawer",
-        name: drawer_name(shop_name),
+        name: free_drawer_name(workspace_id, shop_name, None).await?,
         account_kind: "cash",
         account: PlannedAccount::OfDrawer,
+        known_account: None,
         place_id: None,
     })
 }
@@ -695,17 +799,28 @@ impl PlannedPlace {
 }
 
 impl Plan for ShopPlan {
-    /// With the shop as it is now, so that a save from a card that is older than the last change is asked about.
+    /// With the accounts by their ID and number, and the shop as it is now, so that a save from a card that is older than the last change is asked about.
     fn shown(&self) -> Value {
         let places: Vec<Value> = self
             .places
             .iter()
-            .map(|place| json!({ "place": place.role, "name": place.name, "is_new": place.place_id.is_none() }))
+            .map(|place| {
+                json!({
+                    "place": place.role,
+                    "name": place.name,
+                    "is_new": place.place_id.is_none(),
+                    "account_id": place.known_account.as_ref().map(|account| account.id),
+                    "account_number": place.known_account.as_ref().map(|account| &account.account_number),
+                })
+            })
             .collect();
+        let location_name = self.location.as_ref().map_or(&self.shop.name, |(_, name)| name);
         json!({
             "lines": [],
             "income_account": self.income.name,
-            "location": { "name": self.shop.name, "is_new": self.location_id.is_none() },
+            "income_account_id": self.income.id,
+            "income_account_number": self.income.account_number,
+            "location": { "name": location_name, "is_new": self.location.is_none() },
             "places": places,
             "shop_now": self.old,
         })
@@ -714,8 +829,8 @@ impl Plan for ShopPlan {
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let workspace_id = save.workspace_id;
         assert_operational_write_allowed(workspace_id).await?;
-        if let Some(drawer) = &self.drawer_to_rename {
-            rename_drawer(workspace_id, drawer, &drawer_name(&self.shop.name)).await?;
+        if let Some(new) = &self.new_drawer_name {
+            new.write(workspace_id).await?;
         }
         let (mut drawer_place_id, mut box_place_id, mut gcash_place_id) = (None, None, None);
         for place in &self.places {
@@ -742,7 +857,7 @@ impl Plan for ShopPlan {
         } = self.shop;
         let shop_id = match &self.old {
             Some(old) => {
-                let (shop_id, dimension_id) = (old.id, old.dimension_id);
+                let shop_id = old.id;
                 db::query!(
                     "UPDATE shops
                      SET name = {name}, colour = {colour}, drawer_place_id = {drawer_place_id},
@@ -753,18 +868,18 @@ impl Plan for ShopPlan {
                 )
                 .update()
                 .await?;
-                db::query!(
-                    "UPDATE dimensions SET name = {name}, updated_at = now()
-                     WHERE workspace_id = {workspace_id} AND id = {dimension_id}"
-                )
-                .update()
-                .await?;
+                if old.name != name {
+                    rename_location(workspace_id, old.dimension_id, &name).await?;
+                }
                 shop_id
             }
             None => {
                 let (shop_id, income_account_id) = (str::uuid(), self.income.id);
-                let dimension_id = match self.location_id {
-                    Some(location_id) => location_id,
+                let dimension_id = match self.location {
+                    Some((location_id, _)) => {
+                        rename_location(workspace_id, location_id, &name).await?;
+                        location_id
+                    }
                     None => make_location(workspace_id, &name).await?,
                 };
                 db::query!(
@@ -796,6 +911,16 @@ impl Plan for ShopPlan {
             records: json!([{ "type": "shop", "id": shop_id, "entries": 0 }]),
         })
     }
+}
+
+async fn rename_location(workspace_id: Uuid, location_id: Uuid, name: &str) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE dimensions SET name = {name}, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {location_id}"
+    )
+    .update()
+    .await?;
+    Ok(())
 }
 
 /// The location that the journal lines of the shop carry.

@@ -608,7 +608,9 @@ async fn assert_gets_its_own_drawer(jen: &Business, blanks: Value) -> laravel::R
         .await
         .json();
     let shown = look["places"].as_array().expect("the places");
-    let drawer = json!({ "place": "drawer", "name": "Drawer Night Food", "is_new": true });
+    let drawer = json!({
+        "place": "drawer", "name": "Drawer Night Food", "is_new": true, "account_id": null, "account_number": null
+    });
     assert!(shown.contains(&drawer), "{look}");
     let saved = jen.knock(&jen.owner, body).await.json();
     assert_eq!(saved["answer"], "done", "{saved}");
@@ -955,7 +957,13 @@ async fn an_account_that_has_the_name_already_is_taken(app: Application) -> lara
     let accounts = jen.setup().await?[2];
 
     let seen = look(&jen, shop("The Carinderia")).await;
-    let gcash = json!({ "place": "gcash", "name": "My GCash", "is_new": false });
+    let account_id: Option<Uuid> =
+        db::query!("SELECT id FROM accounts WHERE workspace_id = {id} AND account_number = '10900'")
+            .scalar()
+            .await?;
+    let gcash = json!({
+        "place": "gcash", "name": "My GCash", "is_new": false, "account_id": account_id, "account_number": "10900"
+    });
     assert!(
         seen["places"].as_array().expect("the places").contains(&gcash),
         "{seen}"
@@ -1026,5 +1034,173 @@ async fn an_account_with_the_name_and_a_place_of_another_kind_needs_another_name
             .await?
             .contains(&place("GCash", "ewallet", "10120", "GCash", "e_wallet", false))
     );
+    Ok(())
+}
+
+/// The numbers of the accounts that a journal import finds by this name, or its errors.
+async fn imported_account(business: &Business, name: &str) -> laravel::Result<Value> {
+    let rows = json!([
+        { "row": 1, "reference_number": "JE-1", "date": "2027-01-18", "category_name": name, "debit": "10", "credit": "0" },
+        { "row": 2, "reference_number": "JE-1", "date": "2027-01-18", "category_number": "60100", "debit": "0", "credit": "10" },
+    ]);
+    let checked = business
+        .app
+        .post(format!("/w/{}/transactions/import/journals/validate", business.slug))
+        .acting_as(&business.owner)
+        .json(json!({ "date_format": "YYYY-MM-DD", "rows": rows }))
+        .await;
+    checked.assert_status(200);
+    let group = checked.json()["groups"][0].clone();
+    assert_eq!(group["errors"], json!([]), "{group}");
+    Ok(group["lines"][0]["account_number"].clone())
+}
+
+#[laravel::test]
+async fn the_place_and_the_account_of_a_drawer_take_the_new_name_each_on_its_own(
+    app: Application,
+) -> laravel::Result<()> {
+    let luz = Business::without_vat(&app, "carwash").await?;
+    luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    let shop_id = luz.save_shop("shop-key-2", shop("Night Wash")).await;
+    db::query!("UPDATE financial_accounts SET name = 'Red box' WHERE shop_id = {shop_id}")
+        .update()
+        .await?;
+    luz.save_shop("shop-key-3", with(shop("Late Wash"), json!({ "shop": shop_id })))
+        .await;
+    luz.save_shop("shop-key-4", shop("Night Wash")).await;
+
+    let mut drawers = places(&luz).await?;
+    drawers.retain(|place| place.5 && place.2 != "10100");
+    assert_eq!(
+        drawers,
+        [
+            place("Red box", "cash", "10101", "Drawer Late Wash", "cash", true),
+            place("Drawer Night Wash", "cash", "10102", "Drawer Night Wash", "cash", true),
+        ]
+    );
+    assert_eq!(imported_account(&luz, "Drawer Late Wash").await?, "10101");
+    assert_eq!(imported_account(&luz, "drawer night wash").await?, "10102");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_gets_a_name_that_nothing_else_has(app: Application) -> laravel::Result<()> {
+    let luz = Business::without_vat(&app, "carwash").await?;
+    luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    // An account has the first name, and a place has the second one.
+    add_account(&luz, "10900", "DRAWER night wash", "asset").await?;
+    add_account(&luz, "10901", "Spare", "asset").await?;
+    make_place(&luz, "10901", "Drawer Night Wash 2", "cash").await?;
+    let seen = look(&luz, shop("Night Wash")).await;
+    let shown = seen["places"].as_array().expect("the places");
+    assert!(
+        shown.iter().any(|place| place["name"] == "Drawer Night Wash 3"),
+        "{seen}"
+    );
+    let shop_id = luz.save_shop("shop-key-2", shop("Night Wash")).await;
+    let own = async || -> laravel::Result<Place> {
+        let mut drawers = places(&luz).await?;
+        drawers.retain(|place| place.2 == "10101");
+        Ok(drawers.remove(0))
+    };
+    let named = |name: &str| place(name, "cash", "10101", name, "cash", true);
+    assert_eq!(own().await?, named("Drawer Night Wash 3"));
+    assert_eq!(imported_account(&luz, "Drawer Night Wash").await?, "10900");
+    assert_eq!(imported_account(&luz, "Drawer Night Wash 3").await?, "10101");
+
+    // The name with a number was given too, so it follows the shop.
+    add_account(&luz, "10902", "Drawer Late Wash", "asset").await?;
+    let renamed = with(shop("Late Wash"), json!({ "shop": shop_id }));
+    let seen = look(&luz, renamed.clone()).await;
+    assert_eq!(seen["places"][0]["name"], "Drawer Late Wash 2", "{seen}");
+    luz.save_shop("shop-key-3", renamed).await;
+    assert_eq!(own().await?, named("Drawer Late Wash 2"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_account_that_changes_after_the_look_is_asked(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    add_account(&jen, "10900", "GCash of Jen", "asset").await?;
+    add_account(&jen, "10901", "GCash of Ana", "asset").await?;
+    point(&jen, "gcash", "10900").await?;
+    let body = jen.seen("shop.save", "shop-key-1", shop("The Carinderia")).await;
+    point(&jen, "gcash", "10901").await?;
+    let asked = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(asked["question"], "look_again", "{asked}");
+    let shown = asked["places"].as_array().expect("the places");
+    assert!(shown.iter().any(|place| place["account_number"] == "10901"), "{asked}");
+    assert_eq!(asked["income_account_number"], "40100", "{asked}");
+
+    // The income account moves to another one with the same name.
+    let body = jen.seen("shop.save", "shop-key-1", shop("The Carinderia")).await;
+    let id = jen.id;
+    let name: Option<String> =
+        db::query!("SELECT name FROM accounts WHERE workspace_id = {id} AND account_number = '40100'")
+            .scalar()
+            .await?;
+    let name = name.expect("a name");
+    add_account(&jen, "40900", &name, "revenue").await?;
+    point(&jen, "default_revenue", "40900").await?;
+    let asked = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(asked["question"], "look_again", "{asked}");
+    assert_eq!(asked["income_account_number"], "40900", "{asked}");
+    assert_eq!(jen.setup().await?[0], 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_location_that_a_shop_takes_gets_the_spelling_of_the_shop(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let theirs = add_location(&jen, "NF", "NIGHT FOOD", true).await?;
+    let seen = look(&jen, shop("Night Food")).await;
+    assert_eq!(
+        seen["location"],
+        json!({ "name": "Night Food", "is_new": false }),
+        "{seen}"
+    );
+    let shop_id = jen.save_shop("shop-key-1", shop("Night Food")).await;
+    assert_eq!(location_of(shop_id).await?, (theirs, "NF".into(), "Night Food".into()));
+
+    // A name that a person gives to the location stays until the shop gets another name.
+    db::query!("UPDATE dimensions SET name = 'Night stall' WHERE id = {theirs}")
+        .update()
+        .await?;
+    let later = with(shop("Night Food"), json!({ "shop": shop_id, "closes_at": "21:00" }));
+    let seen = look(&jen, later.clone()).await;
+    assert_eq!(
+        seen["location"],
+        json!({ "name": "Night stall", "is_new": false }),
+        "{seen}"
+    );
+    jen.save_shop("shop-key-2", later).await;
+    assert_eq!(location_of(shop_id).await?.2, "Night stall");
+    jen.save_shop("shop-key-3", with(shop("Late Food"), json!({ "shop": shop_id })))
+        .await;
+    assert_eq!(location_of(shop_id).await?.2, "Late Food");
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_accounts_with_the_name_of_an_unused_role_do_not_stop_a_shop(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let id = jen.id;
+    db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = 'default_cash'")
+        .delete()
+        .await?;
+    for (number, name) in [("10900", "GCash"), ("10901", "GCASH"), ("10902", "Box at Home")] {
+        add_account(&jen, number, name, "asset").await?;
+    }
+    add_account(&jen, "10903", "box at home", "asset").await?;
+    add_account(&jen, "10904", "CASH ON HAND", "asset").await?;
+    let shop_id = jen.save_shop("shop-key-1", without_places("The Carinderia")).await;
+    for (role, name) in [("gcash", "GCash"), ("box_at_home", "Box at Home")] {
+        assert_refused(
+            &jen,
+            with(without_places("The Carinderia"), json!({ "shop": shop_id, role: true })),
+            &format!("More than one account is called {name}. Give all but one of them another name first."),
+        )
+        .await?;
+    }
     Ok(())
 }

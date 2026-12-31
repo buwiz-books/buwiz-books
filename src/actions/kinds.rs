@@ -8,6 +8,7 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use crate::accounting::MONEY_SCALE;
 use crate::accounting::money::NUMERIC_20_8_EXCLUSIVE_MAGNITUDE;
@@ -133,15 +134,20 @@ fn day(text: &str) -> Option<Date> {
 }
 
 /// Decided: signs that nobody sees are left out of names and words, so that two names that look the same are the same.
-/// The price is that an emoji that is joined from several is shown as its parts.
+/// An accent that was typed as a sign of its own becomes one letter with the letter before it. The price is that an emoji
+/// that is joined from several is shown as its parts. The Arabic, Syriac and Kaithi number signs are format characters
+/// too, but they are seen, so they stay.
 fn without_unseen_signs(text: &str) -> String {
     let is_unseen = |sign: char| {
         matches!(
             sign,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0001}' | '\u{E0020}'..='\u{E007F}'
         )
     };
-    text.chars().filter(|sign| !is_unseen(*sign)).collect()
+    text.chars().filter(|sign| !is_unseen(*sign)).nfc().collect()
 }
 
 fn words(text: &str, longest: usize) -> Result<String, String> {
