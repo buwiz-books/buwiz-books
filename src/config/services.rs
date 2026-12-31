@@ -56,6 +56,12 @@ impl AiLimits {
     pub fn for_business(&self) -> Decimal {
         self.business_daily_max.0.clone().min(self.for_server())
     }
+
+    /// The most that this server lets one business use in one day of the server, which touches at most two days
+    /// of a business.
+    pub fn for_business_in_server_day(&self) -> Decimal {
+        self.business_daily_max.0.clone() * Decimal::from(2)
+    }
 }
 
 #[derive(Debug, Clone, Section)]

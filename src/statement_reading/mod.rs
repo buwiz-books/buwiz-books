@@ -24,7 +24,7 @@ use self::extraction::{
 };
 use self::pdf::{PdfText, normalized_bbox, read_text_layer};
 use crate::accounting::reconciliation::FinancialAccountService;
-use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, model_labels};
 use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
@@ -334,6 +334,13 @@ impl StatementReading {
             hex::encode(hasher.finalize())
         };
 
+        let model = with_admin_context(async move || {
+            model_labels(workspace_id, STATEMENT_EXTRACTION.name, STATEMENT_EXTRACTION.capability).await
+        })
+        .await?
+        .ok()
+        .and_then(|labels| labels.into_iter().next());
+
         let id = str::uuid();
         let filename = filename.to_string();
         let content_type = content_type.to_string();
@@ -383,7 +390,7 @@ impl StatementReading {
             for (index, page) in (0..).zip(pages) {
                 Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
-            Self::copy_paid_pages(workspace_id, id, &file_sha256, force_re_read).await?;
+            Self::copy_paid_pages(workspace_id, id, &file_sha256, model, force_re_read).await?;
             Ok(None)
         })
         .await?;
@@ -409,10 +416,13 @@ impl StatementReading {
     /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
     /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
     /// from reads that started after the last finished one: somebody wants that result read again.
+    /// Only pages that `model`, the first model of the new read, has read are given: an import needs all pages from
+    /// one model.
     async fn copy_paid_pages(
         workspace_id: Uuid,
         extraction_id: Uuid,
         file_sha256: &str,
+        model: Option<String>,
         force_re_read: bool,
     ) -> laravel::Result<()> {
         let prompt_version = PROMPT_VERSION;
@@ -429,7 +439,7 @@ impl StatementReading {
                    AND stopped.prompt_version = {prompt_version}
                    AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
                    AND stopped.expires_at > now()
-                   AND earlier.status = 'completed'
+                   AND earlier.status = 'completed' AND earlier.model = {model}
                    AND NOT ({force_re_read} AND EXISTS (
                        SELECT 1 FROM statement_extractions finished
                        WHERE finished.workspace_id = {workspace_id} AND finished.file_sha256 = {file_sha256}

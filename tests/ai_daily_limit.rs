@@ -150,9 +150,8 @@ impl Shop {
                 .delete()
                 .await?;
             db::query!(
-                "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd, day_limit_usd, created_at)
+                "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd, created_at)
                  VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', {usd}::numeric,
-                         (SELECT ai_daily_budget_usd FROM workspaces WHERE id = {ws_id}),
                          date_trunc('day', now(), 'Asia/Manila') + {seconds} * INTERVAL '1 second')"
             )
             .insert()
@@ -167,13 +166,26 @@ impl Shop {
         let (ws_id, usd) = (self.ws_id, usd.to_string());
         with_admin_context(async move || {
             db::query!(
-                "INSERT INTO ai_invocations
-                     (id, workspace_id, task, capability, status, cost_usd, day_limit_usd, created_at)
-                 SELECT gen_random_uuid(), id, 'earlier', 'text', 'ok', {usd}::numeric, ai_daily_budget_usd,
-                        date_trunc('day', now(), 'UTC') + {hours} * INTERVAL '1 hour'
-                 FROM workspaces WHERE id = {ws_id}"
+                "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd, created_at)
+                 VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', {usd}::numeric,
+                         date_trunc('day', now(), 'UTC') + {hours} * INTERVAL '1 hour')"
             )
             .insert()
+            .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Moves the business to a time zone in which midnight was a moment ago.
+    async fn midnight_is_now(self) -> laravel::Result<()> {
+        let ws_id = self.ws_id;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE workspaces SET timezone = 'X+' || to_char(clock_timestamp() AT TIME ZONE 'UTC', 'HH24:MI:SS')
+                 WHERE id = {ws_id}"
+            )
+            .update()
             .await?;
             Ok(())
         })
@@ -478,34 +490,110 @@ async fn a_call_larger_than_the_whole_day_says_so_and_asks_no_other_model(app: A
     Ok(())
 }
 
-#[laravel::test(app = small_server)]
-async fn a_business_counts_for_the_server_with_at_most_its_own_limit(app: Application) -> laravel::Result<()> {
+fn is_taken(outcome: &usage::ReservationOutcome) -> bool {
+    matches!(outcome, usage::ReservationOutcome::Reserved { .. })
+}
+
+#[laravel::test]
+async fn a_business_counts_for_the_server_with_at_most_two_days(app: Application) -> laravel::Result<()> {
     let owner = make_user("day-share").await?;
-    let costly = Shop::open(&app, &owner, "day-share-costly").await?;
-    let other = Shop::open(&app, &owner, "day-share-other").await?;
-    costly.limit("0.01").await?;
-    for (costly_used, other_used, taken) in [
-        ("900", "0.007", true),
-        ("900", "0.008", false),
-        ("0.008", "0.008", true),
-    ] {
-        for (shop, usd) in [(costly, costly_used), (other, other_used)] {
-            shop.has_used(usd, 0).await?;
-            let ws_id = shop.ws_id;
-            db::query!("UPDATE ai_invocations SET created_at = now() WHERE workspace_id = {ws_id}")
-                .update()
-                .await?;
-        }
-        let outcome = other.reserve().await?;
-        if taken {
-            assert!(
-                matches!(outcome, usage::ReservationOutcome::Reserved { .. }),
-                "{outcome:?}"
-            );
-        } else {
-            assert_eq!(outcome, usage::ReservationOutcome::Rejected(AiError::ServerLimit));
+    let mut shops = Vec::new();
+    for name in ["one", "two", "three", "four"] {
+        shops.push(Shop::open(&app, &owner, &format!("day-share-{name}")).await?);
+    }
+    // The server allows 5.00, and each of these two counts for 2.00.
+    shops[0].used_at("900", 0).await?;
+    shops[1].used_at("900", 0).await?;
+    shops[2].used_at("0.99", 0).await?;
+    let outcome = shops[3].reserve().await?;
+    assert!(is_taken(&outcome), "{outcome:?}");
+    shops[2].used_at("0.009", 0).await?;
+    assert_eq!(
+        shops[3].reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::ServerLimit)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn calls_that_cost_more_than_their_estimate_leave_room_for_other_businesses(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("day-costly").await?;
+    let costly = Shop::open(&app, &owner, "day-costly-one").await?;
+    let other = Shop::open(&app, &owner, "day-costly-two").await?;
+    let mut open_calls = Vec::new();
+    for _ in 0..6 {
+        match costly.reserve().await? {
+            usage::ReservationOutcome::Reserved { invocation_id, .. } => open_calls.push(invocation_id),
+            outcome => panic!("{outcome:?}"),
         }
     }
+    for invocation_id in open_calls {
+        usage::finalize(usage::Finalization {
+            invocation_id,
+            workspace_id: costly.ws_id,
+            error: None,
+            http_attempts: 1,
+            billable_attempts: 1,
+            tokens_in: Some(0),
+            tokens_out: Some(1_500_000),
+            latency_ms: 1,
+        })
+        .await?;
+    }
+    assert_eq!(costly.used_today().await?, "18");
+    let outcome = other.reserve().await?;
+    assert!(is_taken(&outcome), "{outcome:?}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_business_uses_at_most_two_days_in_one_day_of_the_server(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-zone").await?, "day-zone").await?;
+    let ws_id = shop.ws_id;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET timezone = 'UTC' WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    shop.used_at("1.00", 0).await?;
+    assert_eq!(
+        shop.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::DailyLimit)
+    );
+
+    // Its next day starts, so it can use the AI again.
+    shop.midnight_is_now().await?;
+    assert_eq!(shop.used_today().await?, "0");
+    let outcome = shop.reserve().await?;
+    assert!(is_taken(&outcome), "{outcome:?}");
+    assert_eq!(shop.used_today().await?, "0.002548");
+
+    // Its own day has room, but the day of the server would pass 2.00.
+    shop.used_at("0.996", 0).await?;
+    assert_eq!(shop.used_today().await?, "0.002548");
+    assert_eq!(
+        shop.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::DailyLimit)
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_request_is_sent_again_only_while_the_day_of_the_server_has_room_for_the_business(
+    app: Application,
+) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-zone-again").await?, "day-zone-again").await?;
+    shop.midnight_is_now().await?;
+    shop.used_at("1.996", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::DailyLimit));
+    http.assert_sent_count(1);
+    assert_eq!(shop.calls().await?, ["error daily_limit - 0.00254800"]);
     Ok(())
 }
 

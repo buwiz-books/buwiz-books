@@ -1397,6 +1397,90 @@ async fn a_read_that_the_day_limit_stopped_goes_on_from_the_first_unread_page(ap
     Ok(())
 }
 
+#[laravel::test]
+async fn a_read_that_goes_on_with_another_model_reads_all_pages_with_it(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "statement-other-model").await?;
+    let owner = owner_id(ws_id).await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let first_model = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    let second_model = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[first_model]).await?;
+    let _queue = queue::fake();
+    let mut second_page = november_page();
+    second_page["lines"] = json!([]);
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&second_page.to_string())),
+        )
+        .prevent_stray_requests();
+    let set_limit = async |usd: &str| {
+        let usd = usd.to_string();
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET ai_daily_budget_usd = {usd}::numeric WHERE id = {ws_id}")
+                .update()
+                .await
+        })
+        .await
+    };
+    let original = png(800, 600);
+    let pages = [normalize_image(&png(800, 600))?, normalize_image(&png(800, 601))?];
+    let start = async || {
+        let started = StatementReading::start_with_file_outcome(
+            ws_id,
+            owner,
+            "two-pages.png",
+            "image/png",
+            pages.to_vec(),
+            Some(original.clone()),
+            false,
+        )
+        .await?;
+        Ok::<_, laravel::Error>(started.expect("vision is configured").extraction_id)
+    };
+
+    // One page fits in this day.
+    set_limit("0.03").await?;
+    let stopped = start().await?;
+    let result = StatementReading::run(ws_id, stopped).await?;
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    assert_eq!(page_statuses(ws_id, stopped).await?[0].1, "completed");
+
+    set_limit("1").await?;
+    set_default(ws_id, "vision", &[second_model]).await?;
+    let read = start().await?;
+    assert!(
+        page_statuses(ws_id, read)
+            .await?
+            .iter()
+            .all(|(_, status)| status == "pending")
+    );
+    let result = StatementReading::run(ws_id, read).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    let models: Vec<String> = with_admin_context(async move || {
+        db::query!(
+            "SELECT model FROM statement_extraction_pages
+             WHERE workspace_id = {ws_id} AND extraction_id = {read} ORDER BY page_index"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    assert_eq!(models.len(), 2);
+    assert!(
+        models.iter().all(|model| Some(model) == result.model.as_ref()),
+        "{models:?}"
+    );
+    assert!(models[0].ends_with("gpt-4.1"), "{models:?}");
+
+    stage(ws_id, read).await?;
+    assert_eq!(staged_states(ws_id).await?[&read], ("normalized".to_string(), 2));
+    Ok(())
+}
+
 /// The status of each page, and whether its picture and the file of the read are still stored.
 async fn kept_pages(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<String>> {
     with_admin_context(async move || {
