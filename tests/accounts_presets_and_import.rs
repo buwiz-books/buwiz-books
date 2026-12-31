@@ -1893,40 +1893,128 @@ async fn the_percentage_tax_account_is_found_by_its_tax_code(app: Application) -
 }
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
-async fn a_percentage_tax_account_that_is_mapped_to_output_vat_gets_one_replacement(
+async fn a_mapping_of_another_line_takes_no_account_from_the_line_with_its_number(
     app: Application,
 ) -> laravel::Result<()> {
-    // The 8% list has no percentage tax code, so there the second time finds the account by its name.
-    for (slug, preset) in [
-        ("percentage-as-vat", "philippines_smb"),
-        ("percentage-as-withholding", "philippines_smb_8_percent"),
+    for (slug, preset, key) in [
+        ("percentage-as-vat", "philippines_smb", "output_vat"),
+        (
+            "percentage-as-withholding",
+            "philippines_smb_8_percent",
+            "withholding_tax_payable",
+        ),
     ] {
         let owner = blank_workspace(&app, slug).await?;
         let rows = json!([
             { "name": "Percentage Tax Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
         ]);
         import_rows(&app, &owner, slug, rows).await;
-        let key = if preset == "philippines_smb" {
-            "output_vat"
-        } else {
-            "withholding_tax_payable"
-        };
         map_account(slug, key, "21300").await?;
 
         let added = accounts_added_by(&app, &owner, slug, preset).await?;
-        let replacements = added.iter().filter(|a| a.contains("Percentage Tax Payable"));
-        assert_eq!(
-            replacements.collect::<Vec<_>>(),
-            ["21301 Percentage Tax Payable"],
-            "{slug}"
-        );
-        let added = accounts_added_by(&app, &owner, slug, preset).await?;
-        assert!(added.is_empty(), "{added:?}");
+        assert!(added.iter().all(|a| !a.contains("Percentage Tax Payable")), "{added:?}");
         assert_eq!(
             mapped_number(&stored_mappings(slug).await?, &format!("tax:{key}")),
             Some("21300"),
             "{slug}"
         );
+    }
+    assert_eq!(
+        tax_code_account("percentage-as-vat", "NON-VAT-3").await?.as_deref(),
+        Some("Percentage Tax Payable")
+    );
+    Ok(())
+}
+
+async fn remap(slug: &str, source_key: &str, number: &str) -> laravel::Result<()> {
+    let (slug, source_key, number) = (slug.to_string(), source_key.to_string(), number.to_string());
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE category_mappings m SET account_id = a.id
+             FROM accounts a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE m.workspace_id = w.id AND w.slug = {slug} AND m.source_key = {source_key}
+               AND a.account_number = {number}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn defaults_on_other_accounts_of_the_list_add_nothing(app: Application) -> laravel::Result<()> {
+    let slug = "own-defaults";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    remap(slug, "default_revenue", "40200").await?;
+    remap(slug, "default_expense", "60200").await?;
+    let accounts = stored_accounts(slug).await?;
+    let mappings = stored_mappings(slug).await?;
+    for preset in ["philippines_smb", "philippines_smb_non_vat", "general_small_business"] {
+        for on_conflict in ["error", "skip", "renumber"] {
+            app.post(format!("/w/{slug}/accounts/presets/apply"))
+                .acting_as(&owner)
+                .json(json!({ "preset_id": preset, "options": { "on_conflict": on_conflict } }))
+                .await
+                .assert_status(200);
+            assert_eq!(stored_accounts(slug).await?, accounts, "{preset} {on_conflict}");
+            assert_eq!(stored_mappings(slug).await?, mappings, "{preset} {on_conflict}");
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_label_check_reads_the_account_on_the_number_of_the_list(app: Application) -> laravel::Result<()> {
+    let slug = "own-revenue";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let rows = json!([
+        { "name": "Wash Sales", "account_number": "40500", "account_type": "revenue", "subtype": "sales_revenue" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    remap(slug, "default_revenue", "40500").await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert!(
+        warns_about(&preview, "Sales Revenue - Vatable (40100) keeps its VAT label"),
+        "{preview}"
+    );
+    assert_eq!(preview["will_create"], json!([]), "{preview}");
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_line_that_nothing_would_find_again_is_left_out(app: Application) -> laravel::Result<()> {
+    let slug = "vat-on-percentage-tax-8";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let post = async |action: &str, on_conflict: &str| {
+        app.post(format!("/w/{slug}/accounts/presets/{action}"))
+            .acting_as(&owner)
+            .json(json!({ "preset_id": "philippines_smb_8_percent", "options": { "on_conflict": on_conflict } }))
+            .await
+    };
+    post("preview", "error").await.assert_status(422);
+    for on_conflict in ["skip", "renumber"] {
+        let preview: Value = post("preview", on_conflict).await.json();
+        assert_eq!(
+            preview["warnings"],
+            json!(["Percentage Tax Payable is left out: 21300 is used by Output VAT Payable."]),
+            "{on_conflict}"
+        );
+    }
+
+    post("apply", "renumber").await.assert_status(200);
+    let accounts = stored_accounts(slug).await?;
+    assert!(
+        accounts.iter().all(|(_, _, name, _)| name != "Percentage Tax Payable"),
+        "{accounts:?}"
+    );
+    for _ in 0..2 {
+        post("apply", "renumber").await.assert_status(200);
+        assert_eq!(stored_accounts(slug).await?, accounts);
     }
     Ok(())
 }
