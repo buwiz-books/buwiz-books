@@ -2,11 +2,13 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
     CategoryForm,
+    SUBTYPE_ICONS,
     fieldsFromParent,
     parentChoices,
     type CategoryFormData,
     type ParentCategoryOption,
 } from './CategoryForm';
+import { subtypeOptions } from '@/lib/coa';
 
 function editForm(changes: Partial<CategoryFormData> = {}, isSystem = false): string {
     return renderToStaticMarkup(
@@ -98,4 +100,10 @@ it('lets only a category without VAT be VAT-exempt', () => {
         expect(box).not.toContain('disabled=""');
         expect(box).toContain('checked=""');
     }
+});
+
+it("offers Owner's Draw for an equity category", () => {
+    expect(subtypeOptions('equity', false, '')).toContainEqual({ value: 'owner_draw', label: "Owner's Draw" });
+    expect(SUBTYPE_ICONS.owner_draw).toBeDefined();
+    expect(editForm({ accountType: 'equity', subtype: 'owner_draw' })).toContain('>Owner&#x27;s Draw<');
 });

@@ -13,10 +13,11 @@ interface PresetPickerModalProps {
 
 type Step = 'choose' | 'preview' | 'done';
 
-interface PresetApplied {
+export interface PresetApplied {
     created: number;
     mappings_written: number;
     tax_codes_added: number;
+    tax_codes_linked: number;
 }
 
 const DEFAULT_CATALOG: CoaPresetCatalog = {
@@ -96,11 +97,34 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
                     added: {preview.will_add_tax_codes.map((t) => t.code).join(', ')}
                 </li>
             )}
+            {preview.will_link_tax_codes.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_link_tax_codes.length}</strong> tax{' '}
+                    {preview.will_link_tax_codes.length === 1 ? 'code' : 'codes'} without a category will get one:{' '}
+                    {preview.will_link_tax_codes.map((t, index, codes) => (
+                        <React.Fragment key={t.code}>
+                            {index > 0 && ', '}
+                            <span className="whitespace-nowrap">{t.code}</span>
+                            {codes[index + 1]?.account_number !== t.account_number &&
+                                ` (${t.account_number} ${t.account_name})`}
+                        </React.Fragment>
+                    ))}
+                </li>
+            )}
             {preview.changes_preset && <li>This becomes the template of the workspace</li>}
             <li className="pt-1 text-xs">No categories are removed, renamed, or re-typed.</li>
         </ul>
     );
 };
+
+export const PresetAppliedCounts: React.FC<{ applied: PresetApplied }> = ({ applied }) => (
+    <p className="tabular-figures text-sm text-[#6b7c93] dark:text-slate-400">
+        {applied.created} categories created and {applied.mappings_written} mappings set.
+        {applied.tax_codes_added > 0 && ` ${applied.tax_codes_added} tax codes added.`}
+        {applied.tax_codes_linked > 0 &&
+            ` ${applied.tax_codes_linked} tax ${applied.tax_codes_linked === 1 ? 'code' : 'codes'} linked.`}
+    </p>
+);
 
 export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
     isOpen,
@@ -378,10 +402,7 @@ export const PresetPickerModal: React.FC<PresetPickerModalProps> = ({
                     <div className="mb-1 font-semibold text-[var(--color-app-text-navy)] dark:text-slate-100">
                         Chart of accounts ready
                     </div>
-                    <p className="tabular-figures text-sm text-[#6b7c93] dark:text-slate-400">
-                        {applied.created} categories created and {applied.mappings_written} mappings set.
-                        {applied.tax_codes_added > 0 && ` ${applied.tax_codes_added} tax codes added.`}
-                    </p>
+                    <PresetAppliedCounts applied={applied} />
                 </div>
             )}
         </Modal>

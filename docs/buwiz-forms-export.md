@@ -32,7 +32,8 @@ only on Non-VAT sales. A workspace that starts as "No, it pays the 3% tax" has i
 interest, exchange gains or exempt sales, or if the business uses the 8% income tax rate.
 
 Goods that a Non-VAT seller exports are exempt (Tax Code, section 109(1)(O); RR 16-2005, section 4.109-1(B)(1)(o)): use an
-account with the category Exempt Sales and the label VAT-Exempt. No BIR ruling was found that says if this also covers
+account with the category Exempt Sales and the label VAT-Exempt. The account lists for a business without VAT do not have
+this account, so the seller adds it by hand. No BIR ruling was found that says if this also covers
 services to clients abroad. Books keeps the 3% on them unless the user changes the labels.
 
 Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
