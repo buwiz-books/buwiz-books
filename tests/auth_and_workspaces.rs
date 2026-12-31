@@ -1031,7 +1031,7 @@ async fn a_guest_lands_on_the_page_of_the_link(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
-async fn signing_out_keeps_the_other_devices_signed_in(app: Application) -> laravel::Result<()> {
+async fn signing_out_on_one_device_ends_keep_me_signed_in_on_the_other(app: Application) -> laravel::Result<()> {
     let person = User::factory().create().await?;
     let sign_in = || {
         app.post("/login")
@@ -1046,9 +1046,13 @@ async fn signing_out_keeps_the_other_devices_signed_in(app: Application) -> lara
         .await
         .assert_redirect_to("/login");
 
+    // The laptop stays signed in until its session runs out, and is not remembered after that.
     app.get("/account").with_cookies_from(&laptop).await.assert_ok();
     app.travel(3.hours());
-    app.get("/account").with_cookies_from(&laptop).await.assert_ok();
+    app.get("/account")
+        .with_cookies_from(&laptop)
+        .await
+        .assert_redirect_to("/login");
     Ok(())
 }
 

@@ -400,8 +400,11 @@ async fn a_stranger_cannot_use_up_the_minute_of_a_known_browser(app: Application
     let asked = give_password(&app, &user).await;
     let code = json!({ "code": credentials.recovery_codes()[0].to_string() });
     let known = post(&app, Some(&asked), CHALLENGE, code).await;
-    let signed_out = app.post("/auth/logout").with_cookies_from(&known).json(json!({})).await;
-    signed_out.assert_ok();
+    app.post("/auth/logout")
+        .with_cookies_from(&known)
+        .json(json!({}))
+        .await
+        .assert_ok();
 
     let stranger = give_password(&app, &user).await;
     for _ in 0..10 {
@@ -418,17 +421,10 @@ async fn a_stranger_cannot_use_up_the_minute_of_a_known_browser(app: Application
     }
 
     let body = json!({ "email": user.email, "password": "password" });
-    // Each answer sets only the cookies that changed.
-    let asked = app
-        .post("/login")
-        .with_cookies_from(&known)
-        .with_cookies_from(&signed_out)
-        .json(body)
-        .await;
-    asked.assert_ok();
+    let asked = post(&app, Some(&known), "/login", body).await;
+    // The answer sets only the cookies that changed.
     app.post(CHALLENGE)
         .with_cookies_from(&known)
-        .with_cookies_from(&signed_out)
         .with_cookies_from(&asked)
         .json(json!({ "code": credentials.current_code() }))
         .await
