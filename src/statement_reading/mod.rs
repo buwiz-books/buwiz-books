@@ -485,17 +485,18 @@ impl StatementReading {
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
 
         // Decided: before the first page is asked, a statement read adds up the estimate for all its pages on every
-        // model of the chain that could be asked, in order, and starts as soon as the sum fits one of them. A model
-        // whose two prices are 0 always fits. A statement read asks its pages starting from the first model of the
-        // chain that all its pages fit. Models before it are left out for this read, so the money that the check
-        // counted on is not spent elsewhere. Later models stay as fallbacks, as in any chain. Nothing is stored: a
-        // read that starts again checks the pages that are left, and goes on with the whole chain when they fit no
-        // model. When no model fits, the read fails at once and sends nothing, so no page is paid twice: with its own
-        // reason and sentence (too_many_pages) when no model fits a whole day's limit (of the business or of the
-        // server), because no later day can finish it, and with the day-limit reason and sentence when a model would
-        // fit a whole day but none fits what is left today. Price: the estimate is higher than the real cost, so a
-        // file that would just have fit is refused; and money that other calls use while the read runs can still stop
-        // it at a later page, then the one rule holds (failed, read again from the first page).
+        // model of the chain that could be asked, in order (a model whose key the provider refused does not count),
+        // and starts as soon as the sum fits one of them. A model whose two prices are 0 always fits. A statement
+        // read asks its pages starting from the first model of the chain that all its pages fit. Models before it are
+        // left out for this read, so the money that the check counted on is not spent elsewhere. Later models stay as
+        // fallbacks, as in any chain. Nothing is stored: a read that starts again checks the pages that are left, and
+        // goes on with the whole chain when they fit no model. When no model fits, the read fails at once and sends
+        // nothing, so no page is paid twice: with its own reason and sentence (too_many_pages) when no model fits a
+        // whole day's limit (of the business or of the server), because no later day can finish it, and with the
+        // day-limit reason and sentence when a model would fit a whole day but none fits what is left today. Price:
+        // the estimate is higher than the real cost, so a file that would just have fit is refused; and money that
+        // other calls use while the read runs can still stop it at a later page, then the one rule holds (failed,
+        // read again from the first page).
         // The estimate counts pictures, not their bytes.
         let requests: Vec<AiRequest> = pages
             .iter()

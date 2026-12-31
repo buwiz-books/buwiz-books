@@ -652,20 +652,19 @@ async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> lara
     Ok(())
 }
 
-#[laravel::test]
-async fn a_day_limit_of_the_decision_models_is_named_only_when_no_text_model_was_asked(
-    app: Application,
-) -> laravel::Result<()> {
-    let owner = make_user("bank-ai-asked@example.com").await;
-    let ws_id = create_workspace(&app, &owner, "bank-ai-asked").await;
+/// The reasons that the row of a bank import shows for each way in which the text job fails, when the decision job
+/// fails in the way `decision`. A way is a limit, a missing price, a missing model or the status of the provider.
+async fn reasons_after(app: &Application, decision: &str, texts: &[&str]) -> laravel::Result<Vec<String>> {
+    let slug = format!("bank-pair-{}", decision.replace('_', "-"));
+    let owner = make_user(&format!("{slug}@example.com")).await;
+    let ws_id = create_workspace(app, &owner, &slug).await;
     let owner_id = owner.id as i64;
     let bank_id = account_id(ws_id, owner_id, "10200").await;
     let expense_id = account_id(ws_id, owner_id, "60100").await;
-    let decider = connection(ws_id, "subq", None).await?;
-    let decider = model(ws_id, decider, "subq-snap-test", json!(["decision"])).await?;
-    set_default(ws_id, "decision", &[decider]).await?;
-    let conn = connection(ws_id, "openai", None).await?;
-    let writer = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+    let subq = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, subq, "subq-snap-test", json!(["decision"])).await?;
+    let openai = connection(ws_id, "openai", None).await?;
+    let writer = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
     with_admin_context(async move || {
         db::query!(
             "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
@@ -676,40 +675,88 @@ async fn a_day_limit_of_the_decision_models_is_named_only_when_no_text_model_was
         Ok(())
     })
     .await?;
-
-    for (text, price, status, sent, reason) in [
-        (vec![writer], Some("0"), 401, 1, "provider_auth"),
-        (vec![writer], Some("0"), 503, 3, "provider_error"),
-        (vec![writer], Some("0"), 400, 2, "ai_daily_limit"),
-        (vec![writer], Some("1"), 401, 0, "ai_daily_limit"),
-        (vec![writer], None, 401, 0, "ai_daily_limit"),
-        (vec![], Some("0"), 401, 0, "ai_daily_limit"),
-    ] {
-        set_default(ws_id, "text", &text).await?;
+    let set_up = async |capability: &str, model_id: Uuid, way: &str| -> laravel::Result<u16> {
+        let chain = if way == "unconfigured" { vec![] } else { vec![model_id] };
+        set_default(ws_id, capability, &chain).await?;
+        let price = match way {
+            "daily_limit" => Some("1"),
+            "no_price" => None,
+            _ => Some("0"),
+        };
         with_admin_context(async move || {
             db::query!(
                 "UPDATE ai_models SET input_price_per_mtok = {price}::text::numeric,
                                       output_price_per_mtok = {price}::text::numeric
-                 WHERE id = {writer}"
+                 WHERE id = {model_id}"
             )
             .update()
             .await
         })
         .await?;
-        let http = client::fake().with("api.openai.com/*", status).prevent_stray_requests();
+        Ok(match way {
+            "401" => 401,
+            "503" => 503,
+            _ => 400,
+        })
+    };
+
+    let decision_status = set_up("decision", decider, decision).await?;
+    let mut reasons = Vec::new();
+    for text in texts {
+        let text_status = set_up("text", writer, text).await?;
+        let _http = client::fake()
+            .with("api.subq.ai/*", decision_status)
+            .with("api.openai.com/*", text_status)
+            .prevent_stray_requests();
         let response = app
-            .post("/w/bank-ai-asked/transactions/import/bank/validate")
+            .post(format!("/w/{slug}/transactions/import/bank/validate"))
             .acting_as(&owner)
             .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
             .await;
         response.assert_status(200);
-        assert_eq!(
-            response.json()["rows"][0]["category_suggestion"]["reason"],
-            reason,
-            "{status} {price:?} {text:?}"
-        );
-        http.assert_sent_count(sent);
+        let reason = &response.json()["rows"][0]["category_suggestion"]["reason"];
+        reasons.push(reason.as_str().unwrap_or_default().to_string());
     }
+    Ok(reasons)
+}
+
+#[laravel::test]
+async fn the_rows_show_the_error_of_an_asked_model_before_a_refusal(app: Application) -> laravel::Result<()> {
+    let texts = ["daily_limit", "no_price", "unconfigured", "unsupported", "401", "503"];
+    let (day, price, none, unsupported, auth, error) = (
+        "ai_daily_limit",
+        "ai_no_price",
+        "ai_unconfigured",
+        "unsupported_provider",
+        "provider_auth",
+        "provider_error",
+    );
+    for (decision, expected) in [
+        ("daily_limit", [day, day, day, day, auth, error]),
+        ("no_price", [day, price, price, price, auth, error]),
+        ("unconfigured", [day, price, none, unsupported, auth, error]),
+        ("unsupported", [day, price, none, unsupported, auth, error]),
+        ("401", [auth, auth, auth, auth, auth, error]),
+        ("503", [error, error, error, error, auth, error]),
+    ] {
+        assert_eq!(reasons_after(&app, decision, &texts).await?, expected, "{decision}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_key_of_the_decision_job_is_shown_before_a_day_limit_of_the_text_job(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(reasons_after(&app, "401", &["daily_limit"]).await?, ["provider_auth"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_key_of_the_text_job_is_shown_before_a_missing_price_of_the_decision_job(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(reasons_after(&app, "no_price", &["401"]).await?, ["provider_auth"]);
     Ok(())
 }
 

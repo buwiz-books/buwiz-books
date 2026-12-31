@@ -556,6 +556,34 @@ impl AskPath {
     }
 }
 
+// Decided: an error of a model that was asked always wins over a refusal that asked no model. When the two jobs of a
+// bank import, the decision models and then the text models, both give no result, its rows show, in this order: (a)
+// the error of the text job when it asked a model; (b) else the error of the decision job when it asked a model; (c)
+// else a money limit when either job was refused by one (the decision job's first), else a missing price when either
+// job had it, else the configuration answer (not set up, not supported or switched off).
+//
+// | decision \ text | asked and failed | money limit | no price | configuration |
+// | --- | --- | --- | --- | --- |
+// | asked and failed | text | decision | decision | decision |
+// | money limit | text | decision | decision | decision |
+// | no price | text | text | no price | decision |
+// | configuration | text | text | text | text when the decision job is not set up or not supported, else decision |
+fn shown_error<'a>(decision: &'a AiError, text: &'a AiError) -> &'a AiError {
+    let either = |holds: fn(&AiError) -> bool| [decision, text].into_iter().find(|error| holds(error));
+    if text.was_asked() {
+        text
+    } else if decision.was_asked() {
+        decision
+    } else if let Some(refusal) = either(AiError::is_money_limit).or_else(|| either(|error| *error == AiError::NoPrice))
+    {
+        refusal
+    } else if matches!(decision, AiError::Unconfigured(_) | AiError::Unsupported) {
+        text
+    } else {
+        decision
+    }
+}
+
 fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
     let cause = match error {
         AiError::TurnedOff => "it is turned off for this workspace",
@@ -708,27 +736,9 @@ pub async fn classify_bank_import_rows(
                     }
                     Ok(Err(structured_error)) => {
                         structured_path.record(Some(&structured_error));
-                        // A money limit is the answer only when no model was asked, in either of the two jobs.
-                        let text_was_asked = !matches!(
-                            structured_error,
-                            AiError::Unconfigured(_)
-                                | AiError::Unsupported
-                                | AiError::NoPrice
-                                | AiError::KeyUnreadable
-                                | AiError::TurnedOff
-                                | AiError::RequestCap
-                                | AiError::InTransaction
-                        );
-                        let error = if structured_error.is_money_limit()
-                            || matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported)
-                            || (native_error.is_money_limit() && text_was_asked)
-                        {
-                            structured_error
-                        } else {
-                            native_error.clone()
-                        };
+                        let error = shown_error(&native_error, &structured_error);
                         for row in chunk {
-                            suggestions.insert(row.row, error_suggestion(&error));
+                            suggestions.insert(row.row, error_suggestion(error));
                         }
                     }
                     Err(_) => {

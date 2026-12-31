@@ -82,6 +82,33 @@ impl AiError {
         }
     }
 
+    /// Whether a model was asked and failed. A model that does not support the request counts as not asked.
+    pub fn was_asked(&self) -> bool {
+        match self {
+            Self::Auth
+            | Self::RateLimited
+            | Self::Timeout
+            | Self::Unreachable
+            | Self::SchemaInvalid
+            | Self::Truncated
+            | Self::Refused
+            | Self::Provider(_) => true,
+            Self::Unconfigured(_)
+            | Self::TurnedOff
+            | Self::KeyUnreadable
+            | Self::BlockedUrl(_)
+            | Self::Unsupported
+            | Self::Budget
+            | Self::RequestCap
+            | Self::DailyLimit
+            | Self::ServerLimit
+            | Self::OverDailyLimit
+            | Self::OverServerLimit
+            | Self::NoPrice
+            | Self::InTransaction => false,
+        }
+    }
+
     /// Whether a limit on money refused the call. A cheaper model may still fit.
     pub fn is_money_limit(&self) -> bool {
         matches!(

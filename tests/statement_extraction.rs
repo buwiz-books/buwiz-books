@@ -1599,6 +1599,68 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
 }
 
 #[laravel::test]
+async fn a_model_whose_key_was_refused_is_not_counted_on_for_a_whole_file(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-invalid-key").await?;
+    let paid = connection(ws_id, "openai", None, true).await?;
+    let paid = model(ws_id, paid, "gpt-4.1", json!(["vision"])).await?;
+    let invalid = connection(ws_id, "openai", None, true).await?;
+    let free = model(ws_id, invalid, "gpt-4.1-nano", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[paid, free]).await?;
+    // A page costs about 0.23 on the paid model, as estimated.
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 8 WHERE id = {paid}")
+            .update()
+            .await?;
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {free}")
+            .update()
+            .await?;
+        db::query!("UPDATE ai_connections SET status = 'invalid' WHERE id = {invalid}")
+            .update()
+            .await
+    })
+    .await?;
+    let page = openai_reply(&november_page().to_string());
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(page.clone())
+                .push(429)
+                .push(429)
+                .push(429)
+                .push(429)
+                .push(429)
+                .push(429)
+                .push(page.clone())
+                .push(page.clone())
+                .push(page),
+        )
+        .prevent_stray_requests();
+    // A read that starts with its first page is refused.
+    has_used(ws_id, "0.5", 0).await?;
+    let id = start_pages(ws_id, owner, 4).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    assert_eq!(read_error(ws_id, id).await?.as_deref(), Some("daily_limit"));
+    http.assert_nothing_sent();
+
+    has_used(ws_id, "0", 0).await?;
+    // Both models are busy at the second page, so the job tries again with three pages left.
+    let id = start_pages(ws_id, owner, 4).await?;
+    assert!(StatementReading::run(ws_id, id).await.is_err());
+    has_used(ws_id, "0.5", 0).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+    http.assert_sent_count(10);
+    assert_eq!(
+        calls_by_model(ws_id).await?,
+        [("gpt-4.1".to_string(), 5), ("gpt-4.1-nano".to_string(), 1)]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_later_model_stays_the_fallback_of_the_first_one_that_fits(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = configured_reader(&app, "statement-fit-fallback").await?;
     let conn = connection(ws_id, "openai", None, true).await?;

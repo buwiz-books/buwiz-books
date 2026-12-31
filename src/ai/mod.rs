@@ -175,14 +175,15 @@ struct CandidateRow {
 
 // Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the
 // month) is skipped and the next model is asked, so a cheaper or free model still helps. For one request, a money
-// limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its
-// error is the answer, and a refused model after it changes nothing. The price: the answer can come from a model
-// lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
-/// Why no model was asked for the request that the chain is at.
+// limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its error
+// is the answer, and a refused model after it changes nothing. A model that does not support the request counts as
+// not asked. The price: the answer can come from a model lower in the list. The monthly cap on requests counts
+// requests, not money, and stops at once.
+/// What the models of a chain did with the request that the chain is at.
 #[derive(Default)]
 struct Skipped {
     refusal: Option<AiError>,
-    asked: bool,
+    failure: Option<AiError>,
 }
 
 impl Skipped {
@@ -193,23 +194,27 @@ impl Skipped {
             Some(AiError::OverDailyLimit | AiError::OverServerLimit) => refusal != AiError::NoPrice,
             Some(_) => false,
         };
-        if replaces && !self.asked {
+        if replaces {
             self.refusal = Some(refusal);
         }
     }
 
-    fn asks(&mut self) {
-        self.refusal = None;
-        self.asked = true;
+    fn failed(&mut self, error: &AiError) {
+        if error.was_asked() {
+            self.failure = Some(error.clone());
+        }
     }
 
     /// The repair of an unusable reply and the larger request after a cut-off one are requests of their own.
     fn starts_another_request(&mut self) {
-        self.asked = false;
+        *self = Self::default();
     }
 
     fn or(self, last_error: AiError) -> AiError {
-        self.refusal.unwrap_or(last_error)
+        match self.refusal {
+            Some(refusal) => self.failure.unwrap_or(refusal),
+            None => last_error,
+        }
     }
 }
 
@@ -422,10 +427,7 @@ impl Ai {
                 .await
                 .unwrap_or(Ok(Err(AiError::Timeout)))?;
                 let slot = match reserved {
-                    Ok(Some(slot)) => {
-                        skipped.asks();
-                        slot
-                    }
+                    Ok(Some(slot)) => slot,
                     Ok(None) => {
                         if budget.http_attempts_used() == 0 {
                             last_error = AiError::Unconfigured(capability.as_str());
@@ -467,6 +469,7 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
                             Some(second) if attempt == 0 && budget.can_attempt() => {
@@ -489,6 +492,7 @@ impl Ai {
                         }
                         let falls_back = error.falls_back();
                         last_error = after_cut_off(cut_off, error);
+                        skipped.failed(&last_error);
                         if !falls_back || !budget.can_attempt() {
                             return Ok(Err(last_error));
                         }
@@ -603,10 +607,7 @@ impl Ai {
                     ))
                     .await?;
                 let slot = match reserved {
-                    Ok(Some(slot)) => {
-                        skipped.asks();
-                        slot
-                    }
+                    Ok(Some(slot)) => slot,
                     Ok(None) => break,
                     Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
                         skipped.add(error);
@@ -641,6 +642,7 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
                             Some(second) if attempt == 0 => {
@@ -659,6 +661,7 @@ impl Ai {
                         }
                         let falls_back = error.falls_back();
                         last_error = after_cut_off(cut_off, error);
+                        skipped.failed(&last_error);
                         if !falls_back {
                             return Ok(Err(last_error));
                         }
@@ -707,10 +710,7 @@ impl Ai {
                 .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref(), request.estimate()))
                 .await?;
             let slot = match reserved {
-                Ok(Some(slot)) => {
-                    skipped.asks();
-                    slot
-                }
+                Ok(Some(slot)) => slot,
                 Ok(None) => continue,
                 Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
                     skipped.add(error);
@@ -731,6 +731,7 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
+                        skipped.failed(&last_error);
                         continue;
                     }
                     self.record_answer(&slot, reply.tokens_in, reply.tokens_out, elapsed)
@@ -750,6 +751,7 @@ impl Ai {
                     }
                     let falls_back = error.falls_back();
                     last_error = error;
+                    skipped.failed(&last_error);
                     if !falls_back {
                         return Ok(Err(last_error));
                     }
@@ -858,7 +860,8 @@ impl Ai {
         };
         let mut limit = None;
         for (index, candidate) in candidates.iter().enumerate() {
-            if candidate.api_key().is_err() {
+            // A connection whose key was refused cannot be counted on.
+            if candidate.status == "invalid" || candidate.api_key().is_err() {
                 continue;
             }
             let whole = requests

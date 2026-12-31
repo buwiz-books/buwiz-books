@@ -775,6 +775,29 @@ async fn the_error_of_an_asked_model_stays_when_the_fallback_does_not_fit(app: A
 }
 
 #[laravel::test]
+async fn a_model_that_does_not_support_the_request_counts_as_not_asked(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-unsupported").await?, "day-unsupported").await?;
+    shop.add_model("gpt-4.1", "5000").await?;
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::OverServerLimit));
+    http.assert_sent_count(1);
+
+    // A model that was asked before it still gives the answer.
+    let shop = Shop::open(&app, &make_user("day-unsupported-two").await?, "day-unsupported-two").await?;
+    shop.add_model("gpt-4.1-nano", "0").await?;
+    shop.add_model("gpt-4.1", "5000").await?;
+    let http = client::fake()
+        .with(
+            "api.openai.com/*",
+            client::sequence().push(503).push(503).push(503).push(400),
+        )
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::Provider(503)));
+    http.assert_sent_count(4);
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_planner_call_asks_the_last_model_that_fits_again(app: Application) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-last").await?, "day-last").await?;
     shop.add_model("gpt-4.1", "5000").await?;
