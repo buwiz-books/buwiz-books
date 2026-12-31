@@ -1116,6 +1116,375 @@ fn other_use_of_cwt_account<'a>(
         .map(|a| a.name.as_str())
 }
 
+fn mapped_account(existing_mappings: &[ExistingMappingRow], mapping: &MappingSpec) -> Option<Uuid> {
+    existing_mappings
+        .iter()
+        .find(|m| m.mapping_type == mapping.mapping_type && m.source_key == mapping.source_key)
+        .map(|m| m.account_id)
+}
+
+/// Collects what the mappings and the tax codes of a business point to.
+fn collect_links(
+    mappings: &[&'static MappingSpec],
+    existing_mappings: &[ExistingMappingRow],
+    existing_tax_codes: &[ExistingTaxCodeRow],
+    existing_accounts: &[ExistingAccountRow],
+) -> LineLinks {
+    let mut links = LineLinks {
+        mapped: mappings
+            .iter()
+            .filter_map(|m| Some((m.account_number, mapped_account(existing_mappings, m)?)))
+            .collect(),
+        tax_codes: HashMap::new(),
+        vat_accounts: Vec::new(),
+    };
+    for (number, code) in PH_BIR_TAX_CODES
+        .iter()
+        .filter_map(|c| Some((c.account_number?, c.code)))
+    {
+        if let Some(id) = existing_tax_codes
+            .iter()
+            .find(|t| t.code == code)
+            .and_then(|t| t.account_id)
+        {
+            links.tax_codes.entry(number).or_default().push(id);
+        }
+    }
+    for mapping in PHILIPPINES_TAX_MAPPINGS
+        .iter()
+        .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number))
+    {
+        if mappings.iter().any(|m| m.source_key == mapping.source_key) {
+            continue;
+        }
+        let number = mapping.account_number;
+        let codes = links.tax_codes.get(number).into_iter().flatten().copied();
+        let vat_line = COMMON_ACCOUNTS.iter().find(|s| s.number == number);
+        let named = existing_accounts
+            .iter()
+            .filter(|a| vat_line.is_some_and(|s| has_line_name(&a.name, s.name)))
+            .map(|a| a.id);
+        let accounts = mapped_account(existing_mappings, mapping)
+            .into_iter()
+            .chain(codes)
+            .chain(named);
+        links.vat_accounts.extend(accounts.map(|id| (number, id)));
+    }
+    links
+}
+
+/// Whether the VAT list leaves the account on the number of VAT-exempt sales as it is and adds no second one.
+fn keeps_exempt_sales_out(preset: CoaPreset, account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
+    preset == CoaPreset::PhilippinesSmb
+        && spec.number == VAT_EXEMPT_SALES_NUMBER
+        && normalize_subtype(account.subtype.as_deref()).as_deref() != Some(spec.subtype)
+        && !is_named_by_a_template(&account.name, spec.number)
+}
+
+/// What the lines of a list decide, collected line by line.
+#[derive(Default)]
+struct LinePlan<'a> {
+    used_numbers: HashSet<String>,
+    will_create: Vec<CoaPresetPlannedCreate>,
+    will_reuse: Vec<CoaPresetPlannedReuse>,
+    conflicts: Vec<CoaPresetConflict>,
+    warnings: Vec<String>,
+    create_specs: Vec<(usize, String)>,
+    resolved_spec_accounts: HashMap<&'static str, PlannedAccountTarget>,
+    explained_numbers: HashSet<&'static str>,
+    /// Accounts that only a mapping or a tax code gives to a line, each with the name of one line that uses it.
+    linked_without_subtype: Vec<(&'a ExistingAccountRow, &'static str)>,
+    explained_subtypes: HashSet<Uuid>,
+}
+
+impl LinePlan<'_> {
+    fn create(&mut self, idx: usize, spec: &AccountSpec, number: String, renumbered_from: Option<String>) {
+        self.used_numbers.insert(number.clone());
+        self.will_create.push(CoaPresetPlannedCreate {
+            name: spec.name.to_string(),
+            account_number: number.clone(),
+            account_type: spec.account_type.to_string(),
+            subtype: Some(spec.subtype.to_string()),
+            renumbered_from,
+            synthesized_for: None,
+        });
+        self.create_specs.push((idx, number.clone()));
+        self.resolved_spec_accounts
+            .insert(spec.number, PlannedAccountTarget::NewNumber(number));
+    }
+}
+
+/// What every line of a list reads to decide on its account.
+struct LineContext<'a> {
+    preset: CoaPreset,
+    on_conflict: &'a str,
+    mappings: &'a [&'static MappingSpec],
+    preset_codes: &'a [&'static TaxCodeSpec],
+    existing_mappings: &'a [ExistingMappingRow],
+    existing_tax_codes: &'a [ExistingTaxCodeRow],
+    by_number: &'a HashMap<&'a str, &'a ExistingAccountRow>,
+    assigned: &'a HashMap<&'static str, LineAccount<'a>>,
+    withheld_hint: &'static str,
+}
+
+impl<'a> LineContext<'a> {
+    /// Decides for one line: use an account, leave the line out, give it another number, skip it or refuse the list.
+    fn plan_line(&self, idx: usize, spec: &AccountSpec, plan: &mut LinePlan<'a>) -> laravel::Result<()> {
+        if let Some(line) = self.assigned.get(spec.number) {
+            self.use_account(spec, line, plan);
+        } else if let Some(existing) = self.by_number.get(spec.number) {
+            self.plan_taken_number(idx, spec, existing, plan)?;
+        } else {
+            plan.create(idx, spec, spec.number.to_string(), None);
+        }
+        Ok(())
+    }
+
+    fn use_account(&self, spec: &AccountSpec, line: &LineAccount<'a>, plan: &mut LinePlan<'a>) {
+        let &LineAccount {
+            account: existing,
+            matched_by,
+        } = line;
+        let lacks_subtype = lacks_subtype(existing);
+        let has_another_use = has_other_use(existing, spec.name, spec.subtype);
+        let other_use = matched_by == "number" && has_another_use;
+        if existing.is_active && lacks_subtype && matched_by == "link" {
+            match plan
+                .linked_without_subtype
+                .iter_mut()
+                .find(|(a, _)| a.id == existing.id)
+            {
+                Some(entry) if existing.account_number == spec.number => entry.1 = spec.name,
+                Some(_) => {}
+                None => plan.linked_without_subtype.push((existing, spec.name)),
+            }
+        }
+        let is_unrelated = lacks_subtype && other_use;
+        let is_counted = plan
+            .will_reuse
+            .iter()
+            .any(|r: &CoaPresetPlannedReuse| r.account_number.as_ref() == Some(&existing.account_number));
+        if existing.is_active && !is_unrelated && !is_counted {
+            plan.will_reuse.push(CoaPresetPlannedReuse {
+                name: existing.name.clone(),
+                account_number: Some(existing.account_number.clone()),
+                matched_by: matched_by.into(),
+            });
+        }
+        let has_a_free_number = matched_by == "number" && keeps_exempt_sales_out(self.preset, existing, spec);
+        if has_a_free_number {
+            plan.warnings.push(format!(
+                "{} {} stays as it is, so {} is not added.",
+                existing.account_number, existing.name, spec.name
+            ));
+        }
+        if !existing.is_active && !is_unrelated {
+            let warning = self.without_account(
+                spec,
+                format!(
+                    "{} {} is deactivated. Activate it to use it.",
+                    existing.account_number, existing.name
+                ),
+            );
+            if !plan.warnings.contains(&warning) {
+                plan.warnings.push(warning);
+            }
+            plan.explained_numbers.insert(spec.number);
+            return;
+        } else if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_another_use {
+            plan.warnings.push(format!(
+                "{} ({}) is not marked as percentage tax withheld.{}",
+                existing.name, existing.account_number, self.withheld_hint
+            ));
+        } else if spec.number != CWT_ACCOUNT_NUMBER && is_unrelated {
+            if !has_a_free_number {
+                let sentence = format!(
+                    "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+                    existing.name, existing.account_number, spec.name
+                );
+                plan.warnings.push(self.without_account(spec, sentence));
+                plan.explained_subtypes.insert(existing.id);
+            }
+            plan.explained_numbers.insert(spec.number);
+            return;
+        }
+        plan.resolved_spec_accounts
+            .insert(spec.number, PlannedAccountTarget::Existing(existing.id));
+    }
+
+    fn plan_taken_number(
+        &self,
+        idx: usize,
+        spec: &AccountSpec,
+        existing: &ExistingAccountRow,
+        plan: &mut LinePlan<'a>,
+    ) -> laravel::Result<()> {
+        let has_name_advice = self.has_name_advice(spec);
+        let same_type = existing.account_type == spec.account_type;
+        let stays = same_type && keeps_exempt_sales_out(self.preset, existing, spec);
+        match self.on_conflict {
+            mode if !self.links_a_new_account(spec.number)
+                && (mode == "renumber" || stays || (mode == "skip" && same_type)) =>
+            {
+                let mut sentence = if stays {
+                    format!(
+                        "{} {} stays as it is, so {} is not added.",
+                        existing.account_number, existing.name, spec.name
+                    )
+                } else {
+                    format!(
+                        "{} is left out: {} is used by {}.",
+                        spec.name, spec.number, existing.name
+                    )
+                };
+                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER {
+                    sentence.push_str(self.withheld_hint);
+                }
+                plan.warnings.push(self.without_account(spec, sentence));
+                plan.explained_numbers.insert(spec.number);
+            }
+            "renumber" => {
+                self.renumber(idx, spec, existing, plan);
+            }
+            "skip" if has_name_advice || same_type => {
+                let sentence = format!(
+                    "Skipped {}: number {} is already used by {}. It gets no account and no category mapping.",
+                    spec.name, spec.number, existing.name
+                );
+                plan.warnings.push(self.without_account(spec, sentence));
+                plan.explained_numbers.insert(spec.number);
+            }
+            "skip" => {
+                let sentence = format!(
+                    "Skipped {} ({}): account number {} is already used by {}.",
+                    spec.name, spec.account_type, spec.number, existing.account_type
+                );
+                plan.warnings.push(self.without_account(spec, sentence));
+            }
+            _ => {
+                return Err(laravel::Error::msg(format!(
+                    "Account number {} conflicts with existing {} account '{}'",
+                    spec.number, existing.account_type, existing.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn renumber(&self, idx: usize, spec: &AccountSpec, existing: &ExistingAccountRow, plan: &mut LinePlan<'a>) {
+        let same_type = existing.account_type == spec.account_type;
+        if !same_type {
+            plan.conflicts.push(CoaPresetConflict {
+                account_number: spec.number.to_string(),
+                existing_account_type: existing.account_type.clone(),
+                preset_account_type: spec.account_type.to_string(),
+            });
+        }
+        let new_num = allocate_non_conflicting_number(spec.number, &mut plan.used_numbers);
+        if same_type && !self.has_name_advice(spec) {
+            plan.warnings.push(format!(
+                "{} gets the number {new_num}: {} is used by {}.",
+                spec.name, spec.number, existing.name
+            ));
+        } else if same_type {
+            let is_used_by_another = self.assigned.values().any(|line| line.account.id == existing.id);
+            let (reason, hint) = if !existing.is_active {
+                ("deactivated".into(), String::new())
+            } else if is_used_by_another {
+                ("another account of the template".into(), String::new())
+            } else if is_another_kind(existing, spec) {
+                (format!("not {} from the template", spec.name), String::new())
+            } else {
+                (
+                    format!("not {} from the template", spec.name),
+                    format!(
+                        " To use {} instead, rename it to \"{}\" first.",
+                        existing.name, spec.name
+                    ),
+                )
+            };
+            plan.warnings.push(format!(
+                "{} ({}) is {reason}, so {} gets the number {new_num}.{hint}",
+                existing.name, existing.account_number, spec.name
+            ));
+        }
+        plan.create(idx, spec, new_num, Some(spec.number.to_string()));
+    }
+
+    /// The account on a tax-payable number can belong to VAT, so its sentence gives no advice to rename it.
+    fn has_name_advice(&self, spec: &AccountSpec) -> bool {
+        is_strict_line(self.preset, spec.number) && !TAX_PAYABLE_NUMBERS.contains(&spec.number)
+    }
+
+    fn has_no_account(&self, code: &TaxCodeSpec) -> bool {
+        self.existing_tax_codes
+            .iter()
+            .all(|t| t.code != code.code || t.account_id.is_none())
+    }
+
+    fn links_a_new_account(&self, number: &str) -> bool {
+        self.mappings
+            .iter()
+            .any(|m| m.account_number == number && mapped_account(self.existing_mappings, m).is_none())
+            || self
+                .preset_codes
+                .iter()
+                .any(|c| c.account_number == Some(number) && self.has_no_account(c))
+    }
+
+    /// The sentence for a line that gets no account also names the tax codes that stay without one.
+    fn without_account(&self, spec: &AccountSpec, sentence: String) -> String {
+        let codes: Vec<&str> = self
+            .preset_codes
+            .iter()
+            .filter(|c| c.account_number == Some(spec.number) && self.has_no_account(c))
+            .map(|c| c.code)
+            .collect();
+        if codes.is_empty() {
+            sentence
+        } else {
+            format!("{sentence} Tax codes without an account: {}.", codes.join(", "))
+        }
+    }
+}
+
+/// The tax codes of the list that the business has without an account, each with the account of its line.
+fn plan_tax_code_links(
+    preset_codes: &[&'static TaxCodeSpec],
+    existing_tax_codes: &[ExistingTaxCodeRow],
+    specs: &[AccountSpec],
+    resolved_spec_accounts: &HashMap<&'static str, PlannedAccountTarget>,
+    existing_accounts: &[ExistingAccountRow],
+) -> Vec<CoaPresetPlannedTaxCodeLink> {
+    preset_codes
+        .iter()
+        .filter(|code| {
+            existing_tax_codes
+                .iter()
+                .any(|t| t.code == code.code && t.account_id.is_none())
+        })
+        .filter_map(|code| {
+            let number = code.account_number?;
+            let (account_number, account_name) = match resolved_spec_accounts.get(number)? {
+                PlannedAccountTarget::Existing(id) => {
+                    let account = existing_accounts.iter().find(|a| a.id == *id)?;
+                    (account.account_number.clone(), account.name.clone())
+                }
+                PlannedAccountTarget::NewNumber(new_number) => {
+                    let spec = specs.iter().find(|s| s.number == number)?;
+                    (new_number.clone(), spec.name.to_string())
+                }
+            };
+            Some(CoaPresetPlannedTaxCodeLink {
+                code: code.code.to_string(),
+                name: code.name.to_string(),
+                account_number,
+                account_name,
+            })
+        })
+        .collect()
+}
+
 async fn build_preset_plan(
     workspace_id: Uuid,
     preset: CoaPreset,
@@ -1156,61 +1525,9 @@ async fn build_preset_plan(
     .select_as()
     .await?;
 
-    let mut used_numbers: HashSet<String> = existing_accounts.iter().map(|a| a.account_number.clone()).collect();
-    let mapped_account = |mapping: &MappingSpec| {
-        existing_mappings
-            .iter()
-            .find(|m| m.mapping_type == mapping.mapping_type && m.source_key == mapping.source_key)
-            .map(|m| m.account_id)
-    };
-
-    let mut will_create = Vec::new();
-    let mut will_reuse = Vec::new();
-    let mut conflicts = Vec::new();
-    let mut warnings = Vec::new();
-    let mut create_specs = Vec::new();
-    let mut resolved_spec_accounts: HashMap<&'static str, PlannedAccountTarget> = HashMap::new();
-    let mut explained_numbers: HashSet<&'static str> = HashSet::new();
-
     let mappings = preset_mappings(preset);
 
-    let mut links = LineLinks {
-        mapped: mappings
-            .iter()
-            .filter_map(|m| Some((m.account_number, mapped_account(m)?)))
-            .collect(),
-        tax_codes: HashMap::new(),
-        vat_accounts: Vec::new(),
-    };
-    for (number, code) in PH_BIR_TAX_CODES
-        .iter()
-        .filter_map(|c| Some((c.account_number?, c.code)))
-    {
-        if let Some(id) = existing_tax_codes
-            .iter()
-            .find(|t| t.code == code)
-            .and_then(|t| t.account_id)
-        {
-            links.tax_codes.entry(number).or_default().push(id);
-        }
-    }
-    for mapping in PHILIPPINES_TAX_MAPPINGS
-        .iter()
-        .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number))
-    {
-        if mappings.iter().any(|m| m.source_key == mapping.source_key) {
-            continue;
-        }
-        let number = mapping.account_number;
-        let codes = links.tax_codes.get(number).into_iter().flatten().copied();
-        let vat_line = COMMON_ACCOUNTS.iter().find(|s| s.number == number);
-        let named = existing_accounts
-            .iter()
-            .filter(|a| vat_line.is_some_and(|s| has_line_name(&a.name, s.name)))
-            .map(|a| a.id);
-        let accounts = mapped_account(mapping).into_iter().chain(codes).chain(named);
-        links.vat_accounts.extend(accounts.map(|id| (number, id)));
-    }
+    let links = collect_links(&mappings, &existing_mappings, &existing_tax_codes, &existing_accounts);
 
     // Every line judges an account with the subtype that this plan gives it, so that applying the list again decides the
     // same.
@@ -1226,38 +1543,6 @@ async fn build_preset_plan(
         .collect();
 
     let preset_codes = preset_tax_codes(preset);
-    let has_no_account = |code: &TaxCodeSpec| {
-        existing_tax_codes
-            .iter()
-            .all(|t| t.code != code.code || t.account_id.is_none())
-    };
-    let links_a_new_account = |number: &str| {
-        mappings
-            .iter()
-            .any(|m| m.account_number == number && mapped_account(m).is_none())
-            || preset_codes
-                .iter()
-                .any(|c| c.account_number == Some(number) && has_no_account(c))
-    };
-    let keeps_exempt_sales_out = |account: &ExistingAccountRow, spec: &AccountSpec| {
-        preset == CoaPreset::PhilippinesSmb
-            && spec.number == VAT_EXEMPT_SALES_NUMBER
-            && normalize_subtype(account.subtype.as_deref()).as_deref() != Some(spec.subtype)
-            && !is_named_by_a_template(&account.name, spec.number)
-    };
-    // The sentence for a line that gets no account also names the tax codes that stay without one.
-    let without_account = |spec: &AccountSpec, sentence: String| {
-        let codes: Vec<&str> = preset_codes
-            .iter()
-            .filter(|c| c.account_number == Some(spec.number) && has_no_account(c))
-            .map(|c| c.code)
-            .collect();
-        if codes.is_empty() {
-            sentence
-        } else {
-            format!("{sentence} Tax codes without an account: {}.", codes.join(", "))
-        }
-    };
     let withheld_hint = if existing_accounts.iter().any(|a| {
         a.is_active
             && a.account_type == "asset"
@@ -1268,189 +1553,36 @@ async fn build_preset_plan(
         PERCENTAGE_TAX_WITHHELD_HINT
     };
     let assigned = assign_accounts(preset, &specs, &links, &existing_accounts);
-    // Accounts that only a mapping or a tax code gives to a line, each with the name of one line that uses it.
-    let mut linked_without_subtype: Vec<(&ExistingAccountRow, &str)> = Vec::new();
-    let mut explained_subtypes: HashSet<Uuid> = HashSet::new();
-
+    let context = LineContext {
+        preset,
+        on_conflict,
+        mappings: &mappings,
+        preset_codes: &preset_codes,
+        existing_mappings: &existing_mappings,
+        existing_tax_codes: &existing_tax_codes,
+        by_number: &by_number,
+        assigned: &assigned,
+        withheld_hint,
+    };
+    let mut lines = LinePlan {
+        used_numbers: existing_accounts.iter().map(|a| a.account_number.clone()).collect(),
+        ..LinePlan::default()
+    };
     for (idx, spec) in specs.iter().enumerate() {
-        // The account on a tax-payable number can belong to VAT, so its sentence gives no advice to rename it.
-        let has_name_advice = is_strict_line(preset, spec.number) && !TAX_PAYABLE_NUMBERS.contains(&spec.number);
-        if let Some(&LineAccount {
-            account: existing,
-            matched_by,
-        }) = assigned.get(spec.number)
-        {
-            let lacks_subtype = lacks_subtype(existing);
-            let has_another_use = has_other_use(existing, spec.name, spec.subtype);
-            let other_use = matched_by == "number" && has_another_use;
-            if existing.is_active && lacks_subtype && matched_by == "link" {
-                match linked_without_subtype.iter_mut().find(|(a, _)| a.id == existing.id) {
-                    Some(entry) if existing.account_number == spec.number => entry.1 = spec.name,
-                    Some(_) => {}
-                    None => linked_without_subtype.push((existing, spec.name)),
-                }
-            }
-            let is_unrelated = lacks_subtype && other_use;
-            let is_counted = will_reuse
-                .iter()
-                .any(|r: &CoaPresetPlannedReuse| r.account_number.as_ref() == Some(&existing.account_number));
-            if existing.is_active && !is_unrelated && !is_counted {
-                will_reuse.push(CoaPresetPlannedReuse {
-                    name: existing.name.clone(),
-                    account_number: Some(existing.account_number.clone()),
-                    matched_by: matched_by.into(),
-                });
-            }
-            let has_a_free_number = matched_by == "number" && keeps_exempt_sales_out(existing, spec);
-            if has_a_free_number {
-                warnings.push(format!(
-                    "{} {} stays as it is, so {} is not added.",
-                    existing.account_number, existing.name, spec.name
-                ));
-            }
-            if !existing.is_active && !is_unrelated {
-                let warning = without_account(
-                    spec,
-                    format!(
-                        "{} {} is deactivated. Activate it to use it.",
-                        existing.account_number, existing.name
-                    ),
-                );
-                if !warnings.contains(&warning) {
-                    warnings.push(warning);
-                }
-                explained_numbers.insert(spec.number);
-                continue;
-            } else if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && has_another_use {
-                warnings.push(format!(
-                    "{} ({}) is not marked as percentage tax withheld.{withheld_hint}",
-                    existing.name, existing.account_number
-                ));
-            } else if spec.number != CWT_ACCOUNT_NUMBER && is_unrelated {
-                if !has_a_free_number {
-                    let sentence = format!(
-                        "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
-                        existing.name, existing.account_number, spec.name
-                    );
-                    warnings.push(without_account(spec, sentence));
-                    explained_subtypes.insert(existing.id);
-                }
-                explained_numbers.insert(spec.number);
-                continue;
-            }
-            resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
-            continue;
-        }
-        match by_number.get(spec.number) {
-            Some(existing) => {
-                let same_type = existing.account_type == spec.account_type;
-                let stays = same_type && keeps_exempt_sales_out(existing, spec);
-                match on_conflict {
-                    mode if !links_a_new_account(spec.number)
-                        && (mode == "renumber" || stays || (mode == "skip" && same_type)) =>
-                    {
-                        let mut sentence = if stays {
-                            format!(
-                                "{} {} stays as it is, so {} is not added.",
-                                existing.account_number, existing.name, spec.name
-                            )
-                        } else {
-                            format!(
-                                "{} is left out: {} is used by {}.",
-                                spec.name, spec.number, existing.name
-                            )
-                        };
-                        if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER {
-                            sentence.push_str(withheld_hint);
-                        }
-                        warnings.push(without_account(spec, sentence));
-                        explained_numbers.insert(spec.number);
-                    }
-                    "renumber" => {
-                        if !same_type {
-                            conflicts.push(CoaPresetConflict {
-                                account_number: spec.number.to_string(),
-                                existing_account_type: existing.account_type.clone(),
-                                preset_account_type: spec.account_type.to_string(),
-                            });
-                        }
-                        let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
-                        if same_type && !has_name_advice {
-                            warnings.push(format!(
-                                "{} gets the number {new_num}: {} is used by {}.",
-                                spec.name, spec.number, existing.name
-                            ));
-                        } else if same_type {
-                            let is_used_by_another = assigned.values().any(|line| line.account.id == existing.id);
-                            let (reason, hint) = if !existing.is_active {
-                                ("deactivated".into(), String::new())
-                            } else if is_used_by_another {
-                                ("another account of the template".into(), String::new())
-                            } else if is_another_kind(existing, spec) {
-                                (format!("not {} from the template", spec.name), String::new())
-                            } else {
-                                (
-                                    format!("not {} from the template", spec.name),
-                                    format!(
-                                        " To use {} instead, rename it to \"{}\" first.",
-                                        existing.name, spec.name
-                                    ),
-                                )
-                            };
-                            warnings.push(format!(
-                                "{} ({}) is {reason}, so {} gets the number {new_num}.{hint}",
-                                existing.name, existing.account_number, spec.name
-                            ));
-                        }
-                        will_create.push(CoaPresetPlannedCreate {
-                            name: spec.name.to_string(),
-                            account_number: new_num.clone(),
-                            account_type: spec.account_type.to_string(),
-                            subtype: Some(spec.subtype.to_string()),
-                            renumbered_from: Some(spec.number.to_string()),
-                            synthesized_for: None,
-                        });
-                        create_specs.push((idx, new_num.clone()));
-                        resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(new_num));
-                    }
-                    "skip" if has_name_advice || same_type => {
-                        let sentence = format!(
-                            "Skipped {}: number {} is already used by {}. It gets no account and no category mapping.",
-                            spec.name, spec.number, existing.name
-                        );
-                        warnings.push(without_account(spec, sentence));
-                        explained_numbers.insert(spec.number);
-                    }
-                    "skip" => {
-                        let sentence = format!(
-                            "Skipped {} ({}): account number {} is already used by {}.",
-                            spec.name, spec.account_type, spec.number, existing.account_type
-                        );
-                        warnings.push(without_account(spec, sentence));
-                    }
-                    _ => {
-                        return Err(laravel::Error::msg(format!(
-                            "Account number {} conflicts with existing {} account '{}'",
-                            spec.number, existing.account_type, existing.name
-                        )));
-                    }
-                }
-            }
-            None => {
-                used_numbers.insert(spec.number.to_string());
-                will_create.push(CoaPresetPlannedCreate {
-                    name: spec.name.to_string(),
-                    account_number: spec.number.to_string(),
-                    account_type: spec.account_type.to_string(),
-                    subtype: Some(spec.subtype.to_string()),
-                    renumbered_from: None,
-                    synthesized_for: None,
-                });
-                create_specs.push((idx, spec.number.to_string()));
-                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(spec.number.to_string()));
-            }
-        }
+        context.plan_line(idx, spec, &mut lines)?;
     }
+    let LinePlan {
+        will_create,
+        will_reuse,
+        conflicts,
+        mut warnings,
+        create_specs,
+        resolved_spec_accounts,
+        explained_numbers,
+        linked_without_subtype,
+        explained_subtypes,
+        ..
+    } = lines;
 
     for (account, line_name) in linked_without_subtype {
         if !explained_subtypes.contains(&account.id) {
@@ -1466,13 +1598,15 @@ async fn build_preset_plan(
     if preset.is_without_vat() {
         keeps_existing_mappings += PHILIPPINES_TAX_MAPPINGS
             .iter()
-            .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number) && mapped_account(m).is_some())
+            .filter(|m| {
+                VAT_ACCOUNT_NUMBERS.contains(&m.account_number) && mapped_account(&existing_mappings, m).is_some()
+            })
             .count();
     }
     let mut mappings_to_write = Vec::new();
 
     for &mapping in &mappings {
-        if mapped_account(mapping).is_some() {
+        if mapped_account(&existing_mappings, mapping).is_some() {
             keeps_existing_mappings += 1;
         } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {
             warnings.push(format!(
@@ -1518,7 +1652,7 @@ async fn build_preset_plan(
             .get(number)
             .copied()
             .filter(|a| a.is_active && a.account_type == "revenue")
-            .filter(|a| line.is_none_or(|line| !keeps_exempt_sales_out(a, line)));
+            .filter(|a| line.is_none_or(|line| !keeps_exempt_sales_out(preset, a, line)));
         let on_another_number = match resolved_spec_accounts.get(number) {
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts
                 .iter()
@@ -1542,33 +1676,13 @@ async fn build_preset_plan(
             name: spec.name.to_string(),
         })
         .collect();
-    let will_link_tax_codes: Vec<CoaPresetPlannedTaxCodeLink> = preset_codes
-        .iter()
-        .filter(|code| {
-            existing_tax_codes
-                .iter()
-                .any(|t| t.code == code.code && t.account_id.is_none())
-        })
-        .filter_map(|code| {
-            let number = code.account_number?;
-            let (account_number, account_name) = match resolved_spec_accounts.get(number)? {
-                PlannedAccountTarget::Existing(id) => {
-                    let account = existing_accounts.iter().find(|a| a.id == *id)?;
-                    (account.account_number.clone(), account.name.clone())
-                }
-                PlannedAccountTarget::NewNumber(new_number) => {
-                    let spec = specs.iter().find(|s| s.number == number)?;
-                    (new_number.clone(), spec.name.to_string())
-                }
-            };
-            Some(CoaPresetPlannedTaxCodeLink {
-                code: code.code.to_string(),
-                name: code.name.to_string(),
-                account_number,
-                account_name,
-            })
-        })
-        .collect();
+    let will_link_tax_codes = plan_tax_code_links(
+        &preset_codes,
+        &existing_tax_codes,
+        &specs,
+        &resolved_spec_accounts,
+        &existing_accounts,
+    );
     let kept_vat_codes: Vec<&str> = existing_tax_codes
         .iter()
         .filter(|t| t.is_active && t.tax_type == "vat")
