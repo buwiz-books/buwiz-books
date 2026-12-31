@@ -757,7 +757,7 @@ async fn a_template_maps_an_account_with_another_name_only_when_its_subtype_is_t
     assert_eq!(
         preview["warnings"],
         json!([
-            "Supplies (12000) is not Input VAT Receivable from the template, so Input VAT Receivable gets the number 12001.",
+            "Supplies (12000) is not Input VAT Receivable from the template, so Input VAT Receivable gets the number 12001. To use Supplies instead, rename it to \"Input VAT Receivable\" first.",
             "Land (10100) is not Cash on Hand from the template, so it gets no category mapping.",
             "SSS Payable (21200) is not Expanded Withholding Tax Payable from the template, so it gets no category mapping."
         ])
@@ -1074,7 +1074,7 @@ async fn the_owners_draw_gets_a_free_number_when_another_account_has_its_number(
     assert_eq!(
         preview["warnings"],
         json!([
-            "Partner B Capital (30300) is not Owner's Draw from the template, so Owner's Draw gets the number 30302."
+            "Partner B Capital (30300) is not Owner's Draw from the template, so Owner's Draw gets the number 30302. To use Partner B Capital instead, rename it to \"Owner's Draw\" first."
         ])
     );
     apply_preset(&app, &owner, slug, &preview).await;
@@ -1525,6 +1525,78 @@ async fn the_name_owners_draw_comes_before_the_subtype(app: Application) -> lara
     assert_eq!(
         mapped_number(&stored_mappings(slug).await?, "core:owner_draw"),
         Some("39000")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn one_account_is_never_two_accounts_of_the_list(app: Application) -> laravel::Result<()> {
+    let preset = "philippines_smb";
+    let slug = "draw-on-capital";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Owner's Draw", "account_number": "30100", "account_type": "equity", "subtype": "owners_equity" },
+        { "name": "Output VAT Payable", "account_number": "21200", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, preset).await?;
+    for account in ["30300 Owner's Draw", "21100 Output VAT Payable"] {
+        assert!(added.iter().any(|a| a == account), "{account}: {added:?}");
+    }
+    let mappings = stored_mappings(slug).await?;
+    for (key, number) in [
+        ("core:owner_equity", "30100"),
+        ("core:owner_draw", "30300"),
+        ("tax:withholding_tax_payable", "21200"),
+        ("tax:output_vat", "21100"),
+    ] {
+        assert_eq!(mapped_number(&mappings, key), Some(number), "{key}");
+    }
+
+    let slug = "mapped-to-withholding";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    map_account(slug, "withholding_tax_payable", "21100").await?;
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert!(
+        warns_about(
+            &preview,
+            "Output VAT Payable (21100) is another account of the template, so Output VAT Payable gets the number 21101."
+        ),
+        "{preview}"
+    );
+    accounts_added_by(&app, &owner, slug, preset).await?;
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:withholding_tax_payable"), Some("21100"));
+    assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21101"));
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_says_how_to_keep_an_account_with_a_similar_name(app: Application) -> laravel::Result<()> {
+    let slug = "vat-payable";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "VAT Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "VAT Payable (21100) is not Output VAT Payable from the template, so Output VAT Payable gets the number 21101. To use VAT Payable instead, rename it to \"Output VAT Payable\" first."
+        ])
+    );
+
+    rename_account(slug, "21100", "Output VAT Payable").await?;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().all(|account| !account.contains("Output VAT")), "{added:?}");
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
+        Some("21100")
     );
     Ok(())
 }

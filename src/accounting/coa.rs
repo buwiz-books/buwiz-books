@@ -834,13 +834,19 @@ fn comparable_name(name: &str) -> String {
 }
 
 /// The active account that is the one of the template. Its own name counts on any number, a name from another template
-/// only on the number itself, and for what the owner takes also the only account with that subtype.
-fn find_strict_account<'a>(spec: &AccountSpec, accounts: &'a [ExistingAccountRow]) -> Option<&'a ExistingAccountRow> {
+/// only on the number itself, and for what the owner takes also the only account with that subtype. An account that is
+/// taken by another line of the template never counts.
+fn find_strict_account<'a>(
+    spec: &AccountSpec,
+    accounts: &'a [ExistingAccountRow],
+    is_taken: impl Fn(&ExistingAccountRow) -> bool,
+) -> Option<&'a ExistingAccountRow> {
     let active: Vec<&ExistingAccountRow> = accounts
         .iter()
         .filter(|a| a.is_active && a.account_type == spec.account_type)
         .collect();
-    let on_number = active.iter().find(|a| a.account_number == spec.number);
+    let free: Vec<&ExistingAccountRow> = active.iter().copied().filter(|a| !is_taken(a)).collect();
+    let on_number = free.iter().find(|a| a.account_number == spec.number);
     let has_own_name = |a: &ExistingAccountRow| comparable_name(&a.name) == comparable_name(spec.name);
     let has_name_of_a_template = |a: &ExistingAccountRow| {
         CoaPreset::ALL
@@ -853,11 +859,11 @@ fn find_strict_account<'a>(spec: &AccountSpec, accounts: &'a [ExistingAccountRow
             .iter()
             .filter(|a| normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw"));
         let first = draws.next()?;
-        (spec.subtype == "owner_draw" && draws.next().is_none()).then_some(first)
+        (spec.subtype == "owner_draw" && draws.next().is_none() && !is_taken(first)).then_some(first)
     };
     on_number
         .filter(|a| has_own_name(a))
-        .or_else(|| active.iter().find(|a| has_own_name(a)))
+        .or_else(|| free.iter().find(|a| has_own_name(a)))
         .or_else(|| on_number.filter(|a| has_name_of_a_template(a)))
         .or_else(only_draw)
         .copied()
@@ -964,8 +970,17 @@ async fn build_preset_plan(
             continue;
         }
         let is_strict = strict_mapping.is_some();
+        let is_taken = |account: &ExistingAccountRow| {
+            specs.iter().any(|s| {
+                s.number != spec.number
+                    && s.account_type == account.account_type
+                    && (s.number == account.account_number || comparable_name(s.name) == comparable_name(&account.name))
+            }) || mappings
+                .iter()
+                .any(|m| m.account_number != spec.number && mapped_account(m) == Some(account.id))
+        };
         let named = if is_strict {
-            find_strict_account(spec, &existing_accounts)
+            find_strict_account(spec, &existing_accounts, is_taken)
         } else {
             by_name_and_type
                 .get(&(spec.name.to_lowercase(), spec.account_type))
@@ -1039,13 +1054,21 @@ async fn build_preset_plan(
                     "renumber" => {
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
                         if same_type {
-                            let reason = if existing.is_active {
-                                format!("not {} from the template", spec.name)
+                            let (reason, hint) = if !existing.is_active {
+                                ("deactivated".into(), String::new())
+                            } else if is_taken(existing) {
+                                ("another account of the template".into(), String::new())
                             } else {
-                                "deactivated".into()
+                                (
+                                    format!("not {} from the template", spec.name),
+                                    format!(
+                                        " To use {} instead, rename it to \"{}\" first.",
+                                        existing.name, spec.name
+                                    ),
+                                )
                             };
                             warnings.push(format!(
-                                "{} ({}) is {reason}, so {} gets the number {new_num}.",
+                                "{} ({}) is {reason}, so {} gets the number {new_num}.{hint}",
                                 existing.name, existing.account_number, spec.name
                             ));
                         }
