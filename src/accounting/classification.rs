@@ -563,6 +563,7 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
         AiError::Truncated => "the reply was cut off",
         AiError::Refused => "the model declined",
         AiError::DailyLimit | AiError::ServerLimit => "the AI has used its money for today",
+        AiError::OverDailyLimit | AiError::OverServerLimit => "this is more than the AI may cost in one day",
         AiError::NoPrice => "the models have no prices",
         other => other.class(),
     };
@@ -573,6 +574,8 @@ fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
             AiError::Budget => "budget_exhausted",
             AiError::DailyLimit => "ai_daily_limit",
             AiError::ServerLimit => "ai_server_limit",
+            AiError::OverDailyLimit => "ai_over_daily_limit",
+            AiError::OverServerLimit => "ai_over_server_limit",
             AiError::NoPrice => "ai_no_price",
             AiError::Auth => "provider_auth",
             AiError::KeyUnreadable => "provider_key_unreadable",
@@ -670,10 +673,7 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
-                if matches!(
-                    native_error,
-                    AiError::Budget | AiError::DailyLimit | AiError::ServerLimit | AiError::TurnedOff
-                ) {
+                if native_error.is_day_limit() || matches!(native_error, AiError::Budget | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }
@@ -708,7 +708,9 @@ pub async fn classify_bank_import_rows(
                     }
                     Ok(Err(structured_error)) => {
                         structured_path.record(Some(&structured_error));
-                        let error = if matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported) {
+                        let error = if structured_error.is_day_limit()
+                            || matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported)
+                        {
                             structured_error
                         } else {
                             native_error.clone()

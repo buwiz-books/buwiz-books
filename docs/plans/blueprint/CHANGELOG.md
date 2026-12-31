@@ -2,6 +2,10 @@
 
 Newest first. One line for each change: what changed, in which file, and why. A choice between options also gets a row in [decisions.md](decisions.md).
 
+## 2026-12-31
+
+- A picture counts as 25,000 tokens in the estimate of an AI call, not 5,000, so that the estimate of a page is not far below what it costs: [steps/step-1.md](steps/step-1.md#11-what-the-ai-may-cost-in-one-day).
+
 ## 2026-12-25
 
 - **The plan is written into this folder** (BP-20). It carries what the pictures and the notes of 2026-12-23 and 2026-12-24 say: the engine first, six steps, step 1 as 15 pull requests.

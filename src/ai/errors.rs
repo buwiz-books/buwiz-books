@@ -33,6 +33,14 @@ pub enum AiError {
     #[error("The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow")]
     ServerLimit,
     #[error(
+        "This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes"
+    )]
+    OverDailyLimit,
+    #[error(
+        "This is more than the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes"
+    )]
+    OverServerLimit,
+    #[error(
         "This workspace has a money limit for AI, and no model for this has both token prices. Add them in the AI settings"
     )]
     NoPrice,
@@ -60,24 +68,28 @@ impl AiError {
             Self::Budget => "budget",
             Self::DailyLimit => "daily_limit",
             Self::ServerLimit => "server_limit",
+            Self::OverDailyLimit => "over_daily_limit",
+            Self::OverServerLimit => "over_server_limit",
             Self::NoPrice => "no_price",
             Self::InTransaction => "in_transaction",
             Self::Provider(_) => "provider",
         }
     }
 
+    /// The classes of the errors that a limit for one day gives.
+    pub const DAY_LIMITS: [&str; 4] = ["daily_limit", "server_limit", "over_daily_limit", "over_server_limit"];
+
+    pub fn is_day_limit(&self) -> bool {
+        Self::DAY_LIMITS.contains(&self.class())
+    }
+
     /// Whether the next model in the fallback chain is worth trying.
     pub fn falls_back(&self) -> bool {
-        !matches!(
-            self,
-            Self::Unconfigured(_)
-                | Self::TurnedOff
-                | Self::Budget
-                | Self::DailyLimit
-                | Self::ServerLimit
-                | Self::NoPrice
-                | Self::InTransaction
-        )
+        !self.is_day_limit()
+            && !matches!(
+                self,
+                Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
+            )
     }
 
     pub(crate) fn from_status(status: u16) -> Self {

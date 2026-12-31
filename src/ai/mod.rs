@@ -817,6 +817,7 @@ impl Ai {
             workspace_id: self.workspace_id,
             error,
             http_attempts: slot.attempts.sent(),
+            billable_attempts: slot.attempts.billable(),
             tokens_in,
             tokens_out,
             latency_ms,

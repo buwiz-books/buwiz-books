@@ -112,8 +112,18 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
     embeddings: { label: 'Embeddings', hint: 'Similarity search', verifiable: false },
 };
 
-export const AI_DAY_IS_USED =
+const AI_DAY_IS_USED =
     'The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow.';
+
+/** The texts of the limits for one day, for the business and for the whole server. */
+export const AI_DAY_LIMITS: Record<string, string> = {
+    daily_limit: AI_DAY_IS_USED,
+    server_limit: AI_DAY_IS_USED,
+    over_daily_limit:
+        'This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes.',
+    over_server_limit:
+        'This is more than the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes.',
+};
 
 export const AI_ERROR_MESSAGES: Record<string, string> = {
     unconfigured: 'No AI model is set up for this.',
@@ -127,8 +137,7 @@ export const AI_ERROR_MESSAGES: Record<string, string> = {
     unsupported: 'This provider does not list its models. Add model IDs by hand.',
     schema_invalid: 'The provider answered in an unexpected format.',
     budget: 'The workspace monthly AI limit has been reached.',
-    daily_limit: AI_DAY_IS_USED,
-    server_limit: AI_DAY_IS_USED,
+    ...AI_DAY_LIMITS,
     no_price: 'This model has no price yet. Add both token prices first.',
     provider: 'The provider returned an error.',
     wrong_answer: 'The model answered, but got the check wrong.',

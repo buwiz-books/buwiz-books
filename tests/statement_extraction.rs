@@ -1317,6 +1317,87 @@ async fn a_spent_budget_fails_without_reading(app: Application) -> laravel::Resu
 }
 
 #[laravel::test]
+async fn a_read_that_the_day_limit_stopped_goes_on_from_the_first_unread_page(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-day-limit").await?;
+    let queue = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    // A page is estimated at a little more than 0.029 and costs 0.0012, so one page fits in a day.
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_daily_budget_usd = 0.03 WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let original = png(800, 600);
+    let pages = [
+        normalize_image(&png(800, 600))?,
+        normalize_image(&png(800, 601))?,
+        normalize_image(&png(800, 602))?,
+    ];
+    let start = async |force_re_read: bool| {
+        let started = StatementReading::start_with_file_outcome(
+            ws_id,
+            owner,
+            "three-pages.png",
+            "image/png",
+            pages.to_vec(),
+            Some(original.clone()),
+            force_re_read,
+        )
+        .await?;
+        Ok::<_, laravel::Error>(started.expect("vision is configured").extraction_id)
+    };
+
+    for day in 1..=3 {
+        let id = start(false).await?;
+        queue.assert_pushed_times::<ExtractStatementJob>(day);
+        let read = page_statuses(ws_id, id).await?;
+        let finished = read.iter().filter(|(_, status)| status == "completed").count();
+        assert_eq!(finished, day - 1, "the finished pages are kept: {read:?}");
+
+        let result = StatementReading::run(ws_id, id).await?;
+        http.assert_sent_count(day);
+        if day == 3 {
+            assert_eq!(result.status, ExtractionStatus::Completed);
+            assert!(result.pages.iter().all(|page| page.read));
+            break;
+        }
+        assert_eq!(result.status, ExtractionStatus::Failed);
+
+        // A day later.
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE ai_invocations SET created_at = created_at - interval '1 day' WHERE workspace_id = {ws_id}"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE statement_extractions SET expires_at = expires_at - interval '1 day'
+                 WHERE workspace_id = {ws_id}"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        StatementReading::purge_expired().await?;
+    }
+
+    let fresh = start(true).await?;
+    assert!(
+        page_statuses(ws_id, fresh)
+            .await?
+            .iter()
+            .all(|(_, status)| status == "pending")
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_read_the_job_gave_up_on_fails_and_is_not_reused(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "statement-abandon").await?;
     let conn = connection(ws_id, "openai", None, true).await?;

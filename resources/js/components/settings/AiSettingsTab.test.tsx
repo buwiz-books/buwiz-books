@@ -183,6 +183,8 @@ describe('aiErrorText', () => {
         'budget',
         'daily_limit',
         'server_limit',
+        'over_daily_limit',
+        'over_server_limit',
         'no_price',
         'provider',
     ])('has its own text for %s', (reason) => {

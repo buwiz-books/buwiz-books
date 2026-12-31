@@ -551,6 +551,55 @@ async fn unconfigured_and_budget_exhausted_ai_are_nonblocking(app: Application) 
 }
 
 #[laravel::test]
+async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-day@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-day").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let decider = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, decider, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[decider]).await?;
+    let writer = connection(ws_id, "openai", None).await?;
+    let writer = model(ws_id, writer, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[writer]).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL WHERE id = {decider}"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
+             VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake().prevent_stray_requests();
+
+    for (limit, reason) in [("1.00", "ai_daily_limit"), ("0", "ai_over_daily_limit")] {
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET ai_daily_budget_usd = {limit}::text::numeric WHERE id = {ws_id}")
+                .update()
+                .await
+        })
+        .await?;
+        let response = app
+            .post("/w/bank-ai-day/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await;
+        response.assert_status(200);
+        assert_eq!(response.json()["rows"][0]["category_suggestion"]["reason"], reason);
+    }
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_unusable_reply_or_key_is_explained_in_plain_words(app: Application) -> laravel::Result<()> {
     let owner = make_user("bank-ai-reasons@example.com").await;
     let ws_id = create_workspace(&app, &owner, "bank-ai-reasons").await;

@@ -309,7 +309,7 @@ async fn the_real_cost_replaces_the_estimate(app: Application) -> laravel::Resul
         .with("api.openai.com/*", openai_reply())
         .prevent_stray_requests();
     assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
-    assert_eq!(shop.calls().await?, ["ok 0.001200 0.00254800"]);
+    assert_eq!(shop.calls().await?, ["ok 0.001200 0.00000000"]);
     assert_eq!(shop.used_today().await?, "0.0012");
     Ok(())
 }
@@ -326,6 +326,7 @@ async fn a_call_that_timed_out_keeps_its_estimate(app: Application) -> laravel::
         workspace_id: shop.ws_id,
         error: Some(&AiError::Timeout),
         http_attempts: 1,
+        billable_attempts: 1,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 60_000,
@@ -333,6 +334,145 @@ async fn a_call_that_timed_out_keeps_its_estimate(app: Application) -> laravel::
     .await?;
     assert_eq!(shop.calls().await?, ["error timeout - 0.00254800"]);
     assert_eq!(shop.used_today().await?, "0.002548");
+    Ok(())
+}
+
+/// Sends one call on a day without other calls, and returns its error and what it counts for today.
+async fn cost_of(shop: Shop, answer: impl Into<client::FakeHandler>) -> laravel::Result<(AiError, String)> {
+    shop.has_used("0", 0).await?;
+    let _http = client::fake().with("api.openai.com/*", answer).prevent_stray_requests();
+    let error = shop.ask().await?.unwrap_err();
+    Ok((error, shop.used_today().await?))
+}
+
+#[laravel::test]
+async fn a_call_that_the_provider_refused_or_never_got_costs_nothing(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-refused").await?, "day-refused").await?;
+    for status in [401, 403, 429, 500, 503] {
+        let (error, used) = cost_of(shop, status).await?;
+        assert_eq!(used, "0", "{status}: {error}");
+        assert!(shop.calls().await?[0].ends_with(" 0.000000 0.00000000"), "{status}");
+    }
+    let (error, used) = cost_of(shop, client::failed_connection()).await?;
+    assert_eq!((error, used.as_str()), (AiError::Unreachable, "0"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_timeout_and_a_broken_reply_keep_the_estimate(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-unclear").await?, "day-unclear").await?;
+    let (error, used) = cost_of(shop, 408).await?;
+    assert_eq!((error, used.as_str()), (AiError::Timeout, "0.002548"));
+    let (error, used) = cost_of(shop, "{\"choices\": [").await?;
+    assert_eq!((error, used.as_str()), (AiError::SchemaInvalid, "0.002548"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_call_larger_than_the_whole_day_says_so_and_asks_no_other_model(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-large").await?;
+    let shop = Shop::open(&app, &owner, "day-large").await?;
+    shop.has_used("0.001", 0).await?;
+    let (ws_id, connection_id, model_id, cheap) = (shop.ws_id, shop.connection_id, shop.model_id, str::uuid());
+    let price = async |usd: &str| {
+        let usd = usd.to_string();
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET output_price_per_mtok = {usd}::numeric WHERE id = {model_id}")
+                .update()
+                .await
+        })
+        .await
+    };
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_models
+                 (id, workspace_id, connection_id, model_id, capabilities, input_price_per_mtok, output_price_per_mtok)
+             VALUES ({cheap}, {ws_id}, {connection_id}, 'gpt-4.1-nano', '[\"text\"]'::jsonb, 0, 0)"
+        )
+        .insert()
+        .await?;
+        db::query!(
+            "UPDATE ai_capability_defaults SET model_ids = jsonb_build_array({model_id}::text, {cheap}::text)
+             WHERE workspace_id = {ws_id}"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let http = client::fake().prevent_stray_requests();
+
+    shop.limit("0.01").await?;
+    price("20").await?;
+    let refused = shop.ask().await?.unwrap_err();
+    assert_eq!(refused, AiError::OverDailyLimit);
+    assert_eq!(
+        refused.to_string(),
+        "This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes"
+    );
+
+    shop.limit("100").await?;
+    price("5000").await?;
+    let refused = shop.ask().await?.unwrap_err();
+    assert_eq!(refused, AiError::OverServerLimit);
+    assert_eq!(
+        refused.to_string(),
+        "This is more than the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes"
+    );
+    http.assert_nothing_sent();
+    let settings = app.get("/w/day-large/ai").acting_as(&owner).await.json();
+    assert_eq!(settings["used_today_usd"], "0.001");
+    Ok(())
+}
+
+#[laravel::test(app = small_server)]
+async fn a_business_counts_for_the_server_with_at_most_its_own_limit(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-share").await?;
+    let costly = Shop::open(&app, &owner, "day-share-costly").await?;
+    let other = Shop::open(&app, &owner, "day-share-other").await?;
+    costly.limit("0.01").await?;
+    for (costly_used, other_used, taken) in [
+        ("900", "0.007", true),
+        ("900", "0.008", false),
+        ("0.008", "0.008", true),
+    ] {
+        for (shop, usd) in [(costly, costly_used), (other, other_used)] {
+            shop.has_used(usd, 0).await?;
+            let ws_id = shop.ws_id;
+            db::query!("UPDATE ai_invocations SET created_at = now() WHERE workspace_id = {ws_id}")
+                .update()
+                .await?;
+        }
+        let outcome = other.reserve().await?;
+        if taken {
+            assert!(
+                matches!(outcome, usage::ReservationOutcome::Reserved { .. }),
+                "{outcome:?}"
+            );
+        } else {
+            assert_eq!(outcome, usage::ReservationOutcome::Rejected(AiError::ServerLimit));
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test(app = small_server)]
+async fn the_limit_of_a_business_stays_within_the_limit_of_the_server(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-most").await?;
+    Shop::open(&app, &owner, "day-most").await?;
+    for (amount, status) in [("0.03", 422), ("0.02", 200)] {
+        let saved = app
+            .patch("/w/day-most/ai")
+            .acting_as(&owner)
+            .json(json!({ "daily_budget_usd": amount }))
+            .await;
+        saved.assert_status(status);
+        if status == 422 {
+            assert_eq!(
+                saved.json()["message"],
+                "The most money for one day can't be more than 0.02 USD, the limit of this server."
+            );
+        }
+    }
     Ok(())
 }
 

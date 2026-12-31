@@ -10,6 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ai::{AiError, ROUTABLE_TASKS, providers, usage};
+use crate::config::services::AiLimits;
 use crate::http::handlers::ai_models::sent;
 use crate::http::handlers::ai_switches::switches_payload;
 use crate::http::handlers::workspaces::current_workspace;
@@ -263,6 +264,13 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
             ),
         },
     };
+    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
+    if daily_budget.as_ref().is_some_and(|value| *value > server_limit) {
+        laravel::abort!(
+            422,
+            "The most money for one day can't be more than {server_limit} USD, the limit of this server."
+        );
+    }
     let changes_budget = payload.monthly_budget_usd.is_some();
     let budget = match payload.monthly_budget_usd.flatten().as_deref().map(str::trim) {
         None | Some("") => None,

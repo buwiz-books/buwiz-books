@@ -276,6 +276,6 @@ mod tests {
             }
         );
         let pictures = words.image("image/png", vec![0; 9]).image("image/png", vec![0; 9]);
-        assert_eq!(pictures.estimate(1_024).tokens_in, 11_000);
+        assert_eq!(pictures.estimate(1_024).tokens_in, 51_000);
     }
 }

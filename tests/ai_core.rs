@@ -853,6 +853,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: Some(&unconfigured),
         http_attempts: 0,
+        billable_attempts: 0,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 5,
@@ -869,6 +870,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: None,
         http_attempts: 1,
+        billable_attempts: 1,
         tokens_in: Some(10),
         tokens_out: Some(20),
         latency_ms: 40,
@@ -910,6 +912,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
         workspace_id: ws_id,
         error: Some(&AiError::Timeout),
         http_attempts: 1,
+        billable_attempts: 1,
         tokens_in: None,
         tokens_out: None,
         latency_ms: 30,
@@ -1135,6 +1138,74 @@ async fn a_reply_that_breaks_off_is_asked_for_again(_app: Application) -> larave
         assert_eq!(reply.map(|reply| reply.text), answer.map(str::to_string), "{case}");
     }
     assert_eq!(budget.http_attempts_used(), 1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn every_try_that_broke_off_counts_with_its_estimate(app: Application) -> laravel::Result<()> {
+    let body = openai_reply("Hello").to_string();
+    let whole = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let broken = (whole[..whole.len() - body.len() / 2].to_string(), Then::HangsUp);
+    let unanswered = (String::new(), Then::HangsUp);
+    let busy = (
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_string(),
+        Then::HangsUp,
+    );
+    let whole = (whole, Then::HangsUp);
+    // 1,000 tokens in and 1,024 out are estimated at 0.002548. The answer costs 0.0012.
+    let request = AiRequest::new("a".repeat(1_000))
+        .text("b".repeat(2_000))
+        .timeout(Duration::from_secs(5));
+    let task = AiTask {
+        name: AiTaskName::WorkspaceAssistant,
+        capability: AiCapability::Text,
+    };
+    // Only a local server can break off a reply, and the address of OpenAI is fixed.
+    with_admin_context(async || {
+        db::query!("ALTER TABLE ai_connections DROP CONSTRAINT ai_connections_base_url_matches_kind")
+            .statement()
+            .await
+    })
+    .await?;
+    for (slug, replies, answered, cost, used) in [
+        (
+            "ai-third-try",
+            vec![&broken, &unanswered, &whole],
+            true,
+            Some("0.001200"),
+            "0.006296",
+        ),
+        (
+            "ai-busy-first",
+            vec![&busy, &broken, &whole],
+            true,
+            Some("0.001200"),
+            "0.003748",
+        ),
+        ("ai-nobody-there", vec![], false, Some("0.000000"), "0"),
+        (
+            "ai-no-answer",
+            vec![&broken, &unanswered, &busy],
+            false,
+            None,
+            "0.005096",
+        ),
+    ] {
+        let ws_id = workspace(&app, slug).await?;
+        let base_url = scripted_provider(replies.into_iter().cloned().collect()).await;
+        let conn = connection(ws_id, "openai", Some(&base_url), true).await?;
+        let text = model(ws_id, conn, "gpt-4.1-mini", json!(["text"])).await?;
+        set_default(ws_id, "text", &[text]).await?;
+
+        let answer = Ai::for_workspace(ws_id, None).text(task, &request).await?;
+        assert_eq!(answer.is_ok(), answered, "{slug}");
+        assert_eq!(invocations(ws_id).await?[0].cost.as_deref(), cost, "{slug}");
+        let today = with_admin_context(async move || usage::used_today(ws_id).await).await?;
+        assert_eq!(today, used, "{slug}");
+    }
     Ok(())
 }
 

@@ -10,6 +10,7 @@ use crate::tenancy::with_admin_context;
 struct LimitsRow {
     requests_left: Option<i64>,
     over_spend: bool,
+    over_day_alone: bool,
     over_day: bool,
 }
 
@@ -27,7 +28,7 @@ pub struct TokenEstimate {
 }
 
 impl TokenEstimate {
-    const TOKENS_PER_PICTURE: usize = 5_000;
+    const TOKENS_PER_PICTURE: usize = 25_000;
 
     /// Counts letters in bytes, because a letter outside the Latin alphabet takes more tokens.
     pub(crate) fn new(letters: usize, pictures: usize, longest_answer: usize) -> Self {
@@ -86,7 +87,9 @@ fn waited_too_long(error: &laravel::Error) -> bool {
 ///
 /// It also rejects a call that could take today's money past the limit of the workspace, whose day starts at
 /// its own midnight, or past the limit that all workspaces of the server share, whose day starts at midnight
-/// UTC. A call counts with its estimate until its real cost is known.
+/// UTC. A call counts with its estimate until its real cost is known. In the total of the server a workspace
+/// counts with at most its own limit, so its prices and token counts cannot use up what the others have left.
+/// A call that is larger than a whole limit gets an error of its own, because waiting for a day does not help.
 ///
 /// Reservations of one workspace wait for each other with the `ai-usage` token, only for the short
 /// count-and-insert transaction. They do not lock the workspace row, so an import that holds it does not hold
@@ -153,6 +156,7 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
             "SELECT
                  w.ai_monthly_request_cap - usage.requests AS requests_left,
                  COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend,
+                 {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day_alone,
                  today.spend + {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day
              FROM workspaces w
              CROSS JOIN LATERAL (
@@ -163,7 +167,7 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
                    AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
              ) usage
              CROSS JOIN LATERAL (
-                 SELECT COALESCE(SUM(COALESCE(cost_usd, estimated_cost_usd)), 0) AS spend
+                 SELECT COALESCE(SUM(COALESCE(cost_usd, 0) + COALESCE(estimated_cost_usd, 0)), 0) AS spend
                  FROM ai_invocations i
                  WHERE i.workspace_id = w.id
                    AND i.status <> 'rejected'
@@ -176,12 +180,12 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         .await?;
 
         let requests_left = limits.as_ref().and_then(|limits| limits.requests_left);
-        let over_month =
-            requests_left.is_some_and(|left| left <= 0) || limits.as_ref().is_some_and(|limits| limits.over_spend);
-        let reached = if over_month {
-            Some(AiError::Budget)
-        } else {
-            limits.filter(|limits| limits.over_day).map(|_| AiError::DailyLimit)
+        let reached = match limits {
+            Some(limits) if limits.over_spend || requests_left.is_some_and(|left| left <= 0) => Some(AiError::Budget),
+            Some(limits) if limits.over_day_alone => Some(AiError::OverDailyLimit),
+            _ if estimated_cost > server_limit => Some(AiError::OverServerLimit),
+            Some(limits) if limits.over_day => Some(AiError::DailyLimit),
+            _ => None,
         };
         let rejected = reached.is_some();
         let status = if rejected { "rejected" } else { "reserved" };
@@ -212,10 +216,16 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
             "UPDATE ai_invocations SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, latency_ms = 0
              WHERE id = {id}
                AND {server_limit}::numeric < (
-                   SELECT SUM(COALESCE(cost_usd, estimated_cost_usd))
-                   FROM ai_invocations
-                   WHERE status <> 'rejected'
-                     AND created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
+                   SELECT SUM(LEAST(today.spend, w.ai_daily_budget_usd))
+                   FROM (
+                       SELECT workspace_id,
+                              SUM(COALESCE(cost_usd, 0) + COALESCE(estimated_cost_usd, 0)) AS spend
+                       FROM ai_invocations
+                       WHERE status <> 'rejected'
+                         AND created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
+                       GROUP BY workspace_id
+                   ) today
+                   INNER JOIN workspaces w ON w.id = today.workspace_id
                )"
         )
         .update()
@@ -244,6 +254,8 @@ pub struct Finalization<'a> {
     pub error: Option<&'a AiError>,
     /// How many HTTP requests were sent. A call that failed before the first one is not counted.
     pub http_attempts: u32,
+    /// How many of those requests the provider may ask money for: all but the ones it refused or never got.
+    pub billable_attempts: u32,
     pub tokens_in: Option<i32>,
     pub tokens_out: Option<i32>,
     pub latency_ms: i32,
@@ -261,7 +273,10 @@ struct FinalizedRow {
 
 /// Finalizes the reservation's single telemetry row in place. Replaying the exact same
 /// finalization is idempotent. The cost stays NULL, which means unknown, unless the provider
-/// reported both token counts and the model has both prices. Until then the estimate counts for the day.
+/// reported both token counts and the model has both prices, or no request can cost anything.
+///
+/// The estimate counts for the day once for each request that may cost money and whose cost is unknown. So a
+/// call that broke off twice before its answer came has a known cost and two estimates.
 pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
     let Finalization {
         invocation_id,
@@ -272,6 +287,7 @@ pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
         ..
     } = finalization;
     let http_attempts = i32::try_from(finalization.http_attempts).unwrap_or(i32::MAX);
+    let billable_attempts = i32::try_from(finalization.billable_attempts).unwrap_or(i32::MAX);
     let status = match finalization.error {
         None => "ok",
         Some(_) if http_attempts == 0 => "rejected",
@@ -288,12 +304,18 @@ pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
                  http_attempts = {http_attempts},
                  tokens_in = {tokens_in},
                  tokens_out = {tokens_out},
-                 cost_usd = (SELECT ({tokens_in}::numeric * m.input_price_per_mtok
-                                   + {tokens_out}::numeric * m.output_price_per_mtok) / 1000000
-                             FROM ai_models m
-                             WHERE m.id = ai_invocations.model_id
-                               AND m.workspace_id = {workspace_id}),
+                 cost_usd = CASE WHEN {billable_attempts} = 0 THEN 0 ELSE answer.cost END,
+                 estimated_cost_usd = estimated_cost_usd
+                     * GREATEST({billable_attempts} - CASE WHEN answer.cost IS NULL THEN 0 ELSE 1 END, 0),
                  latency_ms = {latency_ms}
+             FROM (
+                 SELECT (SELECT ({tokens_in}::numeric * m.input_price_per_mtok
+                               + {tokens_out}::numeric * m.output_price_per_mtok) / 1000000
+                         FROM ai_models m
+                         INNER JOIN ai_invocations call ON call.model_id = m.id
+                         WHERE call.id = {invocation_id}
+                           AND m.workspace_id = {workspace_id}) AS cost
+             ) answer
              WHERE id = {invocation_id}
                AND workspace_id = {workspace_id}
                AND status = 'reserved'
@@ -374,7 +396,7 @@ pub async fn this_month(workspace_id: Uuid) -> laravel::Result<MonthUsage> {
 /// calls. Reads in the caller's transaction.
 pub async fn used_today(workspace_id: Uuid) -> laravel::Result<String> {
     let used: Option<String> = db::query!(
-        "SELECT trim_scale(COALESCE(SUM(COALESCE(i.cost_usd, i.estimated_cost_usd)), 0))::text
+        "SELECT trim_scale(COALESCE(SUM(COALESCE(i.cost_usd, 0) + COALESCE(i.estimated_cost_usd, 0)), 0))::text
          FROM ai_invocations i
          INNER JOIN workspaces w ON w.id = i.workspace_id
          WHERE i.workspace_id = {workspace_id}

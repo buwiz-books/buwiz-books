@@ -383,6 +383,9 @@ impl StatementReading {
             for (index, page) in (0..).zip(pages) {
                 Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
+            if !force_re_read {
+                Self::copy_paid_pages(workspace_id, id, &file_sha256).await?;
+            }
             Ok(None)
         })
         .await?;
@@ -403,6 +406,34 @@ impl StatementReading {
             extraction_id: id,
             reused: false,
         }))
+    }
+
+    /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
+    /// stopped them, so the new read goes on from the first page that nobody has read.
+    async fn copy_paid_pages(workspace_id: Uuid, extraction_id: Uuid, file_sha256: &str) -> laravel::Result<()> {
+        let prompt_version = PROMPT_VERSION;
+        let day_limits = Json(AiError::DAY_LIMITS);
+        db::query!(
+            "UPDATE statement_extraction_pages page
+             SET status = 'completed', result = paid.result, model = paid.model, updated_at = now()
+             FROM (
+                 SELECT DISTINCT ON (earlier.page_index) earlier.page_index, earlier.result, earlier.model
+                 FROM statement_extraction_pages earlier
+                 INNER JOIN statement_extractions stopped
+                     ON stopped.workspace_id = earlier.workspace_id AND stopped.id = earlier.extraction_id
+                 WHERE stopped.workspace_id = {workspace_id} AND stopped.file_sha256 = {file_sha256}
+                   AND stopped.prompt_version = {prompt_version}
+                   AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
+                   AND stopped.expires_at > now()
+                   AND earlier.status = 'completed'
+                 ORDER BY earlier.page_index, stopped.created_at DESC
+             ) paid
+             WHERE page.workspace_id = {workspace_id} AND page.extraction_id = {extraction_id}
+               AND page.page_index = paid.page_index"
+        )
+        .update()
+        .await?;
+        Ok(())
     }
 
     /// A finished read whose statement was removed gets its pictures again from the new upload.
@@ -518,6 +549,8 @@ impl StatementReading {
                     | AiError::Budget
                     | AiError::DailyLimit
                     | AiError::ServerLimit
+                    | AiError::OverDailyLimit
+                    | AiError::OverServerLimit
                     | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),
@@ -796,12 +829,15 @@ impl StatementReading {
     ) -> laravel::Result<()> {
         let status = result.status.as_str().to_string();
         let model = result.model.clone();
+        // The pages of a read that a limit for one day stopped wait for the next upload of the file.
+        let goes_on_later = error.is_some_and(|error| AiError::DAY_LIMITS.contains(&error));
         let error = error.map(str::to_string);
         let stored = Json(result.clone());
         with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
             db::query!(
                 "UPDATE statement_extractions
-                 SET status = {status}, model = {model}, result = {stored}, error = {error}, updated_at = now()
+                 SET status = {status}, model = {model}, result = {stored}, error = {error}, updated_at = now(),
+                     expires_at = CASE WHEN {goes_on_later} THEN now() + interval '7 days' ELSE expires_at END
                  WHERE workspace_id = {workspace_id} AND id = {extraction_id}"
             )
             .update()

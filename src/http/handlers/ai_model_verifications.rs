@@ -308,6 +308,7 @@ pub async fn store(
                 workspace_id: ws_id,
                 error: answer.as_ref().err(),
                 http_attempts: target.attempts.sent(),
+                billable_attempts: target.attempts.billable(),
                 tokens_in,
                 tokens_out,
                 latency_ms: i32::try_from(started.elapsed().as_millis()).unwrap_or(i32::MAX),

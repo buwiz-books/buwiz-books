@@ -8,6 +8,7 @@ mod systemone;
 
 pub(crate) use systemone::validate_base_url as validate_systemone_base_url;
 
+use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -110,19 +111,31 @@ impl RequestBudget {
 #[derive(Clone, Debug, Default)]
 pub struct HttpAttempts {
     sent: Arc<AtomicU32>,
+    free: Arc<AtomicU32>,
     limit: Option<u32>,
 }
 
 impl HttpAttempts {
     pub fn up_to(limit: Option<u32>) -> Self {
         Self {
-            sent: Arc::default(),
             limit,
+            ..Self::default()
         }
     }
 
     pub fn sent(&self) -> u32 {
         self.sent.load(Ordering::Acquire)
+    }
+
+    /// The requests that may cost money. A request that is still open when the call is dropped is one of them.
+    pub fn billable(&self) -> u32 {
+        self.sent().saturating_sub(self.free.load(Ordering::Acquire))
+    }
+
+    fn record_failure(&self, error: &client::Error) {
+        if costs_nothing(error) {
+            self.free.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     fn may_send(&self) -> bool {
@@ -131,6 +144,21 @@ impl HttpAttempts {
 
     fn record(&self) {
         self.sent.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Whether the provider refused the request or never got it. A request that timed out or broke off may be
+/// done and paid for on the other side.
+fn costs_nothing(error: &client::Error) -> bool {
+    match error {
+        client::Error::Status(response) => !matches!(response.status().as_u16(), 408 | 504),
+        client::Error::Connection(error) => match error.source() {
+            Some(source) => source
+                .downcast_ref::<client::reqwest::Error>()
+                .is_some_and(client::reqwest::Error::is_connect),
+            None => !error.is_timeout(),
+        },
+        _ => false,
     }
 }
 
@@ -393,6 +421,7 @@ pub(crate) async fn send(
                         _ => false,
                     };
                 if again {
+                    attempts.record_failure(error);
                     attempts.record();
                 }
                 again
@@ -419,7 +448,11 @@ pub(crate) async fn send(
             tokio::time::sleep(BROKEN_REPLY_WAIT).await;
         }
     });
-    match exchange.await.map_err(|_| AiError::Timeout)? {
+    let exchanged = exchange.await.map_err(|_| AiError::Timeout)?;
+    if let Err(error) = &exchanged {
+        target.attempts.record_failure(error);
+    }
+    match exchanged {
         Ok(body) => body,
         Err(client::Error::Status(response)) => Err(failure(target, &response).await),
         Err(error) => Err(AiError::from_client(error)),
