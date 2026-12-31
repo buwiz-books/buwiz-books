@@ -112,7 +112,6 @@ pub struct CoaPresetPlannedTaxCode {
     pub name: String,
 }
 
-/// A tax code and the account that it will post to.
 #[derive(Debug, Clone, Serialize)]
 pub struct CoaPresetPlannedTaxCodeLink {
     pub code: String,
@@ -664,6 +663,9 @@ fn preset_mappings(preset: CoaPreset) -> Vec<&'static MappingSpec> {
     if preset.is_philippine() {
         mappings.extend(PHILIPPINES_TAX_MAPPINGS);
     }
+    // A list without VAT touches nothing of VAT: it creates no VAT account, writes no input_vat or output_vat mapping, and
+    // links no VAT tax code. VAT accounts, mappings and codes that the business already has stay exactly as they are. A
+    // mapped account cannot be deactivated, and a business without VAT must be able to put such an account away.
     if preset.is_without_vat() {
         mappings.retain(|mapping| !VAT_ACCOUNT_NUMBERS.contains(&mapping.account_number));
     }
@@ -883,7 +885,6 @@ fn has_name_of_another_strict_line(account: &ExistingAccountRow, spec: &AccountS
         .any(|s| has_line_name(&account.name, s.name))
 }
 
-/// The existing account that a line of the template uses.
 #[derive(Clone, Copy)]
 enum LineAccount<'a> {
     Linked(&'a ExistingAccountRow),
@@ -896,7 +897,6 @@ enum LineAccount<'a> {
 /// What points to the account of a line, by the number of the line.
 struct LineLinks {
     mapped: HashMap<&'static str, Uuid>,
-    /// The accounts that the tax codes of the line post to.
     tax_codes: HashMap<&'static str, Vec<Uuid>>,
     /// The lines whose new account gets a mapping or a tax code.
     links_a_new_account: HashSet<&'static str>,
@@ -923,14 +923,11 @@ impl LineLinks {
 /// one on its number with a name from any template; one with the short name of the line; for Owner's Draw the only active
 /// account with that subtype. They use no account that another line has by a link.
 ///
-/// `kept_specs` are the VAT lines that the template leaves out. They get an account that the business has, but no new one.
-///
 /// Another line uses the account on its number, or else an active one with its name. Only when the account on its number
 /// belongs to a strict line, by name or link, and does not have the name of this line, its own mapping and tax codes come
 /// first, and without them it may be left out.
 fn assign_accounts<'a>(
     specs: &[AccountSpec],
-    kept_specs: &[AccountSpec],
     mappings: &[&MappingSpec],
     links: &LineLinks,
     accounts: &'a [ExistingAccountRow],
@@ -946,10 +943,7 @@ fn assign_accounts<'a>(
     let mut assigned = HashMap::new();
     let mut strict_accounts = links.strict_accounts.clone();
 
-    let kept = kept_specs
-        .iter()
-        .filter(|s| !links.strict_accounts.contains_key(s.number));
-    for spec in strict.into_iter().chain(kept) {
+    for spec in strict {
         let account = strict_account(spec, specs, mappings, links, accounts);
         if let Some(LineAccount::Linked(a) | LineAccount::Named(a)) = account {
             strict_accounts.insert(spec.number, a.id);
@@ -1013,13 +1007,12 @@ fn strict_account<'a>(
                 && !links.is_linked_to_another(mappings, spec.number, a.id)
         })
         .collect();
-    let is_kept = specs.iter().all(|s| s.number != spec.number);
     let named = usable
         .iter()
         .copied()
         .filter(|a| {
             has_line_name(&a.name, spec.name)
-                || (!is_kept && a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
+                || (a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
         })
         .min_by_key(|a| {
             let has_full_name = comparable_name(&a.name) == comparable_name(spec.name);
@@ -1176,14 +1169,7 @@ async fn build_preset_plan(
             .filter(|c| has_no_account(c))
             .filter_map(|c| c.account_number),
     );
-    let mut kept_specs = Vec::new();
-    if preset.is_without_vat() {
-        kept_specs = preset_specs(CoaPreset::PhilippinesSmb);
-        kept_specs.retain(|s| {
-            VAT_ACCOUNT_NUMBERS.contains(&s.number) && strict_mappings().any(|m| m.account_number == s.number)
-        });
-    }
-    let assigned = assign_accounts(&specs, &kept_specs, &mappings, &links, &existing_accounts);
+    let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
         let is_strict = mappings
@@ -1366,6 +1352,12 @@ async fn build_preset_plan(
 
     let mut will_map = Vec::new();
     let mut keeps_existing_mappings = 0usize;
+    if preset.is_without_vat() {
+        keeps_existing_mappings += PHILIPPINES_TAX_MAPPINGS
+            .iter()
+            .filter(|m| VAT_ACCOUNT_NUMBERS.contains(&m.account_number) && mapped_account(m).is_some())
+            .count();
+    }
     let mut mappings_to_write = Vec::new();
 
     for &mapping in &mappings {
@@ -1394,30 +1386,6 @@ async fn build_preset_plan(
                 mapping.mapping_type, mapping.source_key, mapping.account_number
             ));
         }
-    }
-
-    // A business without VAT keeps the VAT accounts that it already has, so their mappings are set too.
-    for mapping in strict_mappings() {
-        let (account, matched_by) = match assigned.get(mapping.account_number) {
-            Some(LineAccount::Linked(account)) => (account, "link"),
-            Some(LineAccount::Named(account)) => (account, "name"),
-            _ => continue,
-        };
-        if kept_specs.iter().all(|s| s.number != mapping.account_number) {
-            continue;
-        }
-        will_reuse.push(CoaPresetPlannedReuse {
-            name: account.name.clone(),
-            account_number: Some(account.account_number.clone()),
-            matched_by: matched_by.into(),
-        });
-        resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(account.id));
-        will_map.push(CoaPresetPlannedMap {
-            mapping_type: mapping.mapping_type.to_string(),
-            source_key: mapping.source_key.to_string(),
-            source: "preset".into(),
-        });
-        mappings_to_write.push(mapping);
     }
 
     for spec in &specs {
