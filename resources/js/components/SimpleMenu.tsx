@@ -14,14 +14,25 @@ interface MenuLine {
 }
 
 export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
-    const { workspace, workspaces } = usePage<SharedProps>().props;
+    const { workspace, workspaces, last_workspace_id: lastId } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const books = workspace ?? workspaces[0];
+    const lastOpened = workspace ?? workspaces.find(({ id }) => id === lastId);
+    const books = lastOpened ?? workspaces[0];
+    const mustNameBooks = !lastOpened && workspaces.length > 1;
+    const bookkeeper = t('For the bookkeeper');
 
     const lines: MenuLine[] = [
         { href: '/account#language', label: t('Language'), icon: Languages },
         { href: '/account#phone', label: t('This phone'), icon: Smartphone },
-        ...(books ? [{ href: workspacePath(books.slug, ''), label: t('For the bookkeeper'), icon: BookOpen }] : []),
+        ...(books
+            ? [
+                  {
+                      href: workspacePath(books.slug, ''),
+                      label: mustNameBooks ? `${bookkeeper}: ${books.name}` : bookkeeper,
+                      icon: BookOpen,
+                  },
+              ]
+            : []),
     ];
 
     return (

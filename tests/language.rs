@@ -106,8 +106,33 @@ async fn an_unknown_language_is_refused(app: Application) -> laravel::Result<()>
 
 #[laravel::test]
 async fn a_guest_gets_the_language_of_the_browser(app: Application) {
-    for (browser, page) in [("fil-PH,fil;q=0.9,en;q=0.8", "fil"), ("de", "en")] {
-        let html = app.get("/login").header("Accept-Language", browser).await.text();
-        assert!(html.contains(&format!(r#"<html lang="{page}">"#)), "{browser}");
+    for (browser, locale) in [
+        ("fil-PH,fil;q=0.9,en;q=0.8", "fil"),
+        ("tl", "fil"),
+        ("tl-PH, en;q=0.8", "fil"),
+        ("en, TL;q=0.5", "en"),
+        ("tlh", "en"),
+        ("de", "en"),
+    ] {
+        let page = app
+            .get("/login")
+            .header("Accept-Language", browser)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .await;
+        assert_eq!(page.json()["props"]["locale"], locale, "{browser}");
     }
+}
+
+#[laravel::test]
+async fn a_page_with_english_texts_says_that_it_is_english(app: Application) -> laravel::Result<()> {
+    let jen = User::factory().create().await?;
+    pick(&app, &jen, "fil").await.assert_ok();
+    let jen = User::find_or_fail(jen.id).await?;
+
+    let html = app.get("/workspaces/create").acting_as(&jen).await.text();
+    assert!(html.contains(r#"<html lang="en">"#));
+    let html = app.get("/login").header("Accept-Language", "fil").await.text();
+    assert!(html.contains(r#"<html lang="en">"#));
+    Ok(())
 }

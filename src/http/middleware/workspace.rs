@@ -4,8 +4,11 @@ use laravel::http::{Next, Request, Response, middleware};
 use laravel::prelude::Params;
 use serde::Deserialize;
 
+use crate::http::json::wants_inertia_or_html;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context};
+
+pub(crate) const LAST_WORKSPACE: &str = "last_workspace_id";
 
 #[derive(Deserialize)]
 struct WorkspaceSlugParam {
@@ -60,6 +63,10 @@ pub async fn resolve_workspace(
     };
 
     let role: WorkspaceRole = member.parsed_role()?;
+
+    if request.method().is_safe() && wants_inertia_or_html(&request) {
+        request.session()?.put(LAST_WORKSPACE, workspace.id);
+    }
 
     request.extensions_mut().insert(CurrentWorkspace {
         workspace,

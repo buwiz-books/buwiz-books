@@ -2,6 +2,7 @@ use laravel::auth::Authenticated;
 use laravel::db;
 use laravel::http::{Json, Redirect, Response};
 use laravel::inertia::{Inertia, Page, props};
+use laravel::lang;
 use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::json;
@@ -17,7 +18,10 @@ pub struct LanguageInput {
 }
 
 pub async fn show(inertia: Inertia) -> Page {
-    inertia.render("Account/Show", props! {})
+    // Only a page in the simple frame has its texts in the language of the person.
+    inertia
+        .render("Account/Show", props! {})
+        .with_view_data("page_language", lang::locale())
 }
 
 pub async fn update(

@@ -26,6 +26,7 @@ pub mod invitations;
 pub mod language;
 pub mod ledger_batch;
 pub mod ledger_transfer;
+pub mod manifest;
 pub mod migration_bank_staging;
 pub mod migration_batches;
 pub mod migration_cutover;

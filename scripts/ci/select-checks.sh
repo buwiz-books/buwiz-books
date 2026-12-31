@@ -35,7 +35,7 @@ reason="no relevant files changed"
 case "$area" in
     rust)
         rust_impacted=false
-        if matches_any '^(resources/js/components/assistant/contract\.json|Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|src/|database/|tests/|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
+        if matches_any '^(resources/js/components/assistant/contract\.json|Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|lang/|src/|database/|tests/|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
             rust_impacted=true
         fi
         if matches_any '^\.agents/skills/impeccable-rust/(cli/|impeccable-rust)'; then
@@ -64,17 +64,18 @@ case "$area" in
             fi
         fi
 
-        # tests/frontend_routes.rs compares the addresses in resources/js with the routes...
-        if [[ "$tests" == false ]] && matches_any '^resources/js/'; then
+        # tests/frontend_routes.rs compares the addresses in resources/js with the routes, and tests/language.rs its
+        # texts with lang/...
+        if [[ "$tests" == false ]] && matches_any '^(resources/js|lang)/'; then
             routes=true
             if [[ "$run" == false ]]; then
-                reason="only the front-end route test is needed"
+                reason="only the tests that read the front end are needed"
             fi
         fi
         ;;
     frontend)
         frontend_impacted=false
-        if matches_any '^(package(-lock)?\.json|tsconfig.*\.json|vite\.config\.|vitest\.config\.|resources/|public/|\.github/workflows/ci\.yml|scripts/ci/)'; then
+        if matches_any '^(package(-lock)?\.json|tsconfig.*\.json|vite\.config\.|vitest\.config\.|lang/|resources/|public/|\.github/workflows/ci\.yml|scripts/ci/)'; then
             frontend_impacted=true
         fi
         if [[ "$frontend_impacted" == true ]] || has_label "ci: full"; then

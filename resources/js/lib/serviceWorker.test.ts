@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 
 type Listener = (event: Record<string, unknown>) => void;
 
@@ -13,10 +14,14 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
         return Promise.resolve();
     };
     const store = { add: keep, put: keep };
+    const names = new Set(['books-offline-earlier']);
     const caches = {
-        open: () => Promise.resolve(store),
-        keys: () => Promise.resolve(['books-offline-1']),
-        delete: vi.fn(),
+        open: (name: string) => {
+            names.add(name);
+            return Promise.resolve(store);
+        },
+        keys: () => Promise.resolve([...names]),
+        delete: (name: string) => Promise.resolve(names.delete(name)),
         match: (url: string) => Promise.resolve(stored.get(url)),
     };
     class Request {
@@ -39,7 +44,7 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
         listeners.fetch({ request: { url, mode }, respondWith: (promise: unknown) => (answer = promise) });
         return await answer;
     };
-    return { stored, start, open };
+    return { stored, names, start, open };
 }
 
 it('the_service_worker_keeps_one_page_only', async () => {
@@ -58,4 +63,12 @@ it('the_service_worker_keeps_one_page_only', async () => {
 
     online = false;
     expect(await worker.open('/w/carinderia/transactions')).toBe('stored /offline.html');
+});
+
+it('a changed offline page gets a new store, and the earlier one goes', async () => {
+    const content = createHash('sha256').update(readFileSync('public/offline.html')).digest('hex').slice(0, 12);
+    const worker = startWorker(({ url }) => Promise.resolve(url));
+    await worker.start('install');
+    await worker.start('activate');
+    expect([...worker.names], 'Put this name in STORE in public/sw.js').toEqual([`books-offline-${content}`]);
 });

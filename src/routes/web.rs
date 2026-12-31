@@ -7,17 +7,23 @@ use laravel::rate_limit::Limit;
 use crate::http::handlers::{
     account_activity, accounts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications, ai_models,
     ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes, email_verifications,
-    ingestion, invitations, language, ledger_batch, ledger_transfer, migration_bank_staging, migration_batches,
-    migration_cutover, migration_imports, migration_initial_commit, migration_journal_history, migration_mappings,
-    migration_parallel_run, migration_reference_data, migration_remediation, migration_verification,
-    password_confirmations, password_links, passwords, periods, proposals, reconciliation_cancellations,
-    reconciliations, recovery_codes, reference, reports, rule_feedback, statement_extractions, statement_proof_pages,
-    transactions, two_factor, two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
+    ingestion, invitations, language, ledger_batch, ledger_transfer, manifest, migration_bank_staging,
+    migration_batches, migration_cutover, migration_imports, migration_initial_commit, migration_journal_history,
+    migration_mappings, migration_parallel_run, migration_reference_data, migration_remediation,
+    migration_verification, password_confirmations, password_links, passwords, periods, proposals,
+    reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
+    statement_extractions, statement_proof_pages, transactions, two_factor, two_factor_challenges, two_factor_setups,
+    webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
     resolve_workspace,
 };
+
+/// Outside the web group, because a phone asks for it without cookies, and each such request would start a session.
+pub fn without_session(route: &mut Router) {
+    route.get("/manifest.webmanifest", manifest::show);
+}
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcome::show);

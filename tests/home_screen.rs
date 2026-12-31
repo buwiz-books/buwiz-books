@@ -7,10 +7,17 @@ fn size(png: &[u8]) -> (u32, u32) {
     (number(16), number(20))
 }
 
-#[laravel::test]
+fn test_copy() -> Application {
+    app::testing::configure()
+        .with_env("APP_NAME", "Books (test copy)")
+        .create()
+}
+
+#[laravel::test(app = test_copy)]
 async fn the_manifest_is_complete(app: Application) {
     let page = app.get("/login").await.text();
     assert!(page.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
+    assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Books (test copy)">"#));
     assert!(page.contains(r#"<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">"#));
 
     let response = app.get("/manifest.webmanifest").await;
@@ -18,8 +25,8 @@ async fn the_manifest_is_complete(app: Application) {
         .assert_ok()
         .assert_header("content-type", "application/manifest+json");
     let manifest = response.json();
-    assert_eq!(manifest["name"], "Buwiz Books");
-    assert_eq!(manifest["short_name"], "Books");
+    assert_eq!(manifest["name"], "Books (test copy)");
+    assert_eq!(manifest["short_name"], "Books (test copy)");
     assert_eq!(manifest["start_url"], "/home");
     assert_eq!(manifest["display"], "standalone");
 

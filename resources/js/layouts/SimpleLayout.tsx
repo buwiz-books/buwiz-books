@@ -13,9 +13,12 @@ export function SimpleLayout({ title, children }: { title: string; children: Rea
     const [menuOpen, setMenuOpen] = useState(false);
     const MenuIcon = menuOpen ? X : Menu;
 
-    // The server writes the language of the page only when it loads in full.
+    // The server writes the language only when a page loads in full. The pages outside this frame are in English.
     useEffect(() => {
-        if (locale) document.documentElement.lang = locale;
+        document.documentElement.lang = locale ?? 'en';
+        return () => {
+            document.documentElement.lang = 'en';
+        };
     }, [locale]);
 
     return (

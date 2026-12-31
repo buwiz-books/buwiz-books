@@ -1029,3 +1029,62 @@ async fn a_guest_lands_on_the_page_of_the_link(app: Application) -> laravel::Res
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn signing_out_keeps_the_other_devices_signed_in(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    let sign_in = || {
+        app.post("/login")
+            .json(json!({ "email": person.email, "password": "password", "remember": true }))
+    };
+    let (phone, laptop) = (sign_in().await, sign_in().await);
+
+    let signed_out = app.post("/logout").with_cookies_from(&phone).json(json!({})).await;
+    signed_out.assert_ok().assert_cookie_expired("remember_web");
+    app.get("/account")
+        .with_cookies_from(&signed_out)
+        .await
+        .assert_redirect_to("/login");
+
+    app.get("/account").with_cookies_from(&laptop).await.assert_ok();
+    app.travel(3.hours());
+    app.get("/account").with_cookies_from(&laptop).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_business_that_was_opened_last_is_remembered(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    for slug in ["first", "second"] {
+        app.post("/workspaces")
+            .acting_as(&person)
+            .json(json!({ "name": slug, "slug": slug }))
+            .await
+            .assert_status(201);
+    }
+    let inertia = |path: &str, browser: &TestResponse| {
+        app.get(path)
+            .with_cookies_from(browser)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+    };
+    let signed_in = app
+        .post("/login")
+        .json(json!({ "email": person.email, "password": "password" }))
+        .await;
+    let props = inertia("/account", &signed_in).await.json()["props"].clone();
+    assert!(props["last_workspace_id"].is_null());
+    let second = props["workspaces"][1]["id"].clone();
+    assert_eq!(props["workspaces"][1]["slug"], "second");
+
+    inertia("/w/second/transactions", &signed_in).await.assert_ok();
+    // A request in the background is no page that the person opened.
+    app.get("/w/first/members")
+        .with_cookies_from(&signed_in)
+        .header("Accept", "application/json")
+        .await
+        .assert_ok();
+    let account = inertia("/account", &signed_in).await.json();
+    assert_eq!(account["props"]["last_workspace_id"], second);
+    Ok(())
+}

@@ -320,7 +320,7 @@ pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&
 
 pub async fn logout(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let is_inertia = request.headers().contains_key("x-inertia");
-    auth.logout().await?;
+    auth.logout_current_device().await?;
     inertia::clear_history()?;
     if is_inertia {
         return Ok(see_other("/login"));

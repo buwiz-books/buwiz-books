@@ -2,9 +2,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SimpleMenu } from './SimpleMenu';
 
-const page = vi.hoisted(() => ({
-    props: { locale: 'en', workspace: null, workspaces: [{ slug: 'carinderia' }, { slug: 'carwash' }] },
-}));
+const page = vi.hoisted(() => {
+    const workspaces = [
+        { id: '1', slug: 'carinderia', name: 'Carinderia' },
+        { id: '2', slug: 'carwash', name: 'Carwash' },
+    ];
+    return {
+        all: workspaces,
+        props: { locale: 'en', workspace: null, workspaces, last_workspace_id: null as string | null },
+    };
+});
 
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => page }));
 
@@ -13,12 +20,28 @@ const links = () => [...menu().matchAll(/href="([^"]*)"/g)].map(([, href]) => hr
 
 afterEach(() => {
     page.props.locale = 'en';
-    page.props.workspaces = [{ slug: 'carinderia' }, { slug: 'carwash' }];
+    page.props.workspaces = page.all;
+    page.props.last_workspace_id = null;
 });
 
 it('the_menu_has_one_line_for_the_bookkeeper', () => {
     expect(links().filter((href) => href.startsWith('/w/'))).toEqual(['/w/carinderia']);
     expect(menu()).toContain('For the bookkeeper');
+});
+
+it('opens the business that the person opened last', () => {
+    page.props.last_workspace_id = '2';
+    expect(links()).toContain('/w/carwash');
+    expect(menu()).not.toContain('For the bookkeeper:');
+});
+
+it('names the business when it can be another one than expected', () => {
+    expect(menu()).toContain('For the bookkeeper: Carinderia');
+    page.props.last_workspace_id = 'left';
+    expect(menu()).toContain('For the bookkeeper: Carinderia');
+    page.props.workspaces = page.all.slice(1);
+    expect(links()).toContain('/w/carwash');
+    expect(menu()).not.toContain('For the bookkeeper:');
 });
 
 it('has no line for the bookkeeper without books', () => {

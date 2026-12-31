@@ -29,7 +29,8 @@ export function AddToHomeScreen() {
             {phone === 'iphone' ? (
                 <ol className="mt-3 list-decimal space-y-3 pl-6">
                     <li>
-                        {t('In Safari, tap Share.')} <Share aria-hidden className="inline h-5 w-5 align-text-bottom" />
+                        {t('In Safari, tap Share.')} <Share aria-hidden className="inline h-5 w-5 align-text-bottom" />{' '}
+                        {t('No Share button? Tap ••• first.')}
                     </li>
                     <li>{t('Tap “Add to Home Screen”.')}</li>
                     <li>{t('Tap “Add”.')}</li>
