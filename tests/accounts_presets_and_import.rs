@@ -2239,3 +2239,44 @@ async fn the_preview_gives_no_rename_hint_for_an_account_that_a_tax_code_uses(ap
     );
     Ok(())
 }
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_names_a_deactivated_account_that_a_link_points_to(app: Application) -> laravel::Result<()> {
+    for (slug, own, name, by_mapping) in [
+        ("inactive-by-code", "29000", "Percentage Tax Payable", false),
+        ("inactive-by-mapping", "21500", "VAT Payable", true),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": if by_mapping { "SSS Payable" } else { "Output VAT Payable" }, "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" },
+            { "name": name, "account_number": own, "account_type": "liability", "subtype": "tax_liability" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        if by_mapping {
+            map_account(slug, "output_vat", own).await?;
+        } else {
+            store_tax_code(slug, "NON-VAT-3", Some(own)).await?;
+        }
+        accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET is_active = false WHERE account_number = {own}
+                   AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert!(
+            warns_about(
+                &preview,
+                &format!("{own} {name} is deactivated. Activate it to use it.")
+            ),
+            "{preview}"
+        );
+        assert_eq!(preview["will_create"], json!([]), "{slug}");
+    }
+    Ok(())
+}

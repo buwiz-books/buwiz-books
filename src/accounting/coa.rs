@@ -1137,70 +1137,54 @@ async fn build_preset_plan(
         let is_strict = mappings
             .iter()
             .any(|m| m.account_number == spec.number && has_strict_account(m));
-        match assigned.get(spec.number) {
-            Some(LineAccount::Linked(account)) => {
-                will_reuse.push(CoaPresetPlannedReuse {
-                    name: account.name.clone(),
-                    account_number: Some(account.account_number.clone()),
-                    matched_by: "link".into(),
-                });
-                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(account.id));
-            }
-            Some(LineAccount::OnNumber(existing)) => {
-                will_reuse.push(CoaPresetPlannedReuse {
+        let taken = match assigned.get(spec.number) {
+            Some(LineAccount::Linked(account)) => Some((account, "link")),
+            Some(LineAccount::OnNumber(account)) => Some((account, "number")),
+            Some(LineAccount::Named(account)) => Some((account, "name")),
+            Some(LineAccount::LeftOut(_)) | None => None,
+        };
+        if let Some((existing, matched_by)) = taken {
+            will_reuse.push(CoaPresetPlannedReuse {
+                name: existing.name.clone(),
+                account_number: Some(existing.account_number.clone()),
+                matched_by: matched_by.into(),
+            });
+            let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
+            let other_use = matched_by == "number" && has_other_use(existing, spec.name, spec.subtype);
+            if matched_by != "link" && lacks_subtype && !spec.subtype.is_empty() && !other_use {
+                will_fill_subtype.push(CoaPresetPlannedFillSubtype {
                     name: existing.name.clone(),
-                    account_number: Some(existing.account_number.clone()),
-                    matched_by: "number".into(),
+                    subtype: spec.subtype.to_string(),
                 });
-                let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
-                let other_use = has_other_use(existing, spec.name, spec.subtype);
-                if lacks_subtype && !spec.subtype.is_empty() && !other_use {
-                    will_fill_subtype.push(CoaPresetPlannedFillSubtype {
-                        name: existing.name.clone(),
-                        subtype: spec.subtype.to_string(),
-                    });
-                    fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
-                }
-                if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && other_use {
-                    warnings.push(format!(
-                        "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
-                        existing.name, existing.account_number
-                    ));
-                } else if spec.number != CWT_ACCOUNT_NUMBER && lacks_subtype && other_use {
-                    warnings.push(format!(
-                        "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
-                        existing.name, existing.account_number, spec.name
-                    ));
-                    explained_numbers.insert(spec.number);
-                    continue;
-                } else if !existing.is_active {
-                    warnings.push(format!(
-                        "{} {} is deactivated. Activate it to use it.",
-                        existing.account_number, existing.name
-                    ));
-                    explained_numbers.insert(spec.number);
-                    continue;
-                }
-                if is_another_kind(existing, spec) {
-                    other_accounts.insert(spec.number, (existing, spec.name));
-                }
-                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
+                fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
             }
-            Some(LineAccount::Named(named)) => {
-                will_reuse.push(CoaPresetPlannedReuse {
-                    name: named.name.clone(),
-                    account_number: Some(named.account_number.clone()),
-                    matched_by: "name".into(),
-                });
-                if named.subtype.as_deref().is_none_or(|s| s.trim().is_empty()) && !spec.subtype.is_empty() {
-                    will_fill_subtype.push(CoaPresetPlannedFillSubtype {
-                        name: named.name.clone(),
-                        subtype: spec.subtype.to_string(),
-                    });
-                    fill_subtype_ids.push((named.id, spec.subtype.to_string()));
-                }
-                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(named.id));
+            if spec.number == PERCENTAGE_TAX_WITHHELD_NUMBER && other_use {
+                warnings.push(format!(
+                    "{} ({}) is not marked as percentage tax withheld. Create another account with that subtype to record it.",
+                    existing.name, existing.account_number
+                ));
+            } else if spec.number != CWT_ACCOUNT_NUMBER && lacks_subtype && other_use {
+                warnings.push(format!(
+                    "{} ({}) is not {} from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+                    existing.name, existing.account_number, spec.name
+                ));
+                explained_numbers.insert(spec.number);
+                continue;
+            } else if !existing.is_active {
+                warnings.push(format!(
+                    "{} {} is deactivated. Activate it to use it.",
+                    existing.account_number, existing.name
+                ));
+                explained_numbers.insert(spec.number);
+                continue;
             }
+            if matched_by == "number" && is_another_kind(existing, spec) {
+                other_accounts.insert(spec.number, (existing, spec.name));
+            }
+            resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
+            continue;
+        }
+        match assigned.get(spec.number) {
             Some(LineAccount::LeftOut(existing)) if on_conflict != "error" => {
                 warnings.push(format!(
                     "{} is left out: {} is used by {}.",
@@ -1208,7 +1192,7 @@ async fn build_preset_plan(
                 ));
                 explained_numbers.insert(spec.number);
             }
-            Some(LineAccount::LeftOut(_)) | None if by_number.contains_key(spec.number) => {
+            _ if by_number.contains_key(spec.number) => {
                 let existing = by_number[spec.number];
                 let same_type = existing.account_type == spec.account_type;
                 if !same_type {
@@ -1287,7 +1271,7 @@ async fn build_preset_plan(
                     }
                 }
             }
-            Some(LineAccount::LeftOut(_)) | None => {
+            _ => {
                 used_numbers.insert(spec.number.to_string());
                 will_create.push(CoaPresetPlannedCreate {
                     name: spec.name.to_string(),
@@ -1375,7 +1359,9 @@ async fn build_preset_plan(
     // The template does not use these accounts, so apply links no tax code to them.
     resolved_spec_accounts.retain(|number, _| !other_accounts.contains_key(number));
     for (number, id) in &links.mapped {
-        resolved_spec_accounts.insert(number, PlannedAccountTarget::Existing(*id));
+        if existing_accounts.iter().any(|a| a.id == *id && a.is_active) {
+            resolved_spec_accounts.insert(number, PlannedAccountTarget::Existing(*id));
+        }
     }
 
     let will_add_tax_codes: Vec<CoaPresetPlannedTaxCode> = preset_codes
