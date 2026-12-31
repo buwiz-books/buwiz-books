@@ -7,6 +7,6 @@ OnFailure=books-alert@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/books-release %i
-# A release that hangs gives the lock back, and its build is marked as failed.
+# A release that hangs gives the lock back, and its build is marked as failed if it doesn't run yet.
 TimeoutStartSec=3h
 ExecStopPost=/usr/local/bin/books-release-ended %i

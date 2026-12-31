@@ -750,6 +750,27 @@ async fn a_backup_waits_until_the_lock_is_free() -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn a_backup_that_works_too_long_is_a_failure() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
+    let backup = server.tools.0.join("books-backup");
+    let text = fs::read_to_string(&backup)?;
+    assert!(text.contains("timeout -k 1m 3h "));
+    fs::write(&backup, text.replace("timeout -k 1m 3h ", "timeout -k 1m 3s "))?;
+    server.on_upload("sleep 60\n")?;
+
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(124), "{text}");
+    assert!(
+        text.contains("The backup was not done after 3 hours, so it was stopped."),
+        "{text}"
+    );
+    let lock = fs::File::open(server.path("run/books-release-live.lock"))?;
+    assert!(lock.try_lock().is_ok(), "the lock is still held");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_restore_is_refused_while_a_backup_runs() -> laravel::Result<()> {
     let books = books().await?;
     let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
@@ -806,6 +827,32 @@ async fn a_restore_is_refused_without_the_key_of_the_backup() -> laravel::Result
             !server.path("services").exists(),
             "{settings}: the services were touched"
         );
+    }
+
+    // Its keys come into settings that the shell reads...
+    for settings in [
+        "APP_KEY=$(id)\n",
+        "APP_KEY=\"`id`\"\n",
+        "APP_KEY=kept id\n",
+        "APP_KEY=kept;id\n",
+        "APP_KEY=kept\nAPP_PREVIOUS_KEYS='old'$(id)\n",
+    ] {
+        fs::write(downloaded.0.join("live.env"), settings)?;
+        let (restored, text) = run(server.command("restore.sh").arg(&downloaded.0));
+        assert!(!restored, "{settings}: {text}");
+        assert!(text.contains("something else than keys"), "{settings}: {text}");
+        assert!(!server.path("services").exists(), "{settings}");
+    }
+    // These are keys, so the restore goes on until it needs the lock...
+    let backup = fs::File::create(server.path("run/books-release-live.lock"))?;
+    backup.lock()?;
+    for settings in [
+        "APP_KEY=base64:aB3+/x-_=\nAPP_PREVIOUS_KEYS=base64:old=,base64:older=\n",
+        "APP_KEY=\"base64:new=\"\nAPP_PREVIOUS_KEYS=''\nAPP_NAME=\"$(id)\"\n",
+    ] {
+        fs::write(downloaded.0.join("live.env"), settings)?;
+        let (_, text) = run(server.command("restore.sh").arg(&downloaded.0));
+        assert!(text.contains("Try again when it is done."), "{settings}: {text}");
     }
     Ok(())
 }
@@ -898,9 +945,18 @@ async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
     assert!(text.starts_with(&megabytes(larger)), "{text}");
 
     // Without its size, the size of the dump says how much room is needed...
+    let guess = "This backup doesn't say how large its database is, so the check counts ten times its database.dump.\n";
     fs::write(folder.0.join("totals.txt"), counted)?;
     let checked = run(server.command("restore-check.sh").arg(&folder.0));
-    assert_eq!(checked, (true, "Same\n".into()));
+    assert_eq!(checked, (true, format!("{guess}Same\n")));
+    let ran = server.path("ran");
+    let command = format!("a[$(touch '{}')]", ran.display());
+    for other in [command.as_str(), "live", "-1", "1 1", "08", "99999999999999999999"] {
+        fs::write(folder.0.join("totals.txt"), format!("database size|{other}\n{counted}"))?;
+        let checked = run(server.command("restore-check.sh").arg(&folder.0));
+        assert_eq!(checked, (true, format!("{guess}Same\n")), "{other}");
+    }
+    assert!(!ran.exists(), "the check ran a command of the backup");
     let dump = size * 1024;
     fs::File::options()
         .write(true)
@@ -908,8 +964,25 @@ async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
         .set_len(dump)?;
     let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
     assert!(!same, "{text}");
-    assert!(text.starts_with(&megabytes(dump * 10)), "{text}");
+    assert!(text.contains(&megabytes(dump * 10)), "{text}");
     assert_eq!(server.checking_databases().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_starts_no_program_of_a_backup() -> laravel::Result<()> {
+    let folder = Folder::new();
+    let ran = folder.0.join("ran");
+    for file in ["database.dump", "totals.txt"] {
+        fs::write(folder.0.join(file), "")?;
+    }
+    for line in ["\\! touch", "SELECT 1 \\g | touch"] {
+        fs::write(folder.0.join("totals.sql"), format!("{line} '{}'\n", ran.display()))?;
+        let (same, text) = restore_check(&folder);
+        assert!(!same, "{text}");
+        assert!(text.contains("holds a psql command other than \\gexec."), "{text}");
+        assert!(!ran.exists(), "{line}");
+    }
     Ok(())
 }
 
@@ -952,7 +1025,7 @@ async fn a_backup_is_stored_when_its_count_takes_too_long() -> laravel::Result<(
         &format!(
             "PATH=${{PATH#*:}}
 pg_dump \"$@\"
-psql -Xq -d '{url}' -c 'BEGIN; LOCK TABLE users; SELECT pg_sleep(60)' > /dev/null 2>&1 &
+PGAPPNAME=locker psql -Xq -d '{url}' -c 'BEGIN; LOCK TABLE users; SELECT pg_sleep(60)' > /dev/null 2>&1 &
 for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_locks
     WHERE granted AND mode = 'AccessExclusiveLock' AND relation = 'users'::regclass\") == 1 ]] && break; sleep 0.05; done
 "
@@ -966,6 +1039,12 @@ for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_l
         ["database.dump", "files.tar.gz", "live.env", "totals.sql"]
     );
 
+    change(
+        &books.database,
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity
+         WHERE application_name = 'locker' AND datname = current_database()",
+    )
+    .await?;
     fs::remove_file(server.tools.0.join("pg_dump"))?;
     fs::write(
         server.installed.0.join("share/books/totals.sql"),
@@ -1198,6 +1277,11 @@ async fn an_installed_build_is_not_marked_as_failed_later() -> laravel::Result<(
     let (released, text) = run(&mut release.command());
     assert!(released, "{text}");
     assert!(text.contains("Not every old release could be removed."), "{text}");
+    // It keeps its mark when another version runs again...
+    let live = release.server.0.join("srv/books/live");
+    fs::write(live.join("installing"), "build-2\n")?;
+    fs::remove_file(live.join("current"))?;
+    std::os::unix::fs::symlink("releases/build-1", live.join("current"))?;
     release.end("timeout");
     assert_eq!(release.marks(), ["passed"]);
 
@@ -1218,6 +1302,7 @@ async fn a_release_that_is_stopped_after_the_switch_is_finished_later() -> larav
     let release = Release::new("")?;
     stand_in(&release.tools, "systemctl", "echo held\nexec sleep 60\n")?;
     release.stop_when_held()?;
+    release.end("timeout");
     assert!(release.marks().is_empty(), "{:?}", release.marks());
     assert_eq!(release.running(), Path::new("releases/build-2"));
 

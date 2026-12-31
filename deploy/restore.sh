@@ -12,6 +12,12 @@ grep -Eq "^APP_KEY=[\"']?[^\"'[:space:]]" "$backup/live.env" || {
     echo "$backup/live.env has no APP_KEY, so nobody could read the encrypted columns of this backup." >&2
     exit 1
 }
+# The scripts read these lines with the shell once they are in the settings of the server.
+key='[A-Za-z0-9+/=:,_-]*'
+[[ -z $(grep -E '^APP_(KEY|PREVIOUS_KEYS)=' "$backup/live.env" | grep -Ev "^[A-Z_]+=($key|\"$key\"|'$key')$" || true) ]] || {
+    echo "$backup/live.env holds something else than keys in APP_KEY or APP_PREVIOUS_KEYS." >&2
+    exit 1
+}
 sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live

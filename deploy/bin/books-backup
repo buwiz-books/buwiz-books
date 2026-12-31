@@ -17,6 +17,11 @@ if [[ ${1:-} != --locked ]]; then
         # A bit longer than systemd lets a release run.
         flock -w 11700 9 || { echo "It was not done after 3 hours and 15 minutes, so there is no backup." >&2; exit 1; }
     }
+    # The time limit starts here, so a long wait takes nothing from it.
+    code=0
+    timeout -k 1m 3h "$0" --locked || code=$?
+    [[ $code != 124 && $code != 137 ]] || echo "The backup was not done after 3 hours, so it was stopped." >&2
+    exit "$code"
 fi
 
 work=$(mktemp -d -p /var/tmp)

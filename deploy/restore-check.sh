@@ -6,6 +6,11 @@ backup=$(cd "${1:?usage: restore-check.sh FOLDER}" && pwd)
 for file in database.dump totals.txt totals.sql; do
     [[ -f $backup/$file ]] || { echo "This backup can't be checked: $backup/$file is missing." >&2; exit 1; }
 done
+# psql has commands that start programs. The totals only need \gexec, which runs SQL.
+[[ -z $(sed '/^\\gexec$/d' "$backup/totals.sql" | grep '[\]' || true) ]] || {
+    echo "This backup can't be checked: $backup/totals.sql holds a psql command other than \gexec." >&2
+    exit 1
+}
 # On the server root works as postgres. Anybody else uses their own PostgreSQL login.
 as_postgres() { if [[ $EUID == 0 ]]; then runuser -u postgres -- "$@"; else "$@"; fi; }
 sql() { as_postgres psql -X -v ON_ERROR_STOP=1 -q "$@"; }
@@ -28,8 +33,11 @@ missing=$(sql -At -d postgres -c "SELECT string_agg(name, ', ')
 [[ -z $missing ]] || { echo "Install a version of Books on this server first: it lacks the roles $missing." >&2; exit 1; }
 if [[ $EUID == 0 ]]; then
     size=$(sed -n 's/^database size|//p' "$backup/totals.txt")
-    # A dump is compressed, so a backup that doesn't say its size gets a wide guess.
-    [[ -n $size ]] || size=$(($(wc -c < "$backup/database.dump") * 10))
+    # Bash would run what other text holds, and can't count further than this.
+    if [[ ! $size =~ ^[1-9][0-9]{0,14}$ ]]; then
+        echo "This backup doesn't say how large its database is, so the check counts ten times its database.dump."
+        size=$(($(wc -c < "$backup/database.dump") * 10))
+    fi
     live=$(sql -At -d postgres -c "SELECT pg_database_size('books_live')")
     # In KB, like df. The live database shares this disk.
     needed=$(((size > live ? size : live) * 3 / 2 / 1024))

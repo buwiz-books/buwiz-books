@@ -55,7 +55,7 @@ To restore, download `database.dump`, `files.tar.gz` and `live.env` of one backu
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 ```
 
-A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later. A release that isn't done after three hours, or a daily backup after six hours and 15 minutes, is stopped and counts as failed. A release that is stopped in another way, like by a restart of the server, is tried again. A restore, a check and a setup are run by a person at the keyboard, who can stop them. The restore also refuses a `live.env` without an `APP_KEY`. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
+A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later. A release that isn't done after three hours, or a daily backup that works for more than three hours, is stopped and counts as failed. A release that is stopped in another way, like by a restart of the server, is tried again, and one that is stopped when its version already runs is finished by the next run. A restore, a check and a setup are run by a person at the keyboard, who can stop them. The restore also refuses a `live.env` without an `APP_KEY`, or with other text than keys in it. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
 ### Check that a backup comes back
 
@@ -65,7 +65,7 @@ Do this once a month. Put `database.dump`, `totals.txt` and `totals.sql` of one 
 sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
 ```
 
-It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. It needs free space for one and a half times the live database or the database in the backup, whichever is larger, and stops before it starts when there is less. The backup's size is in `totals.txt`; without it, the check counts ten times the size of `database.dump`.
+It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. It needs free space for one and a half times the live database or the database in the backup, whichever is larger, and stops before it starts when there is less. The backup's size is in `totals.txt`; without it, the check says so and counts ten times the size of `database.dump`.
 
 `Same` means that these are equal in the backup and in what came back:
 
