@@ -263,7 +263,7 @@ async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
              INNER JOIN users u ON u.id = wm.user_id
              WHERE wm.user_id = {user_id}
-             ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC
+             ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC, wm.created_at ASC, wm.id ASC
              LIMIT 1"
         )
         .scalar()
