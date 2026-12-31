@@ -13,7 +13,7 @@ now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
 exec 9> /run/books-release-live.lock
-flock -n 9 || { echo "A release is running. Try again when it is done." >&2; exit 1; }
+flock -n 9 || { echo "A release or a backup is running. Try again when it is done." >&2; exit 1; }
 systemctl stop books-release@live.timer books-backup.timer
 trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 
@@ -43,8 +43,6 @@ echo "Waiting for the jobs that run now. The site stays open until they are done
 systemctl stop books-schedule@live.timer books-schedule@live.service "${units[@]:2}"
 systemctl stop "${units[@]:0:2}"
 
-# A backup that still runs copies the database that is replaced now. This waits until it has ended.
-systemctl stop books-backup.service
 sql -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'books_live'" > /dev/null
 sql --single-transaction -c "ALTER DATABASE books_live RENAME TO books_live_before_$now" \
     -c 'ALTER DATABASE books_live_restored RENAME TO books_live'

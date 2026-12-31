@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Emails the founders that a systemd unit failed, or only a part of its work: books-alert UNIT [PART]
+# Emails the founders that something failed: books-alert UNIT, or books-alert WHAT REASON
 set -euo pipefail
-unit=${1:?usage: books-alert UNIT [PART]}
-failed=${2:-$unit}
+failed=${1:?usage: books-alert UNIT, or books-alert WHAT REASON}
+reason=${2:-To see why, run: journalctl -u $failed -n 50}
 # shellcheck source=/dev/null
 source /etc/books/server.conf
 PATH=$PATH:/snap/bin
@@ -10,4 +10,4 @@ PATH=$PATH:/snap/bin
 IFS=, read -ra founders <<< "$FOUNDERS"
 aws ses send-email --region "$MAIL_REGION" --from "$MAIL_FROM" --to "${founders[@]}" \
     --subject "Books server: $failed failed" \
-    --text "$failed failed on the Books server. To see why, run: journalctl -u $unit -n 50"
+    --text "$failed failed on the Books server. $reason"

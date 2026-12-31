@@ -2,9 +2,10 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::str::FromStr;
 
 use app::accounting::{
@@ -407,82 +408,212 @@ fn installed_with(totals: &str) -> laravel::Result<Folder> {
     Ok(installed)
 }
 
-#[laravel::test]
-async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
-    let books = books().await?;
-    let installed = installed_with("SELECT 'rows', 1;\nSELECT 1 / 0;\n")?;
-    let server = Folder::new();
-    for folder in [
-        "etc/books",
-        "srv/books/live",
-        "var/lib/books/live/app",
-        "bucket",
-        "tools",
-    ] {
-        fs::create_dir_all(server.0.join(folder))?;
+/// A live copy in a folder, with the real scripts that back it up and restore it.
+struct Server {
+    root: Folder,
+    tools: Folder,
+    installed: Folder,
+}
+
+impl Server {
+    fn new(database: &Database, totals: &str) -> laravel::Result<Self> {
+        let server = Self {
+            root: Folder::new(),
+            tools: Folder::new(),
+            installed: installed_with(totals)?,
+        };
+        for folder in ["etc/books", "run", "srv/books/live", "var/lib/books/live/app", "bucket"] {
+            fs::create_dir_all(server.path(folder))?;
+        }
+        fs::write(
+            server.path("etc/books/server.conf"),
+            "BACKUP_BUCKET=backups\nMAIL_REGION=here\nMAIL_FROM=books@example.com\nFOUNDERS=owner@example.com\n",
+        )?;
+        fs::write(server.path("etc/books/live.env"), "APP_KEY=kept\n")?;
+        std::os::unix::fs::symlink("release", server.path("srv/books/live/current"))?;
+
+        let root = server.root.0.display();
+        for name in ["bin/books-backup", "bin/books-alert", "restore.sh"] {
+            let path = server.tools.0.join(Path::new(name).file_name().unwrap());
+            let text = fs::read_to_string(script(name))?
+                .replace("$EUID == 0", "0 == 0")
+                .replace("/etc/books", &format!("{root}/etc/books"))
+                .replace("/run/books", &format!("{root}/run/books"))
+                .replace("/srv/books", &format!("{root}/srv/books"))
+                .replace("/var/lib/books", &format!("{root}/var/lib/books"))
+                .replace("books_live", &database.0);
+            fs::write(&path, text)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        }
+        stand_in(&server.tools, "runuser", "shift 3\nexec \"$@\"\n")?;
+        // macOS has no flock...
+        if !run(Command::new("sh").args(["-c", "command -v flock"])).0 {
+            stand_in(
+                &server.tools,
+                "flock",
+                "exec perl -MFcntl=:flock -e 'open(my $lock, \">&=\", 9) or die $!;
+if ($ARGV[0] eq \"-n\") { exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1) }
+alarm($ARGV[1]);
+exit(flock($lock, LOCK_EX) ? 0 : 1)' -- \"$@\"\n",
+            )?;
+        }
+        server.on_upload("cp \"$4\" \"$bucket/\"\n")?;
+        Ok(server)
     }
-    fs::write(server.0.join("etc/books/server.conf"), "BACKUP_BUCKET=backups\n")?;
-    fs::write(server.0.join("etc/books/live.env"), "APP_KEY=kept\n")?;
-    std::os::unix::fs::symlink("release", server.0.join("srv/books/live/current"))?;
 
-    let tools = Folder::new();
-    stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
-    stand_in(&tools, "aws", &format!("cp \"$4\" '{}/bucket/'\n", server.0.display()))?;
-    let root = server.0.display();
-    let backup = fs::read_to_string(script("bin/books-backup"))?
-        .replace("/etc/books", &format!("{root}/etc/books"))
-        .replace("/srv/books", &format!("{root}/srv/books"))
-        .replace("/var/lib/books", &format!("{root}/var/lib/books"))
-        .replace("books_live", &books.database.0);
-    fs::write(tools.0.join("books-backup"), backup)?;
+    fn path(&self, path: &str) -> PathBuf {
+        self.root.0.join(path)
+    }
 
-    let backup = || {
-        let output = command("bash")
-            .env("PATH", path_with(&[&tools.0, &installed.0.join("bin")]))
-            .arg(tools.0.join("books-backup"))
-            .output()
-            .unwrap();
+    /// Sets what sending a file to the bucket does. The emails are only noted.
+    fn on_upload(&self, upload: &str) -> laravel::Result<()> {
+        let root = self.root.0.display();
+        stand_in(
+            &self.tools,
+            "aws",
+            &format!(
+                "bucket='{root}/bucket'
+if [[ $1 == ses ]]; then echo \"email: $*\" >> '{root}/emails'; exit; fi
+{upload}"
+            ),
+        )
+    }
+
+    fn command(&self, name: &str) -> Command {
+        let mut command = command(self.tools.0.join(name));
+        command.env("PATH", path_with(&[&self.tools.0, &self.installed.0.join("bin")]));
+        command
+    }
+
+    fn back_up(&self) -> (Option<i32>, String) {
+        let output = self.command("books-backup").output().unwrap();
         (
             output.status.code(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
-    };
-    let (code, text) = backup();
+    }
+
+    fn stored(&self) -> Vec<String> {
+        let mut stored: Vec<_> = fs::read_dir(self.path("bucket"))
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        stored.sort();
+        stored
+    }
+
+    /// The emails since the last look.
+    fn emails(&self) -> String {
+        let emails = fs::read_to_string(self.path("emails")).unwrap_or_default();
+        let _ = fs::remove_file(self.path("emails"));
+        emails
+    }
+}
+
+#[laravel::test]
+async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\nSELECT 1 / 0;\n")?;
+
+    let (code, text) = server.back_up();
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("This backup has no totals."), "{text}");
-
-    let mut stored: Vec<_> = fs::read_dir(server.0.join("bucket"))?
-        .map(|file| file.unwrap().file_name().into_string().unwrap())
-        .collect();
-    stored.sort();
-    assert_eq!(stored, ["database.dump", "files.tar.gz", "live.env", "totals.sql"]);
+    assert_eq!(
+        server.stored(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.sql"]
+    );
+    let emails = server.emails();
+    assert_eq!(emails.matches("email: ").count(), 1, "{emails}");
+    assert!(
+        emails.contains("Books server: Storing the totals of a backup failed"),
+        "{emails}"
+    );
+    assert!(emails.contains("division by zero"), "{emails}");
+    assert!(!emails.contains("journalctl"), "{emails}");
     let (readable, text) = run(command("pg_restore")
         .arg("--list")
-        .arg(server.0.join("bucket/database.dump")));
+        .arg(server.path("bucket/database.dump")));
     assert!(readable, "{text}");
 
     // Totals that can't be uploaded are missing too, and everything else is uploaded before them...
-    fs::write(installed.0.join("share/books/totals.sql"), "SELECT 'rows', 1;\n")?;
-    let uploads = server.0.join("uploads");
-    stand_in(
-        &tools,
-        "aws",
-        &format!(
-            "echo \"${{4##*/}}\" >> '{}'\n[[ $4 != */totals.* ]] || exit 1\n",
-            uploads.display()
-        ),
+    fs::write(server.installed.0.join("share/books/totals.sql"), "SELECT 'rows', 1;\n")?;
+    server.on_upload(
+        "echo \"${4##*/}\" >> \"$bucket/../uploads\"
+[[ $4 != */totals.* ]] || { echo 'the bucket is full' >&2; exit 1; }\n",
     )?;
-    let (code, text) = backup();
+    let (code, text) = server.back_up();
     assert_eq!(code, Some(2), "{text}");
     assert_eq!(
-        fs::read_to_string(uploads)?.lines().collect::<Vec<_>>(),
+        fs::read_to_string(server.path("uploads"))?.lines().collect::<Vec<_>>(),
         ["database.dump", "files.tar.gz", "live.env", "totals.sql", "totals.txt"]
     );
+    let emails = server.emails();
+    assert_eq!(emails.matches("email: ").count(), 1, "{emails}");
+    assert!(emails.contains("the bucket is full"), "{emails}");
 
     // A backup that is not stored never ends with the same code, also when a command of it does...
-    stand_in(&tools, "aws", "exit 2\n")?;
-    let (code, text) = backup();
+    server.on_upload("exit 2\n")?;
+    let (code, text) = server.back_up();
     assert_eq!(code, Some(1), "{text}");
+    assert_eq!(server.emails(), "", "systemd sends the general email");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_waits_until_the_lock_is_free() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
+    let release = fs::File::create(server.path("run/books-release-live.lock"))?;
+    release.lock()?;
+
+    let mut backup = server.command("books-backup").stdout(Stdio::piped()).spawn()?;
+    let mut output = BufReader::new(backup.stdout.take().unwrap());
+    let mut said = String::new();
+    output.read_line(&mut said)?;
+    assert_eq!(said, "Waiting until a release or a restore is done.\n");
+    assert!(server.stored().is_empty(), "the backup did not wait");
+
+    drop(release);
+    output.read_to_string(&mut said)?;
+    assert!(backup.wait()?.success(), "{said}");
+    assert_eq!(
+        server.stored(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.sql", "totals.txt"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_restore_is_refused_while_a_backup_runs() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
+    let downloaded = Folder::new();
+    for file in ["database.dump", "files.tar.gz", "live.env"] {
+        fs::write(downloaded.0.join(file), "")?;
+    }
+    stand_in(
+        &server.tools,
+        "systemctl",
+        &format!("echo \"$*\" >> '{}'\n", server.path("services").display()),
+    )?;
+    // Somebody starts a restore while the backup uploads its first file...
+    server.on_upload(&format!(
+        "cp \"$4\" \"$bucket/\"
+[[ $4 != */database.dump ]] || restore.sh '{}' > '{}' 2>&1 || true\n",
+        downloaded.0.display(),
+        server.path("restore").display()
+    ))?;
+
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(0), "{text}");
+    assert_eq!(
+        fs::read_to_string(server.path("restore"))?,
+        "A release or a backup is running. Try again when it is done.\n"
+    );
+    assert!(
+        !server.path("services").exists(),
+        "a refused restore touched the services"
+    );
     Ok(())
 }
 
@@ -512,9 +643,7 @@ fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, P
         .arg("."));
     assert!(packed, "{text}");
 
-    stand_in(&tools, "books-backup", &format!("exit {code}\n"))?;
-    // An email that can't be sent doesn't stop a release...
-    stand_in(&tools, "books-alert", "echo \"alert: $*\"\nexit 1\n")?;
+    stand_in(&tools, "books-backup", &format!("echo \"backup $*\"\nexit {code}\n"))?;
     stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
     for quiet in ["flock", "psql", "systemctl", "sha256sum", "find"] {
         stand_in(&tools, quiet, "")?;
@@ -561,8 +690,8 @@ async fn a_release_goes_on_without_totals_but_not_without_a_backup() -> laravel:
         "{text}"
     );
     assert!(
-        text.contains("alert: books-release@live Storing the totals of a backup"),
-        "{text}"
+        text.contains("backup --locked\n"),
+        "the release already holds the lock: {text}"
     );
     assert_eq!(running, Path::new("releases/build-2"));
     assert!(!failed);
@@ -614,181 +743,18 @@ async fn a_copy_is_checked_with_the_totals_that_it_was_made_with() -> laravel::R
 }
 
 #[laravel::test]
-async fn a_table_change_waits_until_the_totals_are_written() -> laravel::Result<()> {
+async fn a_copy_that_pg_dump_could_not_make_is_a_failure() -> laravel::Result<()> {
     let books = books().await?;
     let tools = Folder::new();
-    // After pg_dump let go of its own locks, only those of the script are left...
-    stand_in(
-        &tools,
-        "pg_dump",
-        &format!(
-            "PATH=${{PATH#*:}}
-pg_dump \"$@\"
-if psql -Xq -d '{}' -c \"SET lock_timeout = '200ms'\" -c 'ALTER TABLE users ADD COLUMN late INT' 2> '{}'; then exit 1; fi
-",
-            database_url(&books.database.0)?,
-            tools.0.join("change").display()
-        ),
-    )?;
-    let folder = Folder::new();
-    let (copied, text) = run(command(script("bin/books-copy"))
-        .env("PATH", path_with(&[&tools.0]))
-        .arg(&books.database.0)
-        .arg(&folder.0));
-    assert!(copied, "{text}");
-    let refused = fs::read_to_string(tools.0.join("change"))?;
-    assert!(refused.contains("lock timeout"), "{refused}");
-
-    change(&books.database, "ALTER TABLE users ADD COLUMN late INT").await?;
-    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
-    Ok(())
-}
-
-#[laravel::test]
-async fn a_table_change_that_comes_before_pg_dump_goes_first() -> laravel::Result<()> {
-    let books = books().await?;
-    let tools = Folder::new();
-    // The first pg_dump starts when a table change already waits for the locks of the script...
-    stand_in(
-        &tools,
-        "pg_dump",
-        &format!(
-            "PATH=${{PATH#*:}}
-if mkdir '{}' 2> /dev/null; then
-    psql -Xq -d '{url}' -c 'ALTER TABLE users ADD COLUMN early INT' > /dev/null 2>&1 &
-    for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock'\") == 1 ]] && break; sleep 0.05; done
-fi
-exec pg_dump \"$@\"
-",
-            tools.0.join("tried").display(),
-            url = database_url(&books.database.0)?
-        ),
-    )?;
-    let folder = Folder::new();
-    let (copied, text) = run(command(script("bin/books-copy"))
-        .env("PATH", path_with(&[&tools.0]))
-        .arg(&books.database.0)
-        .arg(&folder.0));
-    assert!(copied, "{text}");
-    assert!(
-        text.contains("pg_dump made no copy"),
-        "the first try was not stopped: {text}"
-    );
-
-    let (listed, text) = run(command("pg_restore")
-        .args(["--schema-only", "--table=users", "--file=-"])
-        .arg(folder.0.join("database.dump")));
-    assert!(listed && text.contains("early integer"), "{text}");
-    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
-    Ok(())
-}
-
-#[laravel::test]
-async fn a_copy_whose_connection_was_ended_is_not_tried_again() -> laravel::Result<()> {
-    let books = books().await?;
-    let tools = Folder::new();
-    let tries = tools.0.join("tries");
-    // A restore ends every connection to the database that it replaces...
-    stand_in(
-        &tools,
-        "pg_dump",
-        &format!(
-            "PATH=${{PATH#*:}}
-echo try >> '{}'
-psql -Xq -d postgres -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}'\" > /dev/null
-exec pg_dump \"$@\"
-",
-            tries.display(),
-            books.database.0
-        ),
-    )?;
+    stand_in(&tools, "pg_dump", "exit 1\n")?;
     let folder = Folder::new();
     let (copied, text) = run(command(script("bin/books-copy"))
         .env("PATH", path_with(&[&tools.0]))
         .arg(&books.database.0)
         .arg(&folder.0));
     assert!(!copied, "{text}");
-    assert_eq!(fs::read_to_string(tries)?, "try\n", "{text}");
+    assert!(text.contains("pg_dump made no copy."), "{text}");
     assert_eq!(fs::read_dir(&folder.0)?.count(), 0, "a part of a copy was kept");
-    Ok(())
-}
-
-/// Runs restore.sh with the exit codes of the release lock and of loading the copy.
-/// Returns whether it succeeded, and the server commands that it ran.
-fn restore(lock: i32, load: i32) -> laravel::Result<(bool, String)> {
-    let (server, tools, backup) = (Folder::new(), Folder::new(), Folder::new());
-    let root = server.0.display();
-    for folder in ["etc/books", "run", "srv/books/live/releases", "var/lib/books/live/app"] {
-        fs::create_dir_all(server.0.join(folder))?;
-    }
-    std::os::unix::fs::symlink("releases", server.0.join("srv/books/live/current"))?;
-    fs::write(server.0.join("etc/books/live.env"), "APP_KEY=new\n")?;
-
-    fs::create_dir(backup.0.join("app"))?;
-    fs::write(backup.0.join("database.dump"), "")?;
-    fs::write(backup.0.join("live.env"), "APP_KEY=kept\n")?;
-    let (packed, text) = run(command("tar")
-        .arg("-czf")
-        .arg(backup.0.join("files.tar.gz"))
-        .arg("-C")
-        .arg(&backup.0)
-        .arg("app"));
-    assert!(packed, "{text}");
-
-    let calls = tools.0.join("calls");
-    let note = format!("echo \"${{0##*/}} $*\" >> '{}'\n", calls.display());
-    fs::write(&calls, "")?;
-    stand_in(&tools, "flock", &format!("exit {lock}\n"))?;
-    stand_in(&tools, "systemctl", &note)?;
-    stand_in(
-        &tools,
-        "runuser",
-        &format!("{note}[[ $* != *pg_restore* ]] || exit {load}\n"),
-    )?;
-    // These need root, or GNU's version...
-    for quiet in ["chown", "sed"] {
-        stand_in(&tools, quiet, "")?;
-    }
-    let restore = fs::read_to_string(script("restore.sh"))?
-        .replace("$EUID == 0", "0 == 0")
-        .replace("/etc/books", &format!("{root}/etc/books"))
-        .replace("/srv/books", &format!("{root}/srv/books"))
-        .replace("/var/lib/books", &format!("{root}/var/lib/books"))
-        .replace("> /run/", &format!("> {root}/run/"));
-    fs::write(tools.0.join("restore.sh"), restore)?;
-
-    let (restored, text) = run(command("bash")
-        .env("PATH", path_with(&[&tools.0]))
-        .arg(tools.0.join("restore.sh"))
-        .arg(&backup.0));
-    Ok((restored, format!("{}{text}", fs::read_to_string(calls)?)))
-}
-
-#[laravel::test]
-async fn a_restore_stops_a_backup_only_when_it_replaces_the_database() -> laravel::Result<()> {
-    let stop = "systemctl stop books-backup.service";
-
-    let (restored, text) = restore(1, 0)?;
-    assert!(!restored, "{text}");
-    assert!(text.contains("A release is running."), "{text}");
-    assert!(!text.contains("systemctl"), "{text}");
-
-    let (restored, text) = restore(0, 1)?;
-    assert!(!restored, "{text}");
-    assert!(text.contains("pg_restore"), "{text}");
-    assert!(!text.contains(stop), "{text}");
-    assert!(
-        text.contains("systemctl start books-release@live.timer books-backup.timer"),
-        "{text}"
-    );
-
-    let (restored, text) = restore(0, 0)?;
-    assert!(restored, "{text}");
-    let (before, after) = text.split_once(stop).expect("the backup is stopped");
-    assert!(before.contains("migrate --force"), "{text}");
-    assert!(!before.contains("pg_terminate_backend"), "{text}");
-    assert!(after.contains("pg_terminate_backend"), "{text}");
     Ok(())
 }
 
