@@ -2268,6 +2268,18 @@ async fn the_preview_names_a_deactivated_account_that_a_link_points_to(app: Appl
         })
         .await?;
 
+        if by_mapping {
+            with_admin_context(async move || {
+                db::query!(
+                    "UPDATE tax_codes SET account_id = NULL
+                     WHERE code = 'VAT-12' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+                )
+                .update()
+                .await
+            })
+            .await?;
+        }
+
         let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
         assert!(
             warns_about(
@@ -2277,6 +2289,7 @@ async fn the_preview_names_a_deactivated_account_that_a_link_points_to(app: Appl
             "{preview}"
         );
         assert_eq!(preview["will_create"], json!([]), "{slug}");
+        assert_eq!(preview["will_link_tax_codes"], json!([]), "{slug}");
     }
     Ok(())
 }

@@ -99,7 +99,13 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
             {preview.will_link_tax_codes.length > 0 && (
                 <li>
                     <strong className="tabular-figures">{preview.will_link_tax_codes.length}</strong> tax codes without
-                    a category will get one: {preview.will_link_tax_codes.map((t) => t.code).join(', ')}
+                    a category will get one:{' '}
+                    {preview.will_link_tax_codes.map((t, index) => (
+                        <React.Fragment key={t.code}>
+                            {index > 0 && ', '}
+                            <span className="whitespace-nowrap">{t.code}</span>
+                        </React.Fragment>
+                    ))}
                 </li>
             )}
             {preview.changes_preset && <li>This becomes the template of the workspace</li>}

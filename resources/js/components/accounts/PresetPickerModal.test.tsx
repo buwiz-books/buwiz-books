@@ -54,9 +54,17 @@ it('names the tax codes that the template adds', () => {
     expect(html).not.toContain('Nothing to do');
 });
 
-it('names the tax codes that get a category', () => {
+it('names the tax codes that get a category and keeps each code on one line', () => {
     const html = renderToStaticMarkup(
-        <PresetChanges preview={preview({ will_link_tax_codes: [{ code: 'VAT-12', name: '12% Standard VAT' }] })} />,
+        <PresetChanges
+            preview={preview({
+                will_link_tax_codes: [
+                    { code: 'EWT-WI010', name: '5% Professional Fees EWT (Individual)' },
+                    { code: 'EWT-WC100', name: '5% Rental EWT (Corporate)' },
+                ],
+            })}
+        />,
     );
-    expect(html).toContain('tax codes without a category will get one: VAT-12');
+    expect(html.replace(/<[^>]*>/g, '')).toContain('tax codes without a category will get one: EWT-WI010, EWT-WC100');
+    expect(html).toContain('<span class="whitespace-nowrap">EWT-WI010</span>');
 });
