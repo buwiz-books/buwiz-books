@@ -1,0 +1,1278 @@
+//! Closes the day of a shop: one press saves the whole evening.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::time::Timestamp;
+use laravel::time::civil::Date;
+use serde_json::{Value, json};
+
+use super::books::{self, Part, Record};
+use super::cost_words::{CostAccount, account_for};
+use super::day_sum::{
+    BOX_AT_HOME, CanNotBe, DRAWER, Drawer, Evening, MoneyIn, NotPaid, OldDebt, OtherIn, PaidOut, Role, Said, Sum,
+};
+use super::door::{Answer, Answers, Plan, Question, Save, Work, Written};
+use super::evening::{
+    self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, debt_moves, least_owed_from,
+    moved_in_place,
+};
+use super::kinds::{Blanks, Filled, Kind, NeedsBlank, Who, name_key};
+use super::receipts;
+use super::shop_save::open_shop;
+use super::start_numbers::Start;
+use crate::accounting::accounts_service::MappedAccount;
+use crate::accounting::date_in_timezone;
+use crate::accounting::journal::DoorLine;
+use crate::models::{Account, Shop, ShopPlace};
+
+const BORROWED: MappedAccount = MappedAccount {
+    source_key: "borrowed",
+    name: "Borrowed Money",
+    account_type: "liability",
+    subtype: "short_term_loan",
+    first_number: 20300,
+};
+
+/// The part of an old debt that nobody wrote down before. It has its own entry, on the first day of the shop.
+const OLD_DEBT: &str = "old_debt";
+
+pub(crate) struct DayClose {
+    shop_id: Uuid,
+    day: Date,
+    drawer_start: Option<Decimal>,
+    drawer_now: Option<Decimal>,
+    paid_out: Vec<PaidLine>,
+    wallet_in: Vec<(Uuid, Decimal)>,
+    not_paid: Vec<(Who, Decimal)>,
+    old_debts_paid: Vec<(Who, Decimal, Option<Uuid>)>,
+    i_took: Option<Decimal>,
+    money_in_no_sale: Vec<MoneyInLine>,
+    said_total: Option<Decimal>,
+    stays_for_tomorrow: Option<Decimal>,
+    gap_answer: Option<String>,
+    owed_before: BTreeMap<String, bool>,
+}
+
+struct PaidLine {
+    what: String,
+    amount: Decimal,
+    person: Option<Who>,
+    from: Option<Uuid>,
+}
+
+struct MoneyInLine {
+    why: WhyIn,
+    amount: Decimal,
+    place: Option<Uuid>,
+}
+
+/// Why money came in that is no sale. A deposit and a loan have a person, and the owner needs none.
+enum WhyIn {
+    OwnerPut,
+    Deposit(Who),
+    Borrowed(Who),
+}
+
+impl WhyIn {
+    fn of(line: &Blanks) -> Option<Self> {
+        let why = line.words("why").expect("a needed blank");
+        match (why.as_str(), line.who("person")) {
+            ("owner_put", None) => Some(Self::OwnerPut),
+            ("deposit", Some(who)) => Some(Self::Deposit(who)),
+            ("borrowed", Some(who)) => Some(Self::Borrowed(who)),
+            _ => None,
+        }
+    }
+
+    fn person(&self) -> Option<&Who> {
+        match self {
+            Self::OwnerPut => None,
+            Self::Deposit(who) | Self::Borrowed(who) => Some(who),
+        }
+    }
+}
+
+/// The day of a shop at this moment. Until `day_ends_at` it is still the day before.
+fn shop_day(now: Timestamp, timezone: &str, shop: &Shop) -> Date {
+    let calendar_day = date_in_timezone(now, timezone);
+    // The same time zone as for the calendar day: UTC when the one of the business is unknown.
+    let local = now.in_tz(timezone.trim()).or_else(|_| now.in_tz("UTC"));
+    if local.is_ok_and(|local| local.time() < shop.day_ends_at) {
+        calendar_day.yesterday().unwrap_or(calendar_day)
+    } else {
+        calendar_day
+    }
+}
+
+impl Work for DayClose {
+    type Plan = DayPlan;
+
+    fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>> {
+        let mut needs = Vec::new();
+        for name in ["paid_out", "not_paid", "old_debts_paid", "money_in_no_sale"] {
+            let mut amounts = blanks.lines(name).iter().map(|line| line.money("amount"));
+            if amounts.any(|amount| amount.is_some_and(|amount| amount.is_zero())) {
+                needs.push(NeedsBlank::new(
+                    name,
+                    "Write an amount above zero, or leave the line out.",
+                ));
+            }
+        }
+        let money_in_no_sale: Vec<MoneyInLine> = blanks
+            .lines("money_in_no_sale")
+            .iter()
+            .filter_map(|line| {
+                Some(MoneyInLine {
+                    why: WhyIn::of(line)?,
+                    amount: amount_of(line),
+                    place: line.id("place"),
+                })
+            })
+            .collect();
+        if money_in_no_sale.len() < blanks.lines("money_in_no_sale").len() {
+            needs.push(NeedsBlank::new(
+                "money_in_no_sale",
+                "Name the person for a deposit and for borrowed money, and nobody for money of the owner.",
+            ));
+        }
+        let wallet_in: Vec<(Uuid, Decimal)> = blanks
+            .lines("wallet_in")
+            .iter()
+            .map(|line| (line.id("place").expect("a needed blank"), amount_of(line)))
+            .collect();
+        if wallet_in
+            .iter()
+            .map(|(place_id, _)| place_id)
+            .collect::<BTreeSet<_>>()
+            .len()
+            < wallet_in.len()
+        {
+            needs.push(NeedsBlank::new("wallet_in", "Write each place once."));
+        }
+        if !needs.is_empty() {
+            return Err(needs);
+        }
+        let person = |line: &Blanks| line.who("person").expect("a needed blank");
+        let not_paid = blanks.lines("not_paid").iter();
+        let old_debts_paid = blanks.lines("old_debts_paid").iter();
+        let paid_out = blanks.lines("paid_out").iter().map(|line| PaidLine {
+            what: line.words("what").expect("a needed blank"),
+            amount: amount_of(line),
+            person: line.who("person"),
+            from: line.id("from"),
+        });
+        Ok(Self {
+            shop_id: blanks.id("shop").expect("a needed blank"),
+            day: blanks.day("day").expect("a needed blank"),
+            drawer_start: blanks.money("drawer_start"),
+            drawer_now: blanks.money("drawer_now"),
+            paid_out: paid_out.collect(),
+            wallet_in,
+            not_paid: not_paid.map(|line| (person(line), amount_of(line))).collect(),
+            old_debts_paid: old_debts_paid
+                .map(|line| (person(line), amount_of(line), line.id("place")))
+                .collect(),
+            i_took: blanks.money("i_took"),
+            money_in_no_sale,
+            said_total: blanks.money("said_total"),
+            stays_for_tomorrow: blanks.money("stays_for_tomorrow"),
+            gap_answer: None,
+            owed_before: BTreeMap::new(),
+        })
+    }
+
+    fn hear(&mut self, answers: &Answers) {
+        self.gap_answer.clone_from(&answers.gap);
+        self.owed_before.clone_from(&answers.owed_before);
+    }
+
+    /// Decided: the phone makes the key, and not the shop and the day, because a day that was taken back is closed again.
+    /// The price is that a second phone is told about the saved day by `still_open` and not by the key.
+    fn own_key(&self) -> Option<String> {
+        None
+    }
+
+    async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        evening::hold_day(workspace_id, self.shop_id, self.day).await?;
+        evening::hold_shop(workspace_id, self.shop_id).await?;
+        let shop_id = self.shop_id;
+        let of_shop: Option<(Option<Uuid>, Option<Uuid>)> = db::query!(
+            "SELECT drawer_place_id, box_place_id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id}"
+        )
+        .select_one_as()
+        .await?;
+        let of_shop = of_shop
+            .into_iter()
+            .flat_map(|(drawer, at_home)| [drawer, at_home])
+            .flatten();
+        let named = self.wallet_in.iter().map(|(place_id, _)| *place_id);
+        let named = named
+            .chain(self.paid_out.iter().filter_map(|line| line.from))
+            .chain(self.old_debts_paid.iter().filter_map(|(.., place)| *place))
+            .chain(self.money_in_no_sale.iter().filter_map(|line| line.place));
+        evening::hold_books(workspace_id, of_shop.chain(named)).await
+    }
+
+    async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        let Some(saved) = evening::saved_day(workspace_id, self.shop_id, self.day).await? else {
+            return Ok(());
+        };
+        let (day_id, rev) = (saved.id, saved.rev);
+        let receipt_id: Option<Uuid> = db::query!(
+            "SELECT r.id FROM action_receipts r
+             CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+             WHERE r.workspace_id = {workspace_id} AND saved.record->>'type' = 'shop_day'
+               AND saved.record->>'id' = {day_id}::uuid::text AND (saved.record->>'version')::integer = {rev}"
+        )
+        .scalar()
+        .await?;
+        let receipt = match receipt_id {
+            Some(id) => receipts::with_id(workspace_id, id).await?,
+            None => None,
+        };
+        let why = format!("{} is saved already. Nothing was changed.", self.day);
+        Err(Answer::Refused { why, receipt }.into())
+    }
+
+    /// Decided: a line is the same cost again when a cost of that day has its words and its amount, by the rule of
+    /// `cost.save`. One yes counts for all of them, and a line that is the same cost is left out of the card. The price
+    /// is one question for two equal costs.
+    async fn same_again(&self, workspace_id: Uuid) -> laravel::Result<Option<String>> {
+        let (shop_id, day) = (self.shop_id, self.day);
+        let saved: Vec<(String, Decimal)> = db::query!(
+            "SELECT what, total FROM costs
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'counted'
+               AND came_from <> 'start'"
+        )
+        .select_as()
+        .await?;
+        let is_saved = |line: &&PaidLine| {
+            let mut saved = saved.iter();
+            saved.any(|(what, total)| name_key(what) == name_key(&line.what) && *total == line.amount)
+        };
+        let again: Vec<String> = self
+            .paid_out
+            .iter()
+            .filter(is_saved)
+            .map(|line| format!("{} {}", line.what, line.amount))
+            .collect();
+        Ok((!again.is_empty()).then(|| {
+            format!(
+                "{} is saved for {day} already. Is this another one? If not, leave it out.",
+                again.join(", ")
+            )
+        }))
+    }
+
+    fn books_on(&self) -> Option<Date> {
+        Some(self.day)
+    }
+
+    async fn plan(self, workspace_id: Uuid) -> laravel::Result<DayPlan> {
+        let (currency, timezone) = evening::business(workspace_id).await?;
+        let shop = open_shop(workspace_id, self.shop_id).await?;
+        if self.day > shop_day(laravel::now().timestamp(), &timezone, &shop) {
+            return Err(laravel::Error::msg("This day is after today."));
+        }
+        if self.day < FIRST_DAY {
+            return Err(laravel::Error::msg("This day is too long ago. Check the year."));
+        }
+        let start = Start::of(workspace_id, shop.id).await?;
+        if let Some(start) = &start
+            && self.day < start.first_day
+        {
+            return Err(laravel::Error::msg(format!(
+                "The first day of this shop is {}. Choose that day or a later one.",
+                start.first_day
+            )));
+        }
+        let income = income_account(workspace_id, &shop).await?;
+
+        let mut places = Places::of(workspace_id, &shop).await?;
+        if let (Some(box_id), Some(_)) = (shop.box_place_id, &self.stays_for_tomorrow) {
+            places.key(box_id).await?;
+        }
+        let (drawer, saved_earlier) = self.drawer(workspace_id, &shop, start.as_ref()).await?;
+        let mut people = People::of(workspace_id).await?;
+
+        let mut said = Vec::new();
+        for (place_id, amount) in &self.wallet_in {
+            if Some(*place_id) == shop.drawer_place_id {
+                return Err(Answer::needs("wallet_in", "The drawer is counted. Leave it out here."));
+            }
+            said.push(Said {
+                place: places.key(*place_id).await?,
+                amount: amount.clone(),
+            });
+        }
+        let mut costs = Vec::new();
+        for line in &self.paid_out {
+            costs.push(PlannedCost {
+                what: line.what.clone(),
+                amount: line.amount.clone(),
+                person: line.person.as_ref().map(|who| people.find(who)).transpose()?,
+                from: places.key_or_drawer("paid_out", line.from).await?,
+                account: account_for(workspace_id, &line.what).await?,
+            });
+        }
+        let mut not_paid = Vec::new();
+        for (who, amount) in &self.not_paid {
+            not_paid.push((people.find(who)?, amount.clone()));
+        }
+        let mut other_in = Vec::new();
+        for line in &self.money_in_no_sale {
+            let person = line.why.person().map(|who| people.find(who)).transpose()?;
+            let key = person.as_ref().map(|person| person.id.to_string()).unwrap_or_default();
+            other_in.push(PlannedMoneyIn {
+                why: match line.why {
+                    WhyIn::OwnerPut => MoneyIn::OwnerPut,
+                    WhyIn::Deposit(_) => MoneyIn::Deposit { person: key },
+                    WhyIn::Borrowed(_) => MoneyIn::Borrowed { person: key },
+                },
+                amount: line.amount.clone(),
+                person,
+                place: places.key_or_drawer("money_in_no_sale", line.place).await?,
+            });
+        }
+        let mut old_debts = Vec::new();
+        for (who, amount, place) in &self.old_debts_paid {
+            old_debts.push(PlannedDebt {
+                person: people.find(who)?,
+                amount: amount.clone(),
+                place: places.key_or_drawer("old_debts_paid", *place).await?,
+            });
+        }
+        let owed_from_before = self
+            .owed_from_before(workspace_id, start.as_ref(), &mut old_debts, &mut said)
+            .await?;
+
+        let evening = Evening {
+            drawer: drawer.clone(),
+            saved_earlier: saved_earlier.iter().map(|(_, amount)| amount).sum(),
+            paid_out: costs.iter().map(PlannedCost::for_the_sum).collect(),
+            i_took: self.i_took.clone().unwrap_or_default(),
+            said,
+            not_paid: not_paid
+                .iter()
+                .map(|(person, amount)| NotPaid {
+                    person: person.id.to_string(),
+                    amount: amount.clone(),
+                })
+                .collect(),
+            old_debts: old_debts.iter().map(PlannedDebt::for_the_sum).collect(),
+            other_in: other_in.iter().map(PlannedMoneyIn::for_the_sum).collect(),
+            said_total: self.said_total.clone(),
+        };
+        let sum = evening.sum().map_err(|wrong| can_not_be(&wrong, &places))?;
+        if let Some(drawer) = &drawer {
+            self.assert_next_day_fits(workspace_id, &shop, drawer).await?;
+        }
+        let gap_answer = self.answer_about_the_gap(&sum)?;
+
+        let mut lines = Vec::new();
+        for part in &sum.parts {
+            for line in &part.lines {
+                let (account, person_id) = match &line.role {
+                    Role::Place(key) => (LineAccount::of_place(workspace_id, places.get(key)?).await?, None),
+                    Role::Owes(id) => (
+                        LineAccount::mapped(workspace_id, "accounts_receivable").await?,
+                        Some(id),
+                    ),
+                    Role::Sales => (LineAccount::Known(income.clone().into()), None),
+                    Role::Cost(position) => (LineAccount::Known(costs[*position].account.clone()), None),
+                    Role::OwnerTook => (LineAccount::mapped(workspace_id, "owner_draw").await?, None),
+                    Role::OwnerPut => (LineAccount::mapped(workspace_id, "owner_equity").await?, None),
+                    Role::Deposit(id) => (
+                        LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await?,
+                        Some(id),
+                    ),
+                    Role::Borrowed(id) => (LineAccount::when_needed(workspace_id, &BORROWED).await?, Some(id)),
+                    Role::Gap => (LineAccount::mapped(workspace_id, "drawer_gap").await?, None),
+                };
+                let person = match (&line.role, person_id) {
+                    (Role::Cost(position), _) => costs[*position].person.clone(),
+                    (_, Some(id)) => Some(people.with_id(id)?),
+                    (_, None) => None,
+                };
+                lines.push(DayLine {
+                    part: part.name,
+                    account,
+                    person,
+                    amount: line.amount.clone(),
+                });
+            }
+        }
+        for (person, _, amount) in &owed_from_before {
+            for (source_key, person, amount) in [
+                ("accounts_receivable", Some(person.clone()), amount.clone()),
+                ("owner_equity", None, -amount),
+            ] {
+                lines.push(DayLine {
+                    part: OLD_DEBT,
+                    account: LineAccount::mapped(workspace_id, source_key).await?,
+                    person,
+                    amount,
+                });
+            }
+        }
+        Ok(DayPlan {
+            open_days_before: open_days_before(workspace_id, &shop, start.as_ref(), self.day).await?,
+            day: self.day,
+            said_total: self.said_total,
+            i_took: self.i_took.unwrap_or_default(),
+            saved_earlier,
+            shop,
+            currency,
+            income,
+            places,
+            people,
+            drawer,
+            costs,
+            not_paid,
+            old_debts,
+            owed_from_before,
+            other_in,
+            sum,
+            gap_answer,
+            lines,
+        })
+    }
+}
+
+fn amount_of(line: &Blanks) -> Decimal {
+    line.money("amount").expect("a needed blank")
+}
+
+/// The income account of the shop, with the labels that the sale copies.
+async fn income_account(workspace_id: Uuid, shop: &Shop) -> laravel::Result<Account> {
+    let account_id = shop.income_account_id;
+    let account: Account = db::query!(
+        "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                is_vat_exempt, default_atc_code, created_at, updated_at
+         FROM accounts
+         WHERE workspace_id = {workspace_id} AND id = {account_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))?;
+    if !account.is_active {
+        return Err(laravel::Error::msg(format!(
+            "The income account '{} {}' of the shop is not active. Activate it first.",
+            account.account_number, account.name
+        )));
+    }
+    if account.vat_classification.as_deref() == Some("vatable") {
+        return Err(laravel::Error::msg(format!(
+            "Shops can not add VAT to their sales yet, and the account {} is for sales with VAT. Nothing was saved.",
+            account.name
+        )));
+    }
+    Ok(account)
+}
+
+/// The places of an evening under the names that the sum uses.
+struct Places {
+    workspace_id: Uuid,
+    shop: Shop,
+    by_key: BTreeMap<String, ShopPlace>,
+}
+
+impl Places {
+    async fn of(workspace_id: Uuid, shop: &Shop) -> laravel::Result<Self> {
+        let mut places = Self {
+            workspace_id,
+            shop: shop.clone(),
+            by_key: BTreeMap::new(),
+        };
+        if let Some(drawer_id) = shop.drawer_place_id {
+            places.key(drawer_id).await?;
+        }
+        Ok(places)
+    }
+
+    async fn key(&mut self, place_id: Uuid) -> laravel::Result<String> {
+        let key = if self.shop.drawer_place_id == Some(place_id) {
+            DRAWER.to_string()
+        } else if self.shop.box_place_id == Some(place_id) {
+            BOX_AT_HOME.to_string()
+        } else {
+            place_id.to_string()
+        };
+        if !self.by_key.contains_key(&key) {
+            let place = evening::place_of(self.workspace_id, &self.shop, place_id).await?;
+            self.by_key.insert(key.clone(), place);
+        }
+        Ok(key)
+    }
+
+    /// Decided: a line without a place means the drawer, because that is where most of the evening happens. The card
+    /// shows the place before Save. The price is that a shop without a drawer has to choose one in each line.
+    async fn key_or_drawer(&mut self, blank: &'static str, place_id: Option<Uuid>) -> laravel::Result<String> {
+        match place_id.or(self.shop.drawer_place_id) {
+            Some(place_id) => self.key(place_id).await,
+            None => Err(Answer::needs(
+                blank,
+                "This shop has no drawer. Choose a place in each line.",
+            )),
+        }
+    }
+
+    fn get(&self, key: &str) -> laravel::Result<&ShopPlace> {
+        self.by_key
+            .get(key)
+            .ok_or_else(|| laravel::Error::msg("A place of this evening is missing"))
+    }
+}
+
+struct PlannedCost {
+    what: String,
+    amount: Decimal,
+    person: Option<Person>,
+    from: String,
+    account: CostAccount,
+}
+
+impl PlannedCost {
+    fn for_the_sum(&self) -> PaidOut {
+        PaidOut {
+            from: self.from.clone(),
+            amount: self.amount.clone(),
+        }
+    }
+}
+
+struct PlannedDebt {
+    person: Person,
+    amount: Decimal,
+    place: String,
+}
+
+impl PlannedDebt {
+    fn for_the_sum(&self) -> OldDebt {
+        OldDebt {
+            person: self.person.id.to_string(),
+            place: self.place.clone(),
+            amount: self.amount.clone(),
+        }
+    }
+}
+
+struct PlannedMoneyIn {
+    why: MoneyIn,
+    amount: Decimal,
+    person: Option<Person>,
+    place: String,
+}
+
+impl PlannedMoneyIn {
+    fn for_the_sum(&self) -> OtherIn {
+        OtherIn {
+            why: self.why.clone(),
+            place: self.place.clone(),
+            amount: self.amount.clone(),
+        }
+    }
+
+    fn why(&self) -> &'static str {
+        match self.why {
+            MoneyIn::OwnerPut => "owner_put",
+            MoneyIn::Deposit { .. } => "deposit",
+            MoneyIn::Borrowed { .. } => "borrowed",
+        }
+    }
+}
+
+fn check_numbers(words: String) -> laravel::Error {
+    Answer::asks(Question::CheckNumbers { words })
+}
+
+fn can_not_be(wrong: &CanNotBe, places: &Places) -> laravel::Error {
+    match wrong {
+        CanNotBe::BelowZero { place, sales } => {
+            let name = places.get(place).map_or(place.as_str(), |place| &place.name);
+            check_numbers(format!(
+                "{name} would have sold {}. Check its numbers, what was paid out, and the old debts.",
+                sales.normalized()
+            ))
+        }
+        CanNotBe::StaysMoreThanCounted { now, stays } => check_numbers(format!(
+            "{stays} can not stay for tomorrow: there is {now} in the drawer."
+        )),
+    }
+}
+
+impl DayClose {
+    /// The count of the drawer, and the costs that it paid earlier that day.
+    async fn drawer(
+        &self,
+        workspace_id: Uuid,
+        shop: &Shop,
+        start: Option<&Start>,
+    ) -> laravel::Result<(Option<Drawer>, Vec<(String, Decimal)>)> {
+        let Some(place_id) = shop.drawer_place_id else {
+            let filled = [
+                ("drawer_start", &self.drawer_start),
+                ("drawer_now", &self.drawer_now),
+                ("i_took", &self.i_took),
+                ("stays_for_tomorrow", &self.stays_for_tomorrow),
+            ];
+            let blanks: Vec<NeedsBlank> = filled
+                .into_iter()
+                .filter(|(_, amount)| amount.is_some())
+                .map(|(name, _)| NeedsBlank::new(name, "Leave this empty: this shop has no drawer."))
+                .collect();
+            return if blanks.is_empty() {
+                Ok((None, Vec::new()))
+            } else {
+                Err(Answer::NeedsBlank { blanks }.into())
+            };
+        };
+        let Some(now) = self.drawer_now.clone() else {
+            return Err(Answer::needs("drawer_now", "Count the drawer."));
+        };
+        if shop.box_place_id.is_none() && self.stays_for_tomorrow.as_ref().is_some_and(|stays| *stays < now) {
+            return Err(Answer::needs(
+                "stays_for_tomorrow",
+                "This shop has no box at home. Leave this empty.",
+            ));
+        }
+        let known = known_morning(workspace_id, shop.id, place_id, start, self.day).await?;
+        let morning = match (&self.drawer_start, known) {
+            (None, Some(known)) => known,
+            (Some(typed), None) => typed.clone(),
+            (Some(typed), Some(known)) if *typed == known => known,
+            (Some(_), Some(known)) => {
+                return Err(check_numbers(format!(
+                    "The drawer began with {known}, by the numbers before this day. Write {known}, and also what was taken out or put in since."
+                )));
+            }
+            (None, None) => {
+                return Err(Answer::needs(
+                    "drawer_start",
+                    "Write what was in the drawer in the morning.",
+                ));
+            }
+        };
+        let day = self.day;
+        let saved_earlier = db::query!(
+            "SELECT c.what, m.amount FROM money_lines m
+             JOIN costs c ON c.workspace_id = m.workspace_id AND c.id = m.cost_id
+             WHERE m.workspace_id = {workspace_id} AND m.place_id = {place_id} AND m.day = {day}
+               AND m.why = 'cost' AND m.state = 'counted'
+             ORDER BY m.created_at, m.id"
+        )
+        .select_as()
+        .await?;
+        let drawer = Drawer {
+            morning,
+            now,
+            stays: self.stays_for_tomorrow.clone(),
+        };
+        Ok((Some(drawer), saved_earlier))
+    }
+
+    /// Decided: a day that is closed after a later one ends with what the later one began with, so that the drawer of the
+    /// saved day stays right. The price is that the rest of a missing day goes to the box, or the later day is taken back.
+    async fn assert_next_day_fits(&self, workspace_id: Uuid, shop: &Shop, drawer: &Drawer) -> laravel::Result<()> {
+        let (shop_id, day) = (shop.id, self.day);
+        let next: Option<(Date, Decimal)> = db::query!(
+            "SELECT day, start_amount FROM shop_days
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day > {day}
+               AND start_amount IS NOT NULL
+             ORDER BY day
+             LIMIT 1"
+        )
+        .select_one_as()
+        .await?;
+        let (Some((next_day, morning)), Some(place_id)) = (next, shop.drawer_place_id) else {
+            return Ok(());
+        };
+        let since = moved_in_place(workspace_id, place_id, day_after(day), next_day).await?;
+        let ends_with = (&morning - since).normalized();
+        if *drawer.stays.as_ref().unwrap_or(&drawer.now) == ends_with {
+            return Ok(());
+        }
+        Err(check_numbers(format!(
+            "{next_day} is saved with {} in the drawer in the morning. Write {ends_with} as what stays for tomorrow.",
+            morning.normalized()
+        )))
+    }
+
+    /// Looks at every person who paid an old debt, by the table "An old debt that is paid" in
+    /// docs/plans/blueprint/steps/step-1.md. It gives the debts that begin on the first day of the shop. A line that is no
+    /// old debt is taken out of `old_debts`, and its money becomes a sale of the place.
+    async fn owed_from_before(
+        &self,
+        workspace_id: Uuid,
+        start: Option<&Start>,
+        old_debts: &mut Vec<PlannedDebt>,
+        said: &mut Vec<Said>,
+    ) -> laravel::Result<Vec<(Person, Date, Decimal)>> {
+        let mut paid: Vec<(Person, Decimal)> = Vec::new();
+        for debt in old_debts.iter() {
+            match paid.iter_mut().find(|(person, _)| person.id == debt.person.id) {
+                Some((_, sum)) => *sum += &debt.amount,
+                None => paid.push((debt.person.clone(), debt.amount.clone())),
+            }
+        }
+        let mut from_before = Vec::new();
+        let mut no_debts = BTreeSet::new();
+        for (person, paid) in paid {
+            let moves = debt_moves(workspace_id, person.id, Without::Nothing).await?;
+            let owed = least_owed_from(self.day, &moves);
+            if owed >= paid {
+                continue;
+            }
+            if owed > Decimal::from(0) {
+                return Err(check_numbers(format!(
+                    "{} owes {owed} and can not pay {paid}. Write at most {owed}: the rest is a sale of today.",
+                    person.name
+                )));
+            }
+            match (self.owed_before.get(&person.key()), start) {
+                (None, _) => {
+                    return Err(Answer::asks(Question::OwedBefore {
+                        words: format!("Did {} owe this from before?", person.name),
+                        person: person.key(),
+                    }));
+                }
+                (Some(true), None) => {
+                    return Err(laravel::Error::msg(
+                        "This shop has no first day yet. Save its first numbers first. Their amounts may stay empty.",
+                    ));
+                }
+                (Some(true), Some(start)) => from_before.push((person, start.first_day, paid)),
+                (Some(false), _) => {
+                    no_debts.insert(person.id);
+                }
+            }
+        }
+        let counted: BTreeSet<String> = said
+            .iter()
+            .map(|said| said.place.clone())
+            .chain([DRAWER.into()])
+            .collect();
+        for debt in old_debts.extract_if(.., |debt| no_debts.contains(&debt.person.id)) {
+            if !counted.contains(&debt.place) {
+                match said.iter_mut().find(|said| said.place == debt.place) {
+                    Some(said) => said.amount += &debt.amount,
+                    None => said.push(Said {
+                        place: debt.place,
+                        amount: debt.amount,
+                    }),
+                }
+            }
+        }
+        Ok(from_before)
+    }
+
+    /// Decided: the answer to the gap is a few words, which stay with the day, because a yes alone would explain nothing
+    /// later. The price is that the person types a word. A smaller gap is shown and needs none (BP-15).
+    fn answer_about_the_gap(&self, sum: &Sum) -> laravel::Result<Option<String>> {
+        let Some(gap) = sum.gap.as_ref().filter(|_| sum.asks_about_the_gap()) else {
+            return Ok(None);
+        };
+        let answer = Kind::Words { longest: 120 }
+            .check(&json!(self.gap_answer))
+            .map_err(|why| Answer::needs("gap", why))?;
+        if let Some(Filled::Words(words)) = answer {
+            return Ok(Some(words));
+        }
+        let side = if *gap > Decimal::from(0) { "missing" } else { "too much" };
+        Err(Answer::asks(Question::Gap {
+            words: format!(
+                "The money says {} and the other number says {}: {} is {side}. What happened?",
+                sum.from_the_money.normalized(),
+                sum.sold.normalized(),
+                gap.abs().normalized(),
+            ),
+        }))
+    }
+}
+
+fn day_after(day: Date) -> Date {
+    day.tomorrow().unwrap_or(day)
+}
+
+/// What the drawer held on the morning of `day`, by what is saved: what the last saved day left in it, or else its first
+/// number, and what a cost took out since. Nothing when neither is known.
+async fn known_morning(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    place_id: Uuid,
+    start: Option<&Start>,
+    day: Date,
+) -> laravel::Result<Option<Decimal>> {
+    let last: Option<(Date, Decimal)> = db::query!(
+        "SELECT day, COALESCE(stays_for_tomorrow, counted_amount) FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day < {day}
+           AND counted_amount IS NOT NULL
+         ORDER BY day DESC
+         LIMIT 1"
+    )
+    .select_one_as()
+    .await?;
+    let known = match last {
+        Some((last_day, left)) => Some((day_after(last_day), left)),
+        None => start.and_then(|start| Some((start.first_day, start.amount_in(place_id)?))),
+    };
+    let Some((from, amount)) = known else {
+        return Ok(None);
+    };
+    let moved = moved_in_place(workspace_id, place_id, from, day).await?;
+    Ok(Some((amount + moved).normalized()))
+}
+
+/// The open days before `day` that are neither saved nor a rest day, from the first day of the shop or from its first
+/// saved day.
+async fn open_days_before(
+    workspace_id: Uuid,
+    shop: &Shop,
+    start: Option<&Start>,
+    day: Date,
+) -> laravel::Result<Vec<Date>> {
+    let (shop_id, open_days, first_day) = (shop.id, &shop.open_days, start.map(|start| start.first_day));
+    db::query!(
+        "SELECT open.day::date
+         FROM generate_series(
+             LEAST({first_day}::date, (
+                 SELECT MIN(day) FROM shop_days
+                 WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved'
+             ))::timestamp,
+             {day}::date - INTERVAL '1 day',
+             INTERVAL '1 day'
+         ) open(day)
+         WHERE position(EXTRACT(ISODOW FROM open.day)::text IN {open_days}::text) > 0
+           AND NOT EXISTS (
+               SELECT 1 FROM shop_days d
+               WHERE d.workspace_id = {workspace_id} AND d.shop_id = {shop_id} AND d.day = open.day::date
+                 AND d.state IN ('saved', 'rest')
+           )
+         ORDER BY open.day"
+    )
+    .select_as()
+    .await
+}
+
+struct DayLine {
+    part: &'static str,
+    account: LineAccount,
+    person: Option<Person>,
+    amount: Decimal,
+}
+
+pub(crate) struct DayPlan {
+    shop: Shop,
+    day: Date,
+    currency: String,
+    income: Account,
+    places: Places,
+    people: People,
+    drawer: Option<Drawer>,
+    saved_earlier: Vec<(String, Decimal)>,
+    costs: Vec<PlannedCost>,
+    not_paid: Vec<(Person, Decimal)>,
+    old_debts: Vec<PlannedDebt>,
+    owed_from_before: Vec<(Person, Date, Decimal)>,
+    other_in: Vec<PlannedMoneyIn>,
+    i_took: Decimal,
+    said_total: Option<Decimal>,
+    sum: Sum,
+    gap_answer: Option<String>,
+    open_days_before: Vec<Date>,
+    lines: Vec<DayLine>,
+}
+
+/// The day that is being saved, for its rows.
+struct DayRow {
+    id: Uuid,
+    version: i32,
+}
+
+/// A debt that begins on the first day of the shop.
+struct DebtFromBefore {
+    id: Uuid,
+    day: Date,
+    name: String,
+}
+
+const FIRST_VERSION: i32 = 1;
+
+fn day_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+    Record {
+        kind: "shop_day",
+        id,
+        day,
+        words,
+    }
+}
+
+fn debt_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+    Record {
+        kind: "sale",
+        id,
+        day,
+        words,
+    }
+}
+
+/// Money that moved, for one row.
+struct Moved<'a> {
+    place: &'a str,
+    direction: &'static str,
+    amount: &'a Decimal,
+    why: &'static str,
+    person: Option<Uuid>,
+    cost_id: Option<Uuid>,
+    sale_id: Option<Uuid>,
+}
+
+impl<'a> Moved<'a> {
+    fn into(place: &'a str, amount: &'a Decimal, why: &'static str) -> Self {
+        Self {
+            place,
+            direction: "in",
+            amount,
+            why,
+            person: None,
+            cost_id: None,
+            sale_id: None,
+        }
+    }
+
+    fn out_of(place: &'a str, amount: &'a Decimal, why: &'static str) -> Self {
+        Self {
+            direction: "out",
+            ..Self::into(place, amount, why)
+        }
+    }
+}
+
+impl DayPlan {
+    async fn door_line(&self, workspace_id: Uuid, line: &DayLine) -> laravel::Result<DoorLine> {
+        Ok(DoorLine {
+            account_id: line.account.find_or_make(workspace_id).await?,
+            party_id: line.person.as_ref().map(|person| person.id),
+            tax_code_id: None,
+            location_id: Some(self.shop.dimension_id),
+            amount: line.amount.clone(),
+        })
+    }
+
+    async fn write_money_line(&self, save: &Save, day: &DayRow, moved: Moved<'_>) -> laravel::Result<()> {
+        if moved.amount.is_zero() {
+            return Ok(());
+        }
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+        } = save;
+        let Moved {
+            place,
+            direction,
+            amount,
+            why,
+            person,
+            cost_id,
+            sale_id,
+        } = moved;
+        let (id, place_id, shop_id, shop_day_id, date) =
+            (str::uuid(), self.places.get(place)?.id, self.shop.id, day.id, self.day);
+        db::query!(
+            "INSERT INTO money_lines (
+                 id, workspace_id, group_id, day, shop_id, shop_day_id, place_id, direction, amount, why, person_id,
+                 cost_id, sale_id, created_by
+             )
+             VALUES (
+                 {id}, {workspace_id}, {receipt_id}, {date}, {shop_id}, {shop_day_id}, {place_id}, {direction}, {amount},
+                 {why}, {person}, {cost_id}, {sale_id}, {actor_user_id}
+             )"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    }
+
+    /// The total of the day, and inside it what is not paid yet. Gives the ID of the total.
+    async fn write_sales(&self, save: &Save, day: &DayRow) -> laravel::Result<Uuid> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            ..
+        } = save;
+        let (shop_id, shop_day_id, date, currency) = (self.shop.id, day.id, self.day, &self.currency);
+        let (income_account_id, income_category, vat_class) = (
+            self.income.id,
+            &self.income.bir_income_category,
+            &self.income.vat_classification,
+        );
+        let (total_id, sold) = (str::uuid(), &self.sum.sold);
+        db::query!(
+            "INSERT INTO sales (
+                 id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, income_account_id, income_category,
+                 vat_class, created_by
+             )
+             VALUES (
+                 {total_id}, {workspace_id}, {shop_id}, {shop_day_id}, 'day_total', {date}, {sold}, {currency},
+                 {income_account_id}, {income_category}, {vat_class}, {actor_user_id}
+             )"
+        )
+        .insert()
+        .await?;
+        for (person, amount) in &self.not_paid {
+            let (id, person_id) = (str::uuid(), person.id);
+            db::query!(
+                "INSERT INTO sales (
+                     id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, person_id, inside_sale_id,
+                     income_account_id, income_category, vat_class, created_by
+                 )
+                 VALUES (
+                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'unpaid', {date}, {amount}, {currency},
+                     {person_id}, {total_id}, {income_account_id}, {income_category}, {vat_class}, {actor_user_id}
+                 )"
+            )
+            .insert()
+            .await?;
+        }
+        Ok(total_id)
+    }
+
+    async fn write_debts_from_before(&self, save: &Save, day: &DayRow) -> laravel::Result<Vec<DebtFromBefore>> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            ..
+        } = save;
+        let (shop_id, shop_day_id, currency) = (self.shop.id, day.id, &self.currency);
+        let mut written = Vec::new();
+        for (person, first_day, amount) in &self.owed_from_before {
+            let (id, person_id) = (str::uuid(), person.id);
+            db::query!(
+                "INSERT INTO sales (
+                     id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, person_id, created_by
+                 )
+                 VALUES (
+                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'old_debt', {first_day}, {amount}, {currency},
+                     {person_id}, {actor_user_id}
+                 )"
+            )
+            .insert()
+            .await?;
+            written.push(DebtFromBefore {
+                id,
+                day: *first_day,
+                name: person.name.clone(),
+            });
+        }
+        Ok(written)
+    }
+
+    async fn write_costs(&self, save: &Save, day: &DayRow) -> laravel::Result<()> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            ..
+        } = save;
+        let (shop_id, shop_day_id, date, currency) = (self.shop.id, day.id, self.day, &self.currency);
+        for cost in &self.costs {
+            let (id, account_id, person_id) = (
+                str::uuid(),
+                cost.account.id,
+                cost.person.as_ref().map(|person| person.id),
+            );
+            let (what, amount) = (&cost.what, &cost.amount);
+            db::query!(
+                "INSERT INTO costs (
+                     id, workspace_id, shop_id, shop_day_id, day, person_id, what, account_id, total, currency,
+                     created_by
+                 )
+                 VALUES (
+                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, {date}, {person_id}, {what}, {account_id},
+                     {amount}, {currency}, {actor_user_id}
+                 )"
+            )
+            .insert()
+            .await?;
+            let paid = Moved {
+                person: person_id,
+                cost_id: Some(id),
+                ..Moved::out_of(&cost.from, amount, "cost")
+            };
+            self.write_money_line(save, day, paid).await?;
+        }
+        Ok(())
+    }
+
+    async fn write_money(&self, save: &Save, day: &DayRow, total_id: Uuid) -> laravel::Result<()> {
+        for sold in &self.sum.sold_at {
+            let sale = Moved {
+                sale_id: Some(total_id),
+                ..Moved::into(&sold.place, &sold.amount, "sale")
+            };
+            self.write_money_line(save, day, sale).await?;
+        }
+        self.write_money_line(save, day, Moved::out_of(DRAWER, &self.i_took, "owner_took"))
+            .await?;
+        for debt in &self.old_debts {
+            let paid = Moved {
+                person: Some(debt.person.id),
+                ..Moved::into(&debt.place, &debt.amount, "old_debt")
+            };
+            self.write_money_line(save, day, paid).await?;
+        }
+        for money in &self.other_in {
+            let came_in = Moved {
+                person: money.person.as_ref().map(|person| person.id),
+                ..Moved::into(&money.place, &money.amount, money.why())
+            };
+            self.write_money_line(save, day, came_in).await?;
+        }
+        if let Some(Drawer {
+            now,
+            stays: Some(stays),
+            ..
+        }) = &self.drawer
+        {
+            let rest = now - stays;
+            self.write_money_line(save, day, Moved::out_of(DRAWER, &rest, "moved"))
+                .await?;
+            self.write_money_line(save, day, Moved::into(BOX_AT_HOME, &rest, "moved"))
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn write_day(&self, save: &Save, day: &DayRow) -> laravel::Result<()> {
+        let (workspace_id, actor_user_id, id, version) = (save.workspace_id, save.actor_user_id, day.id, day.version);
+        let drawer = self.drawer.as_ref();
+        let (morning, now) = (drawer.map(|drawer| &drawer.morning), drawer.map(|drawer| &drawer.now));
+        let stays = drawer.and_then(|drawer| drawer.stays.as_ref());
+        let (should_be, said_total, gap, gap_answer) =
+            (&self.sum.should_be, &self.said_total, &self.sum.gap, &self.gap_answer);
+        let saved_at = laravel::now().timestamp();
+        db::query!(
+            "UPDATE shop_days
+             SET state = 'saved', start_amount = {morning}, counted_amount = {now}, should_be = {should_be},
+                 said_total = {said_total}, gap = {gap}, gap_answer = {gap_answer}, stays_for_tomorrow = {stays},
+                 saved_by = {actor_user_id}, saved_at = {saved_at}, rev = {version}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {id}"
+        )
+        .update()
+        .await?;
+        Ok(())
+    }
+}
+
+impl Plan for DayPlan {
+    fn shown(&self) -> Value {
+        let lines: Vec<Value> = self
+            .lines
+            .iter()
+            .map(|line| line.account.shown(line.part, line.person.as_ref(), &line.amount))
+            .collect();
+        let saved_earlier: Vec<Value> = self
+            .saved_earlier
+            .iter()
+            .map(|(what, amount)| json!({ "what": what, "amount": amount.normalized() }))
+            .collect();
+        let normalized = |amount: &Decimal| amount.normalized();
+        json!({
+            "open_days_before": self.open_days_before,
+            "day": self.day,
+            "currency": self.currency,
+            "sold": self.sum.sold.normalized(),
+            "from_the_money": self.sum.from_the_money.normalized(),
+            "gap": self.sum.gap.as_ref().map(normalized),
+            "it_fits": self.sum.gap.as_ref().map(Decimal::is_zero),
+            "drawer_start": self.drawer.as_ref().map(|drawer| drawer.morning.normalized()),
+            "saved_earlier": saved_earlier,
+            "lines": lines,
+        })
+    }
+
+    fn closed_month(&self) -> Option<String> {
+        None
+    }
+
+    async fn write(self, save: &Save) -> laravel::Result<Written> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+        } = save;
+        let (shop_id, date) = (self.shop.id, self.day);
+        let (id, rev): (Uuid, i32) = db::query!(
+            "SELECT id, rev FROM shop_days
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {date}"
+        )
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("The row of this day is gone"))?;
+        let day = DayRow { id, version: rev + 1 };
+
+        let used = self.lines.iter().filter_map(|line| line.person.as_ref());
+        self.people
+            .add(workspace_id, &used.map(|person| person.id).collect())
+            .await?;
+        let total_id = self.write_sales(save, &day).await?;
+        let debts = self.write_debts_from_before(save, &day).await?;
+        self.write_costs(save, &day).await?;
+        self.write_money(save, &day, total_id).await?;
+        self.write_day(save, &day).await?;
+
+        let mut parts: Vec<Part> = Vec::new();
+        for line in self.lines.iter().filter(|line| line.part != OLD_DEBT) {
+            let posted = self.door_line(workspace_id, line).await?;
+            match parts.iter_mut().find(|part| part.name == line.part) {
+                Some(part) => part.lines.push(posted),
+                None => parts.push(Part {
+                    name: line.part.into(),
+                    lines: vec![posted],
+                }),
+            }
+        }
+        let words = format!("The day of {}", self.shop.name);
+        let record = day_record(day.id, self.day, &words);
+        let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
+        let mut records = vec![json!({
+            "type": "shop_day", "id": day.id, "version": day.version, "entries": entries.len(),
+        })];
+
+        let old_debt_lines: Vec<&DayLine> = self.lines.iter().filter(|line| line.part == OLD_DEBT).collect();
+        // Each debt has two lines, in the order of the debts.
+        for (debt, two_lines) in debts.iter().zip(old_debt_lines.chunks(2)) {
+            let mut lines = Vec::new();
+            for line in two_lines {
+                lines.push(self.door_line(workspace_id, line).await?);
+            }
+            let part = Part {
+                name: OLD_DEBT.into(),
+                lines,
+            };
+            let words = format!("{} owed this from before", debt.name);
+            let record = debt_record(debt.id, debt.day, &words);
+            let entries = books::show(
+                workspace_id,
+                actor_user_id,
+                receipt_id,
+                &record,
+                FIRST_VERSION,
+                vec![part],
+            )
+            .await?;
+            records.push(json!({
+                "type": "sale", "id": debt.id, "version": FIRST_VERSION, "entries": entries.len(),
+            }));
+        }
+        Ok(Written {
+            before: None,
+            records: json!(records),
+            undoes: None,
+        })
+    }
+}

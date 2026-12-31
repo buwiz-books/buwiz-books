@@ -540,6 +540,49 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | The same: a person would have paid more than they owed, or their old debt was written with a day | refused | refused |
 | The same: anything else, such as the box, GCash or a bill | as a change | as a change |
 
+An empty drawer_start takes the number that is known. An empty place is the drawer. stays_for_tomorrow is what stays in the drawer, and the rest goes to the box at home. Empty means that everything stays.
+
+**The rules of the closing**
+
+- The day of a shop ends at its day_ends_at. Before that time "today" is still the day before.
+- The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it.
+- What was paid from the drawer earlier that day counts in the sum. It is not posted again.
+- A debt belongs to a person. A person can pay on a day no more than they owe on that day and on every later day.
+- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own.
+- The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
+- A shop with a sales account for VAT is refused until sales with VAT are built.
+
+**What day.close answers.** Every answer except done writes nothing. The first row that fits counts.
+
+| What is there | The answer |
+|---|---|
+| The day is saved already | refused, with the receipt of the saved day |
+| A cost of the evening has the words and the amount of a saved cost of that day | "Is this another one?" No: leave it out of the card |
+| The day is in a closed month | refused |
+| The day is after today, before the year 2000 or before the first day of the shop | refused |
+| A shop with a drawer and no count | "Count the drawer." |
+| A shop without a drawer and a number for a drawer | "Leave this empty." |
+| A shop without a box, and less stays than was counted | "Leave this empty." |
+| The morning number is not the known one | "Check the numbers", with the known one |
+| Nobody knows the morning number, and it is empty | "Write what was in the drawer in the morning." |
+| A person pays an old debt | the table below |
+| A place would have sold less than 0, or more stays than was counted | "Check the numbers" |
+| A later day is saved, and it did not begin with what stays | "Check the numbers", with the amount that fits |
+| A gap of 100 or more without an answer | "What happened?" |
+| Anything else | done |
+
+**An old debt that is paid**
+
+| The person owes | "Did they owe this from before?" | What happens |
+|---|---|---|
+| as much, or more | not asked | the debt is paid |
+| something, but less | not asked | "Check the numbers": the rest is a sale of today |
+| nothing | not answered | the question |
+| nothing | yes, and the shop has a first day | the debt is written on the first day, and then it is paid |
+| nothing | yes, and the shop has no first day | refused: the first numbers come first |
+| nothing | no, and the place is the drawer or has a number in wallet_in | it is a sale. The money is in the number of that place already |
+| nothing | no, and the place has no number | it is a sale. Its amount is what that place sold |
+
 **Tests of the sum**
 
 - `jens_evening_sold_3850`, `jens_evening_makes_four_entries`, `money_for_the_box_is_a_fifth_entry` (570), `the_carwash_sold_4200`, `software_sold_5000_without_a_drawer`.

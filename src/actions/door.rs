@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::cost_save::CostSave;
+use super::day_close::DayClose;
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
@@ -230,6 +231,7 @@ pub(crate) async fn knock(
             Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
             Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
             Action::StartNumbers => open::<StartNumbers>(workspace_id, actor_user_id, role, listed, &act).await,
+            Action::DayClose => open::<DayClose>(workspace_id, actor_user_id, role, listed, &act).await,
             Action::Undo => open::<Undo>(workspace_id, actor_user_id, role, listed, &act).await,
         };
         answer?.or_roll_back()
