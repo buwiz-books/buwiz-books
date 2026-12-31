@@ -106,6 +106,11 @@ fn words() {
                 json!("Y\u{AD}e\u{61C}l\u{180E}o\u{2062}s\u{206A}\u{FFF9}\u{1D173}\u{E0020}"),
                 Some("Yelos"),
             ),
+            (
+                json!("Y\u{34F}e\u{115F}\u{1160}l\u{3164}o\u{FFA0}s\u{FE0F}\u{E0100}"),
+                Some("Yelos"),
+            ),
+            (json!("\u{3164}\u{FE00}"), Some("")),
             // A letter and its accent are one letter.
             (json!("Yelo\u{301}s"), Some("Yel\u{F3}s")),
             (json!("a\u{0}b"), None),

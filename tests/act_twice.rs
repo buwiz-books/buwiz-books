@@ -400,3 +400,31 @@ async fn a_look_does_not_wait_for_a_long_import(_app: Application) -> laravel::R
     })
     .await
 }
+
+#[laravel::test]
+async fn a_location_code_that_is_taken_during_a_save_refuses_it(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, _, mut third| {
+        let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
+        let [shops, places, accounts, locations, receipts] = jen.setup().await?;
+        let take = format!(
+            "BEGIN; INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
+             VALUES (gen_random_uuid(), '{}', 'location', 'SHOP-2', 'By hand')",
+            jen.id
+        );
+        third.batch(&take).await?;
+        let (answer, taken) = tokio::join!(
+            jen.knock(&jen.owner, body.clone()),
+            finish_once_waited_for(&mut third, 1, "")
+        );
+        taken?;
+        answer.assert_status(200);
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert_eq!(answer["why"], "Someone else was saving at the same time. Try again.");
+        assert_eq!(jen.setup().await?, [shops, places, accounts, locations + 1, receipts]);
+        // The next try takes the code after it.
+        assert_eq!(jen.knock(&jen.owner, body).await.json()["answer"], "done");
+        Ok(())
+    })
+    .await
+}

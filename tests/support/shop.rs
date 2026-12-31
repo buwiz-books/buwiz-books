@@ -123,12 +123,30 @@ impl Business {
         body
     }
 
+    /// Looks and then saves with nothing changed in between. The save is done when the look was ready, and else it gives
+    /// the same answer as the look.
+    pub async fn look_then_save(&self, mut body: Value) -> Value {
+        body["save"] = json!(false);
+        let look = self.knock(&self.owner, body.clone()).await;
+        look.assert_status(200);
+        let look = look.json();
+        body["save"] = json!(true);
+        body["seen_hash"] = look["seen_hash"].clone();
+        let saved = self.knock(&self.owner, body).await;
+        saved.assert_status(200);
+        let saved = saved.json();
+        if look["answer"] == "ready" {
+            assert_eq!(saved["answer"], "done", "{look} {saved}");
+        } else {
+            assert_eq!(saved, look);
+        }
+        saved
+    }
+
     /// Looks and saves as the owner, and gives the answer of the door.
     pub async fn act(&self, action: &str, key: &str, blanks: Value) -> Value {
         let body = self.seen(action, key, blanks).await;
-        let answer = self.knock(&self.owner, body).await;
-        answer.assert_status(200);
-        answer.json()
+        self.look_then_save(body).await
     }
 
     pub async fn save_shop(&self, key: &str, blanks: Value) -> Uuid {

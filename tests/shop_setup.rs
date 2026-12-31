@@ -303,15 +303,9 @@ async fn point(business: &Business, role: &str, number: &str) -> laravel::Result
 /// Looks and saves, and expects the same refusal both times and no new row.
 async fn assert_refused(business: &Business, blanks: Value, why: &str) -> laravel::Result<()> {
     let before = business.setup().await?;
-    let mut body = business.seen("shop.save", "refused-key", blanks).await;
-    for save in [false, true] {
-        body["save"] = json!(save);
-        let answer = business.knock(&business.owner, body.clone()).await;
-        answer.assert_status(200);
-        let answer = answer.json();
-        assert_eq!(answer["answer"], "refused", "{answer}");
-        assert_eq!(answer["why"], why, "{answer}");
-    }
+    let answer = business.act("shop.save", "refused-key", blanks).await;
+    assert_eq!(answer["answer"], "refused", "{answer}");
+    assert_eq!(answer["why"], why, "{answer}");
     assert_eq!(business.setup().await?, before);
     Ok(())
 }
@@ -1202,5 +1196,120 @@ async fn two_accounts_with_the_name_of_an_unused_role_do_not_stop_a_shop(app: Ap
         )
         .await?;
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shop_with_a_drawer_of_its_own_does_not_look_for_cash_on_hand(app: Application) -> laravel::Result<()> {
+    let luz = Business::without_vat(&app, "carwash").await?;
+    luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    let shop_id = luz.save_shop("shop-key-2", shop("Night Wash")).await;
+    forget_role(&luz, "default_cash").await?;
+    add_account(&luz, "10900", "Cash on Hand", "asset").await?;
+    let before = luz.setup().await?;
+    luz.save_shop("shop-key-3", with(shop("Night Wash"), json!({ "shop": shop_id })))
+        .await;
+    assert_eq!(luz.setup().await?[..4], before[..4]);
+
+    // A shop that needs it is told, by the look and by the save.
+    assert_refused(
+        &luz,
+        shop("Party Wash"),
+        "More than one account is called Cash on Hand. Give all but one of them another name first.",
+    )
+    .await
+}
+
+async fn forget_role(business: &Business, role: &str) -> laravel::Result<()> {
+    let id = business.id;
+    db::query!("DELETE FROM category_mappings WHERE workspace_id = {id} AND source_key = {role}")
+        .delete()
+        .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_that_has_the_name_already_is_used(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    forget_role(&jen, "default_bank").await?;
+    let id = jen.id;
+    db::query!("UPDATE accounts SET name = 'Savings' WHERE workspace_id = {id} AND account_number = '10200'")
+        .update()
+        .await?;
+    make_place(&jen, "10200", "cash in bank", "bank").await?;
+    add_account(&jen, "10900", "E-Wallet Luz", "asset").await?;
+    let theirs = make_place(&jen, "10900", "GCash", "ewallet").await?;
+    // A place of another kind, and one that is closed, do not count.
+    add_account(&jen, "10901", "Spare", "asset").await?;
+    make_place(&jen, "10901", "GCash", "bank").await?;
+    add_account(&jen, "10902", "Old phone", "asset").await?;
+    let closed = make_place(&jen, "10902", "GCash", "ewallet").await?;
+    db::query!("UPDATE financial_accounts SET is_active = false WHERE id = {closed}")
+        .update()
+        .await?;
+    let before = places(&jen).await?.len();
+
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let used: Option<Uuid> = db::query!("SELECT gcash_place_id FROM shops WHERE id = {shop_id}")
+        .scalar()
+        .await?;
+    assert_eq!(used, Some(theirs));
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
+    assert_eq!(mapped(&jen, "default_bank").await?.as_deref(), Some("10200"));
+    // Only the drawer and the box at home are new.
+    assert_eq!(places(&jen).await?.len(), before + 2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_places_that_have_the_name_are_refused(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    for (number, account, name) in [("10900", "E-Wallet Luz", "GCash"), ("10901", "E-Wallet Jen", "GCASH")] {
+        add_account(&jen, number, account, "asset").await?;
+        make_place(&jen, number, name, "ewallet").await?;
+    }
+    assert_refused(
+        &jen,
+        shop("The Carinderia"),
+        "More than one place of money is called GCash. Give all but one of them another name first.",
+    )
+    .await?;
+    jen.save_shop("shop-key-1", with(shop("The Carinderia"), json!({ "gcash": false })))
+        .await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_look_shows_the_accounts_that_every_shop_needs(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let new = |role: &str, name: &str| json!({ "account": role, "name": name, "is_new": true, "account_id": null, "account_number": null });
+    let seen = look(&jen, shop("The Carinderia")).await;
+    assert_eq!(
+        seen["accounts"],
+        json!([
+            new("helpers_pay", "Helpers' Pay"),
+            new("drawer_gap", "Drawer Short or Over")
+        ]),
+        "{seen}"
+    );
+
+    for (role, number, account_type) in [
+        ("helpers_pay", "60900", "expense"),
+        ("drawer_gap", "80900", "other_expense"),
+    ] {
+        let body = jen.seen("shop.save", "shop-key-1", shop("The Carinderia")).await;
+        add_account(&jen, number, "Another one", account_type).await?;
+        point(&jen, role, number).await?;
+        let asked = jen.knock(&jen.owner, body).await.json();
+        assert_eq!(asked["question"], "look_again", "{asked}");
+        let shown = asked["accounts"].as_array().expect("the accounts");
+        assert!(
+            shown.iter().any(|account| account["account"] == role
+                && account["account_number"] == number
+                && account["is_new"] == false),
+            "{asked}"
+        );
+    }
+    assert_eq!(jen.setup().await?[0], 0);
     Ok(())
 }

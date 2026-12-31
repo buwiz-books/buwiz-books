@@ -176,9 +176,9 @@ async fn open<W: Work>(
     listed: &'static Listed,
     act: &Act,
 ) -> laravel::Result<Answer> {
-    // 1. Who is it? The member and the role are held until the save ends.
-    // Decided: a look takes these two shared locks too, so that it gives the same answer as a save. The price is that it
-    // waits while a move from another program changes its state, or while the role of this member changes.
+    // Decided: the member and the role are held until the save ends, and a look takes these two shared locks too, so that
+    // it gives the same answer as a save. The price is that it waits while a move from another program changes its state,
+    // or while the role of this member changes.
     assert_operational_write_allowed(workspace_id).await?;
     if let Err(error) = WorkspaceMember::hold_role(workspace_id, actor_user_id, role).await {
         if error.is::<DatabaseError>() {
@@ -187,12 +187,10 @@ async fn open<W: Work>(
         laravel::abort!(403, "{error}");
     }
 
-    // 2. May they?
     if !listed.who.includes(role) {
         laravel::abort!(403, "Your role can not do this: {}", listed.words);
     }
 
-    // 3. Does every blank have the right form?
     let blanks = match Blanks::fill(listed.blanks, &act.blanks) {
         Ok(blanks) => blanks,
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
@@ -202,7 +200,6 @@ async fn open<W: Work>(
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
     };
 
-    // 4. Did it come before? First the key, then the same thing again.
     // Decided: only a save takes the token of the key, the locks of the work and the workspace row. A look reads what is
     // committed, so it does not wait behind a long import. The price is that a look can be old by the time of the save,
     // which checks everything again and then asks.
@@ -232,7 +229,6 @@ async fn open<W: Work>(
         return Ok(Answer::Question { question });
     }
 
-    // 5. Is the month open?
     if let Some(day) = work.books_on() {
         if act.save {
             PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
@@ -253,7 +249,6 @@ async fn open<W: Work>(
         return Ok(Answer::Ready { shown, seen_hash });
     }
 
-    // 6. The press of a person is the yes, to what they saw.
     // Decided: a save without a `seen_hash` counts as not looked at, so it is asked and not saved. The price is that a
     // program has to look first, too.
     if act.seen_hash.as_ref() != Some(&seen_hash) {

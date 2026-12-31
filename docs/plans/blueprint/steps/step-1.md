@@ -282,7 +282,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | src/actions/receipts.rs | new | Find by key, compare the hash, write receipt and bridge. The hash is made from the checked values, so "1,500" and "1500" are the same. |
 | src/actions/shop_save.rs | new | Makes the location, the places of money and the missing accounts, and finds them again by their mapping. |
 | src/actions/cost_save.rs | new | Writes one row in costs and one in money_lines, and says one part for the journal: the cost against the place it was paid from. |
-| src/actions/cost_words.rs | new | One small table: words to a mapping. Market and palengke: cost of the food. Helper, washer and sweldo: Helpers' Pay. Light and water: Utilities. An account name also fits, with or without "Expense". Every other word: Operating Expenses. |
+| src/actions/cost_words.rs | new | First the one open expense account with exactly the typed name, with or without "Expense". Then one small table: words to a mapping. Market and palengke: cost of the food. Helper, washer and sweldo: Helpers' Pay. Light and water: Utilities. Every other word: Operating Expenses. A step counts only when it gives exactly one open account. |
 | src/accounting/accounts_service.rs | exists | expected_account_type_for_mapping learns helpers_pay, drawer_gap, customer_deposits and borrowed. A helper finds a mapping or makes account and mapping. |
 | src/accounting/period_close.rs | exists | closed_through(workspace_id): gives the date back, so the door can ask. |
 | src/lock_order.rs | exists | lock_action_key. A door writer takes level 0, the member row, this token, then the old levels. |

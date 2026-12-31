@@ -135,13 +135,15 @@ fn day(text: &str) -> Option<Date> {
 
 /// Decided: signs that nobody sees are left out of names and words, so that two names that look the same are the same.
 /// An accent that was typed as a sign of its own becomes one letter with the letter before it. The price is that an emoji
-/// that is joined from several is shown as its parts. The Arabic, Syriac and Kaithi number signs are format characters
+/// that is joined from several is shown as its parts, and that a heart can be shown in black. The Arabic, Syriac and Kaithi number signs are format characters
 /// too, but they are seen, so they stay.
 fn without_unseen_signs(text: &str) -> String {
     let is_unseen = |sign: char| {
         matches!(
             sign,
-            '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{180E}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+                | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0001}' | '\u{E0020}'..='\u{E007F}'

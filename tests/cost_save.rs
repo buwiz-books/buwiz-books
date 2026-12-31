@@ -395,6 +395,53 @@ async fn the_words_say_which_account(app: Application) -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn an_account_with_the_typed_name_comes_first(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let id = jen.id;
+    let account_of = async |what: &str| -> laravel::Result<Value> {
+        let cost = with(jen.ice(shop_id).await?, json!({ "what": what, "amount": "91" }));
+        let body = jen.seen("cost.save", "words-key", cost).await;
+        let look = jen.knock(&jen.owner, with(body, json!({ "save": false }))).await.json();
+        Ok(look["lines"][0]["account_number"].clone())
+    };
+    let add = async |number: &str, name: &str| {
+        db::query!(
+            "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+             VALUES (gen_random_uuid(), {id}, {number}, {name}, 'expense', 'debit', 'PHP')"
+        )
+        .insert()
+        .await
+    };
+    db::query!("UPDATE accounts SET name = 'Electricity' WHERE workspace_id = {id} AND account_number = '60400'")
+        .update()
+        .await?;
+    assert_eq!(account_of("Water").await?, "60400");
+    add("60910", "Water").await?;
+    add("60911", "Market").await?;
+    add("60912", "rent").await?;
+    for (what, account) in [
+        ("Water", "60910"),
+        ("water bill", "60400"),
+        ("light", "60400"),
+        ("market", "60911"),
+        ("palengke", "50100"),
+        // The name itself comes before the name with "Expense".
+        ("Rent", "60912"),
+        ("Rent Expense", "60200"),
+    ] {
+        assert_eq!(account_of(what).await?, account, "{what}");
+    }
+    let water = with(jen.ice(shop_id).await?, json!({ "what": "Water" }));
+    assert_eq!(jen.act("cost.save", "water-key-1", water).await["answer"], "done");
+    assert_eq!(jen.balance("60910").await?, Decimal::from(90));
+
+    // With two accounts of that name the table decides.
+    add("60913", "WATER").await?;
+    assert_eq!(account_of("Water").await?, "60400");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_broken_body_is_not_an_answer(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;

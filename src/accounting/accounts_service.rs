@@ -971,7 +971,7 @@ impl CategoryMappingService {
             .map(Some)
     }
 
-    /// The account that `find_or_make_account` takes, or nothing when it makes one.
+    /// The account of a `core` mapping, or else the one that has the name, or nothing.
     ///
     /// Decided: the mapping comes first, then the one active account of that type that has the name already, by the rule
     /// of the import for names, so that no second account with the same name is made. When two have it, nobody knows which
@@ -1004,26 +1004,30 @@ impl CategoryMappingService {
         Ok(named.pop())
     }
 
-    /// The account of a `core` mapping. Without a mapping it maps the account that has the name, or a new one.
-    pub(crate) async fn find_or_make_account(workspace_id: Uuid, wanted: &MappedAccount) -> laravel::Result<Account> {
+    /// The account of a `core` mapping. Without a mapping it maps the account `known_id` that was found for it, or a new
+    /// one. The caller holds the workspace since it looked for the account.
+    pub(crate) async fn map_or_make_account(
+        workspace_id: Uuid,
+        wanted: &MappedAccount,
+        known_id: Option<Uuid>,
+    ) -> laravel::Result<Account> {
         if let Some(account) = Self::find_account(workspace_id, wanted.source_key).await? {
             return Ok(account);
         }
-        let account = match Self::find_account_to_use(workspace_id, wanted).await? {
-            Some(account) => {
-                let account_id = account.id;
+        let account = match known_id {
+            Some(account_id) => {
                 // The row lock holds back a deactivation of the account until the mapping is saved.
-                let held: Option<i64> = db::query!(
-                    "SELECT 1::BIGINT FROM accounts
+                let held: Option<Account> = db::query!(
+                    "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                            currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                            is_vat_exempt, default_atc_code, created_at, updated_at
+                     FROM accounts
                      WHERE workspace_id = {workspace_id} AND id = {account_id} AND is_active
                      FOR SHARE"
                 )
-                .scalar()
+                .select_one_as()
                 .await?;
-                if held.is_none() {
-                    return Err(laravel::Error::msg(SAVED_AT_THE_SAME_TIME));
-                }
-                account
+                held.ok_or_else(|| laravel::Error::msg(SAVED_AT_THE_SAME_TIME))?
             }
             None => {
                 AccountService::create_with_next_number(
