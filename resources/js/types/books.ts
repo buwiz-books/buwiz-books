@@ -194,6 +194,7 @@ export interface CoaPresetPreview {
     will_fill_subtype: Array<{ name: string; subtype: string }>;
     will_map: Array<{ mapping_type: string; source_key: string; source: string }>;
     will_add_tax_codes: Array<{ code: string; name: string }>;
+    will_link_tax_codes: Array<{ code: string; name: string }>;
     changes_preset: boolean;
     keeps_existing_mappings: number;
     conflicts: Array<{

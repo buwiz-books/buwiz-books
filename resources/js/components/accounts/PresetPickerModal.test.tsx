@@ -14,6 +14,7 @@ function preview(changes: Partial<CoaPresetPreview> = {}): CoaPresetPreview {
         will_fill_subtype: [],
         will_map: [],
         will_add_tax_codes: [],
+        will_link_tax_codes: [],
         changes_preset: false,
         keeps_existing_mappings: 0,
         conflicts: [],
@@ -51,4 +52,11 @@ it('names the tax codes that the template adds', () => {
     expect(html).toContain('VAT-12, VAT-ZERO');
     expect(html).toContain('This becomes the template of the workspace');
     expect(html).not.toContain('Nothing to do');
+});
+
+it('names the tax codes that get a category', () => {
+    const html = renderToStaticMarkup(
+        <PresetChanges preview={preview({ will_link_tax_codes: [{ code: 'VAT-12', name: '12% Standard VAT' }] })} />,
+    );
+    expect(html).toContain('tax codes without a category will get one: VAT-12');
 });

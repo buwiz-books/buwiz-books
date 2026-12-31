@@ -96,6 +96,12 @@ export const PresetChanges: React.FC<{ preview: CoaPresetPreview }> = ({ preview
                     added: {preview.will_add_tax_codes.map((t) => t.code).join(', ')}
                 </li>
             )}
+            {preview.will_link_tax_codes.length > 0 && (
+                <li>
+                    <strong className="tabular-figures">{preview.will_link_tax_codes.length}</strong> tax codes without
+                    a category will get one: {preview.will_link_tax_codes.map((t) => t.code).join(', ')}
+                </li>
+            )}
             {preview.changes_preset && <li>This becomes the template of the workspace</li>}
             <li className="pt-1 text-xs">No categories are removed, renamed, or re-typed.</li>
         </ul>

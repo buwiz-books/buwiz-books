@@ -1442,7 +1442,7 @@ async fn skipping_leaves_out_an_account_whose_number_is_taken(app: Application) 
             ]),
             "Output VAT Payable",
             "tax:output_vat",
-            "Skipped Output VAT Payable: number 21100 is already used by Income Tax Payable. It gets no account, no category mapping and no tax code.",
+            "Skipped Output VAT Payable: number 21100 is already used by Income Tax Payable. It gets no account and no category mapping. Tax codes without an account: VAT-12.",
         ),
         (
             "skip-two-partners",
@@ -1453,7 +1453,7 @@ async fn skipping_leaves_out_an_account_whose_number_is_taken(app: Application) 
             ]),
             "Owner's Draw",
             "core:owner_draw",
-            "Skipped Owner's Draw: number 30300 is already used by Jen's Drawings. It gets no account, no category mapping and no tax code.",
+            "Skipped Owner's Draw: number 30300 is already used by Jen's Drawings. It gets no account and no category mapping.",
         ),
     ] {
         let owner = blank_workspace(&app, slug).await?;
@@ -1756,7 +1756,8 @@ async fn an_owners_draw_on_the_number_of_the_capital_stays_the_owners_draw(app: 
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
 async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Application) -> laravel::Result<()> {
-    for (slug, name, number, account_type, subtype, own_mapping, other_name, other_mapping) in [
+    let withholding_codes = " Tax codes without an account: EWT-WI010, EWT-WC100, EWT-WC120, EWT-WC158, EWT-WC160.";
+    for (slug, name, number, account_type, subtype, own_mapping, other_name, other_mapping, codes) in [
         (
             "skip-withholding",
             "Output VAT Payable",
@@ -1766,6 +1767,7 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
             "tax:output_vat",
             "Expanded Withholding Tax Payable",
             "tax:withholding_tax_payable",
+            withholding_codes,
         ),
         (
             "skip-capital-equity",
@@ -1776,6 +1778,7 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
             "core:owner_draw",
             "Owner's Capital",
             "core:owner_equity",
+            "",
         ),
         (
             "skip-capital-draw",
@@ -1786,6 +1789,7 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
             "core:owner_draw",
             "Owner's Capital",
             "core:owner_equity",
+            "",
         ),
     ] {
         let owner = blank_workspace(&app, slug).await?;
@@ -1805,7 +1809,7 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
         assert_eq!(
             preview["warnings"],
             json!([format!(
-                "Skipped {other_name}: number {number} is already used by {name}. It gets no account, no category mapping and no tax code."
+                "Skipped {other_name}: number {number} is already used by {name}. It gets no account and no category mapping.{codes}"
             )]),
             "{slug}"
         );
@@ -2016,5 +2020,222 @@ async fn a_line_that_nothing_would_find_again_is_left_out(app: Application) -> l
         post("apply", "renumber").await.assert_status(200);
         assert_eq!(stored_accounts(slug).await?, accounts);
     }
+    Ok(())
+}
+
+async fn apply_with(app: &Application, owner: &User, slug: &str, preset: &str, on_conflict: &str) {
+    app.post(format!("/w/{slug}/accounts/presets/apply"))
+        .acting_as(owner)
+        .json(json!({ "preset_id": preset, "options": { "on_conflict": on_conflict } }))
+        .await
+        .assert_status(200);
+}
+
+/// Stores a tax code that posts to the account with that number, or to none.
+async fn store_tax_code(slug: &str, code: &str, number: Option<&str>) -> laravel::Result<()> {
+    let (id, slug, code, number) = (
+        str::uuid(),
+        slug.to_string(),
+        code.to_string(),
+        number.map(str::to_string),
+    );
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO tax_codes (id, workspace_id, code, name, tax_type, rate, account_id)
+             SELECT {id}, w.id, {code}, {code}, 'other', 0.03, a.id
+             FROM workspaces w LEFT JOIN accounts a ON a.workspace_id = w.id AND a.account_number = {number}
+             WHERE w.slug = {slug}"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_mapped_strict_account_with_a_new_name_is_not_the_account_of_another_line(
+    app: Application,
+) -> laravel::Result<()> {
+    for (slug, preset, name, number, account_type, subtype, new_name, key, other_key, other) in [
+        (
+            "vat-to-pay",
+            "philippines_smb",
+            "Output VAT Payable",
+            "21200",
+            "liability",
+            "tax_liability",
+            "VAT to Pay",
+            "tax:output_vat",
+            "tax:withholding_tax_payable",
+            "21201 Expanded Withholding Tax Payable",
+        ),
+        (
+            "vat-to-pay-non-vat",
+            "philippines_smb_non_vat",
+            "Output VAT Payable",
+            "21200",
+            "liability",
+            "tax_liability",
+            "VAT to Pay",
+            "tax:output_vat",
+            "tax:withholding_tax_payable",
+            "21201 Expanded Withholding Tax Payable",
+        ),
+        (
+            "drawings",
+            "philippines_smb",
+            "Owner's Draw",
+            "30100",
+            "equity",
+            "owners_equity",
+            "Drawings",
+            "core:owner_draw",
+            "core:owner_equity",
+            "30101 Owner's Capital",
+        ),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": name, "account_number": number, "account_type": account_type, "subtype": subtype }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        apply_with(&app, &owner, slug, "philippines_smb", "skip").await;
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, key),
+            Some(number),
+            "{slug}"
+        );
+        rename_account(slug, number, new_name).await?;
+
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        assert_eq!(added, [other], "{slug}");
+        let mappings = stored_mappings(slug).await?;
+        assert_eq!(mapped_number(&mappings, key), Some(number), "{slug}");
+        assert_eq!(mapped_number(&mappings, other_key), other.split(' ').next(), "{slug}");
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_tax_code_without_an_account_gets_the_account_of_its_line(app: Application) -> laravel::Result<()> {
+    let slug = "code-without-account";
+    let owner = blank_workspace(&app, slug).await?;
+    store_tax_code(slug, "VAT-12", None).await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["will_link_tax_codes"][0]["code"], "VAT-12", "{preview}");
+    accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert_eq!(
+        tax_code_account(slug, "VAT-12").await?.as_deref(),
+        Some("Output VAT Payable")
+    );
+
+    let slug = "only-a-code-to-link";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE tax_codes SET account_id = NULL
+             WHERE code = 'VAT-12' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(preview["is_noop"], false, "{preview}");
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.is_empty(), "{added:?}");
+    assert_eq!(
+        tax_code_account(slug, "VAT-12").await?.as_deref(),
+        Some("Output VAT Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_skipped_percentage_tax_account_can_be_added_later(app: Application) -> laravel::Result<()> {
+    let slug = "percentage-tax-later";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    apply_with(&app, &owner, slug, "philippines_smb_non_vat", "skip").await;
+    assert_eq!(tax_code_account(slug, "NON-VAT-3").await?, None);
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    assert_eq!(added, ["21301 Percentage Tax Payable"]);
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("Percentage Tax Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_tax_name_of_the_general_list_does_not_take_a_number_of_another_line(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "sales-tax-21300";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Sales Tax Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    assert!(added.iter().all(|a| !a.contains("Percentage Tax Payable")), "{added:?}");
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("Sales Tax Payable")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_curly_apostrophe_is_the_same_name_for_every_line(app: Application) -> laravel::Result<()> {
+    for (slug, number, subtype) in [
+        ("curly-no-subtype", "30100", None),
+        ("curly-other-subtype", "30100", Some("retained_earnings")),
+        ("curly-other-number", "39000", Some("owner_equity")),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "Owner\u{2019}s Capital", "account_number": number, "account_type": "equity", "subtype": subtype }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(preview["warnings"], json!([]), "{slug}");
+        apply_preset(&app, &owner, slug, &preview).await;
+        let accounts = account_names(slug).await?;
+        assert_eq!(
+            accounts.iter().filter(|a| a.contains("s Capital")).count(),
+            1,
+            "{accounts:?}"
+        );
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, "core:owner_equity"),
+            Some(number),
+            "{slug}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_preview_gives_no_rename_hint_for_an_account_that_a_tax_code_uses(app: Application) -> laravel::Result<()> {
+    let slug = "vat-name-on-percentage-tax";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    store_tax_code(slug, "NON-VAT-3", Some("21100")).await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "Output VAT Payable (21100) is another account of the template, so Output VAT Payable gets the number 21101."
+        ])
+    );
     Ok(())
 }
