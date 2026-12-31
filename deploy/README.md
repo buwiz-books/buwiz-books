@@ -41,7 +41,7 @@ journalctl -u books-web@live -n 100                    # what the web server sai
 journalctl -u books-release@live -n 50                 # what the last release did
 ```
 
-To install changes to this folder, run `sudo git -C /opt/books-setup pull` and then `sudo /opt/books-setup/deploy/setup.sh`.
+To install changes to this folder, run `sudo git -C /opt/books-setup pull` and then `sudo /opt/books-setup/deploy/setup.sh`. It waits until a release, a backup or a restore that still runs is done.
 
 ## Backups
 

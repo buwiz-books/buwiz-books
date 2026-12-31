@@ -408,6 +408,21 @@ fn installed_with(totals: &str) -> laravel::Result<Folder> {
     Ok(installed)
 }
 
+/// macOS has no flock.
+fn provide_flock(tools: &Folder) -> laravel::Result<()> {
+    if run(Command::new("sh").args(["-c", "command -v flock"])).0 {
+        return Ok(());
+    }
+    stand_in(
+        tools,
+        "flock",
+        "exec perl -MFcntl=:flock -e 'open(my $lock, \">&=\", $ARGV[-1]) or die $!;
+if ($ARGV[0] eq \"-n\") { exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1) }
+if ($ARGV[0] eq \"-w\") { alarm($ARGV[1]) }
+exit(flock($lock, LOCK_EX) ? 0 : 1)' -- \"$@\"\n",
+    )
+}
+
 /// A live copy in a folder, with the real scripts that back it up and restore it.
 struct Server {
     root: Folder,
@@ -446,17 +461,7 @@ impl Server {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         }
         stand_in(&server.tools, "runuser", "shift 3\nexec \"$@\"\n")?;
-        // macOS has no flock...
-        if !run(Command::new("sh").args(["-c", "command -v flock"])).0 {
-            stand_in(
-                &server.tools,
-                "flock",
-                "exec perl -MFcntl=:flock -e 'open(my $lock, \">&=\", 9) or die $!;
-if ($ARGV[0] eq \"-n\") { exit(flock($lock, LOCK_EX | LOCK_NB) ? 0 : 1) }
-alarm($ARGV[1]);
-exit(flock($lock, LOCK_EX) ? 0 : 1)' -- \"$@\"\n",
-            )?;
-        }
+        provide_flock(&server.tools)?;
         server.on_upload("cp \"$4\" \"$bucket/\"\n")?;
         Ok(server)
     }
@@ -516,7 +521,7 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
     let server = Server::new(&books.database, "SELECT 'rows', 1;\nSELECT 1 / 0;\n")?;
 
     let (code, text) = server.back_up();
-    assert_eq!(code, Some(2), "{text}");
+    assert_eq!(code, Some(10), "{text}");
     assert!(text.contains("This backup has no totals."), "{text}");
     assert_eq!(
         server.stored(),
@@ -542,7 +547,7 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
 [[ $4 != */totals.* ]] || { echo 'the bucket is full' >&2; exit 1; }\n",
     )?;
     let (code, text) = server.back_up();
-    assert_eq!(code, Some(2), "{text}");
+    assert_eq!(code, Some(10), "{text}");
     assert_eq!(
         fs::read_to_string(server.path("uploads"))?.lines().collect::<Vec<_>>(),
         ["database.dump", "files.tar.gz", "live.env", "totals.sql", "totals.txt"]
@@ -551,11 +556,117 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
     assert_eq!(emails.matches("email: ").count(), 1, "{emails}");
     assert!(emails.contains("the bucket is full"), "{emails}");
 
-    // A backup that is not stored never ends with the same code, also when a command of it does...
+    // An email that can't be sent has its own code...
+    fs::create_dir(server.path("emails"))?;
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(11), "{text}");
+    assert!(text.contains("The founders got no email about it."), "{text}");
+    fs::remove_dir(server.path("emails"))?;
+
+    // A backup that is not stored ends with another code...
     server.on_upload("exit 2\n")?;
     let (code, text) = server.back_up();
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(server.emails(), "", "systemd sends the general email");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_with_broken_settings_is_a_failure() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
+    for broken in [
+        "BACKUP_BUCKET=(\n",
+        "BACKUP_BUCKET=$NOWHERE\n",
+        "exit_with_two() { return 2; }; exit_with_two\n",
+    ] {
+        fs::write(server.path("etc/books/server.conf"), broken)?;
+        let (code, text) = server.back_up();
+        assert!(!matches!(code, None | Some(0 | 10 | 11)), "{broken}: {code:?} {text}");
+        assert!(server.stored().is_empty(), "{broken}");
+    }
+    Ok(())
+}
+
+/// Starts setup.sh in a folder, with stand-ins for everything that changes a server. They note what they do in `calls`.
+fn start_setup(root: &Folder, tools: &Folder) -> laravel::Result<std::process::Child> {
+    let path = |path: &str| root.0.join(path);
+    for folder in [
+        "etc/books",
+        "etc/apt/sources.list.d",
+        "etc/apt/apt.conf.d",
+        "etc/caddy",
+        "run",
+    ] {
+        fs::create_dir_all(path(folder))?;
+    }
+    fs::create_dir_all(path("etc/postgresql/18/main/conf.d"))?;
+    let example = fs::read_to_string(script("server.conf.example"))?;
+    fs::write(
+        path("etc/books/server.conf"),
+        format!("{example}\nBACKUP_BUCKET=backups\n"),
+    )?;
+    for file in ["etc/books/live.env", "etc/books/test.env", "swapfile"] {
+        fs::write(path(file), "")?;
+    }
+
+    let note = format!("echo \"${{0##*/}} $*\" >> '{}'\n", path("calls").display());
+    for name in [
+        "install",
+        "systemctl",
+        "apt-get",
+        "curl",
+        "gpg",
+        "caddy",
+        "chmod",
+        "id",
+        "aws",
+    ] {
+        stand_in(tools, name, &note)?;
+    }
+    provide_flock(tools)?;
+    let mut setup = fs::read_to_string(script("setup.sh"))?.replace("$EUID == 0", "0 == 0");
+    for folder in ["/etc/", "/usr/", "/run/", "/var/", "/srv/", "/swapfile"] {
+        for before in [" ", "="] {
+            setup = setup.replace(&format!("{before}{folder}"), &format!("{before}<root>{folder}"));
+        }
+    }
+    let setup = setup.replace("<root>", &root.0.display().to_string());
+    let deploy = tools.0.join("setup.sh");
+    fs::write(&deploy, setup)?;
+    Ok(command("bash")
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(deploy)
+        .stdout(Stdio::piped())
+        .spawn()?)
+}
+
+#[laravel::test]
+async fn a_setup_waits_until_the_locks_are_free() -> laravel::Result<()> {
+    for copy in ["test", "live"] {
+        let (root, tools) = (Folder::new(), Folder::new());
+        fs::create_dir(root.0.join("run"))?;
+        let running = fs::File::create(root.0.join(format!("run/books-release-{copy}.lock")))?;
+        running.lock()?;
+
+        let mut setup = start_setup(&root, &tools)?;
+        let mut output = BufReader::new(setup.stdout.take().unwrap());
+        let mut said = String::new();
+        output.read_line(&mut said)?;
+        assert_eq!(
+            said,
+            "Waiting until the release, backup or restore that runs now is done.\n"
+        );
+        let calls = || fs::read_to_string(root.0.join("calls"));
+        assert!(!calls()?.contains("/usr/local/bin/"), "{copy}: {}", calls()?);
+        assert!(!calls()?.contains("systemctl"), "{copy}: {}", calls()?);
+
+        drop(running);
+        output.read_to_string(&mut said)?;
+        assert!(setup.wait()?.success(), "{said}");
+        assert!(calls()?.contains("/usr/local/bin/"), "{copy}: {}", calls()?);
+        assert!(calls()?.contains("systemctl daemon-reload"), "{copy}: {}", calls()?);
+    }
     Ok(())
 }
 
@@ -683,24 +794,28 @@ esac
 
 #[laravel::test]
 async fn a_release_goes_on_without_totals_but_not_without_a_backup() -> laravel::Result<()> {
-    let (released, text, running, failed) = release_after_backup_ends_with(2)?;
-    assert!(released, "{text}");
-    assert!(
-        text.contains("The backup is stored without its totals. build-2 goes on."),
-        "{text}"
-    );
-    assert!(
-        text.contains("backup --locked\n"),
-        "the release already holds the lock: {text}"
-    );
-    assert_eq!(running, Path::new("releases/build-2"));
-    assert!(!failed);
+    for code in [10, 11] {
+        let (released, text, running, failed) = release_after_backup_ends_with(code)?;
+        assert!(released, "{code}: {text}");
+        assert!(
+            text.contains("The backup is stored without its totals. build-2 goes on."),
+            "{code}: {text}"
+        );
+        assert!(
+            text.contains("backup --locked\n"),
+            "the release already holds the lock: {text}"
+        );
+        assert_eq!(running, Path::new("releases/build-2"));
+        assert!(!failed);
+    }
 
-    let (released, text, running, failed) = release_after_backup_ends_with(1)?;
-    assert!(!released, "{text}");
-    assert!(text.contains("the backup failed"), "{text}");
-    assert_eq!(running, Path::new("releases/build-1"));
-    assert!(failed);
+    for code in [1, 2] {
+        let (released, text, running, failed) = release_after_backup_ends_with(code)?;
+        assert!(!released, "{code}: {text}");
+        assert!(text.contains("the backup failed"), "{code}: {text}");
+        assert_eq!(running, Path::new("releases/build-1"));
+        assert!(failed);
+    }
     Ok(())
 }
 

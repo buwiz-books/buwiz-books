@@ -36,6 +36,15 @@ if [[ ! -f /swapfile && -z $(swapon --show) ]]; then
     echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
 
+# The scripts, the units and PostgreSQL never change under a release, a backup or a restore that still runs.
+exec 8> /run/books-release-test.lock 9> /run/books-release-live.lock
+for lock in 8 9; do
+    flock -n "$lock" || {
+        echo "Waiting until the release, backup or restore that runs now is done."
+        flock "$lock"
+    }
+done
+
 # Both copies keep a pool of connections in each of their five processes.
 echo "max_connections = 300" > /etc/postgresql/18/main/conf.d/books.conf
 systemctl restart postgresql@18-main

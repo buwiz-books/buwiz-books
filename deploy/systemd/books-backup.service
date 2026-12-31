@@ -8,4 +8,4 @@ OnFailure=books-alert@%n.service
 Type=oneshot
 ExecStart=/usr/local/bin/books-backup
 # The backup is stored, and it emailed the founders itself that its totals are missing.
-SuccessExitStatus=2
+SuccessExitStatus=10

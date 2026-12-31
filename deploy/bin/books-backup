@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copies the live database, the uploaded files and the settings to the backup bucket: books-backup [--locked]
-# Exit code 2 means that the backup is stored, but without its totals. Every other failure is 1.
+# Exit code 10 means that the backup is stored without its totals and the founders got an email about it, and 11 that
+# this email could not be sent. Every other code is a failed backup. The shell never ends with 10 or 11 by itself.
 # --locked is for a release, which already holds the lock that keeps a backup, a release and a restore apart.
 set -euo pipefail
 trap 'exit 1' ERR
@@ -41,7 +42,9 @@ done
 echo "Backed up to $target"
 if ! $complete; then
     echo "This backup has no totals." >&2
-    books-alert "Storing the totals of a backup" "The backup itself is stored. The error was: $(tail -n 20 "$work/problem")" ||
+    books-alert "Storing the totals of a backup" "The backup itself is stored. The error was: $(tail -n 20 "$work/problem")" || {
         echo "The founders got no email about it." >&2
-    exit 2
+        exit 11
+    }
+    exit 10
 fi

@@ -169,7 +169,7 @@ step "A backup without totals is still a backup, and lets a release go on"
 totals_alerts() { grep -c 'Storing the totals of a backup failed.*The backup itself is stored' "$bucket/emails" || true; }
 echo 'SELECT 1 / 0;' > /usr/local/share/books/totals.sql
 systemctl start books-backup || fail "a backup without totals counts as a failed one"
-[[ $(systemctl show --property ExecMainStatus --value books-backup) == 2 ]] || fail "a backup without totals didn't end with 2"
+[[ $(systemctl show --property ExecMainStatus --value books-backup) == 10 ]] || fail "a backup without totals didn't end with 10"
 sleep 3
 [[ $(totals_alerts) == 1 ]] || fail "the founders got no alert about the totals"
 grep -q 'division by zero' "$bucket/emails" || fail "the alert doesn't say why the totals failed"
