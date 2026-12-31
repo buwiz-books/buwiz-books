@@ -383,9 +383,7 @@ impl StatementReading {
             for (index, page) in (0..).zip(pages) {
                 Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
-            if !force_re_read {
-                Self::copy_paid_pages(workspace_id, id, &file_sha256).await?;
-            }
+            Self::copy_paid_pages(workspace_id, id, &file_sha256, force_re_read).await?;
             Ok(None)
         })
         .await?;
@@ -409,8 +407,14 @@ impl StatementReading {
     }
 
     /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
-    /// stopped them, so the new read goes on from the first page that nobody has read.
-    async fn copy_paid_pages(workspace_id: Uuid, extraction_id: Uuid, file_sha256: &str) -> laravel::Result<()> {
+    /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
+    /// from reads that started after the last finished one: somebody wants that result read again.
+    async fn copy_paid_pages(
+        workspace_id: Uuid,
+        extraction_id: Uuid,
+        file_sha256: &str,
+        force_re_read: bool,
+    ) -> laravel::Result<()> {
         let prompt_version = PROMPT_VERSION;
         let day_limits = Json(AiError::DAY_LIMITS);
         db::query!(
@@ -426,6 +430,12 @@ impl StatementReading {
                    AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
                    AND stopped.expires_at > now()
                    AND earlier.status = 'completed'
+                   AND NOT ({force_re_read} AND EXISTS (
+                       SELECT 1 FROM statement_extractions finished
+                       WHERE finished.workspace_id = {workspace_id} AND finished.file_sha256 = {file_sha256}
+                         AND finished.status IN ('completed', 'rejected')
+                         AND finished.created_at >= stopped.created_at
+                   ))
                  ORDER BY earlier.page_index, stopped.created_at DESC
              ) paid
              WHERE page.workspace_id = {workspace_id} AND page.extraction_id = {extraction_id}
@@ -620,9 +630,32 @@ impl StatementReading {
     /// committed or fully bridged rows remain for metadata provenance while their heavyweight
     /// bytes are removed only after no unresolved bridge needs them. Impossible completed rows
     /// with unsupported content keep metadata but lose heavyweight bytes because they can never
-    /// enter the supported bridge recovery lane.
+    /// enter the supported bridge recovery lane. A read that a limit for one day stopped is kept longer for its
+    /// page results, but its file and pictures go after 24 hours.
     pub async fn purge_expired() -> laravel::Result<()> {
         with_admin_context(|| async {
+            let day_limits = Json(AiError::DAY_LIMITS);
+            db::query!(
+                "UPDATE statement_extraction_pages page
+                 SET png = NULL, updated_at = now()
+                 FROM statement_extractions stopped
+                 WHERE stopped.workspace_id = page.workspace_id AND stopped.id = page.extraction_id
+                   AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
+                   AND stopped.created_at <= now() - interval '24 hours'
+                   AND page.png IS NOT NULL"
+            )
+            .update()
+            .await?;
+            let day_limits = Json(AiError::DAY_LIMITS);
+            db::query!(
+                "UPDATE statement_extractions
+                 SET file_data = NULL, updated_at = now()
+                 WHERE status = 'failed' AND {day_limits}::jsonb @> to_jsonb(error)
+                   AND created_at <= now() - interval '24 hours'
+                   AND file_data IS NOT NULL"
+            )
+            .update()
+            .await?;
             db::query!(
                 "DELETE FROM statement_extraction_pages
                  WHERE (workspace_id, extraction_id) IN (

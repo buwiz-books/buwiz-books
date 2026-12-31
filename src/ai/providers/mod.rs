@@ -185,7 +185,7 @@ impl HttpAttempts {
 /// and paid for on the other side.
 fn costs_nothing(error: &client::Error) -> bool {
     match error {
-        client::Error::Status(response) => matches!(response.status().as_u16(), 400..=407 | 409..=499 | 503),
+        client::Error::Status(response) => matches!(response.status().as_u16(), 400..=407 | 409..=499 | 503 | 529),
         client::Error::Connection(error) => match error.source() {
             Some(source) => source
                 .downcast_ref::<client::reqwest::Error>()
@@ -394,8 +394,8 @@ pub(crate) fn endpoint(target: &ProviderTarget<'_>, path: &str) -> String {
 
 fn retry_after_delay(value: &str) -> Option<Duration> {
     let value = value.trim();
-    if let Ok(seconds) = value.parse() {
-        return Some(Duration::from_secs(seconds));
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
     }
     let date = laravel::time::fmt::rfc2822::DateTimeParser::new()
         .parse_timestamp(value)
@@ -480,7 +480,9 @@ pub(crate) async fn send(
             };
             match wait {
                 Some(wait)
-                    if failures < max_attempts && target.attempts.may_send() && Instant::now() + wait < deadline =>
+                    if failures < max_attempts
+                        && target.attempts.may_send()
+                        && Instant::now().checked_add(wait).is_some_and(|next| next < deadline) =>
                 {
                     tokio::time::sleep(wait).await;
                 }

@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 
 use super::workspaces::current_workspace;
 use crate::ai::{Ai, AiRequest, AiTask, AiTaskName};
+use crate::assistant::activity;
 use crate::assistant::attachments::{Snapshot, decode_images, validate_snapshots};
 use crate::assistant::plan::TURN_TIME_LIMIT;
-use crate::assistant::{self, activity};
 use crate::http::json::parse_json;
 use crate::models::{AiCapability, User, WorkspacePolicy};
 
@@ -59,9 +59,6 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<Respon
     let current = current_workspace(&request)?;
     user.authorize(WorkspacePolicy::draft_journals, &current.workspace)
         .await?;
-    if !assistant::chat_is_open() {
-        laravel::abort!(404, assistant::CHAT_CLOSED);
-    }
     let message = match parse_json(&request)? {
         Input::Legacy(message) => message,
         Input::Activity(input) => {

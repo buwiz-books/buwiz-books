@@ -60,6 +60,7 @@ The same address also takes `{version: 2, thread, turn, message}`. The `kind` of
 
 | Setting | Default | What it does |
 | --- | --- | --- |
+| `BOOKS_ASSISTANT_CHAT` | Open on a local machine, closed on a live server | `true` opens the chat and `false` closes it. While it is closed, every address under `/assistant` answers 404. |
 | `BOOKS_ACTIVITY_PILOT` | `false` | On a local machine, opens the activities that are not released yet. It does nothing on a live server. |
 | `BOOKS_ASSISTANT_PLANNING` | `true` | Lets a model choose the operation for a typed question. |
 | `BOOKS_ASSISTANT_DRAFT_WRITES` | `false` | Lets an approved preview save a draft or a bank match. Without it there are only previews. |

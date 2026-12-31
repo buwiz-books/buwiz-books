@@ -15,8 +15,8 @@ use crate::http::handlers::{
     transactions, two_factor, two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
-    enforce_json_content_contract, normalize_machine_action_json, require_quickbooks_migration, require_verified_email,
-    resolve_workspace,
+    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_quickbooks_migration,
+    require_verified_email, resolve_workspace,
 };
 
 pub fn routes(route: &mut Router) {
@@ -148,94 +148,10 @@ pub fn routes(route: &mut Router) {
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
             route.get("/ai", ai_settings::show);
-            route.get(
-                "/assistant/operations",
-                crate::http::handlers::assistant_operations::index,
-            );
-            route.post("/assistant/messages", crate::http::handlers::assistant::store);
-            route.get("/assistant/threads", crate::http::handlers::assistant_threads::index);
-            route.post("/assistant/threads", crate::http::handlers::assistant_threads::store);
-            route.get(
-                "/assistant/threads/{thread_id}",
-                crate::http::handlers::assistant_threads::show,
-            );
-            route.patch(
-                "/assistant/threads/{thread_id}",
-                crate::http::handlers::assistant_threads::update,
-            );
-            route.delete(
-                "/assistant/threads/{thread_id}",
-                crate::http::handlers::assistant_threads::destroy,
-            );
-            route.get("/assistant/memories", crate::http::handlers::assistant_memories::index);
-            route.post(
-                "/assistant/memories/propose",
-                crate::http::handlers::assistant_memories::propose,
-            );
-            route.post(
-                "/assistant/memories/approve",
-                crate::http::handlers::assistant_memories::approve,
-            );
-            route.post(
-                "/assistant/memories/dismiss",
-                crate::http::handlers::assistant_memories::dismiss,
-            );
-            route.patch(
-                "/assistant/memories/{memory_id}",
-                crate::http::handlers::assistant_memories::update,
-            );
-            route.delete(
-                "/assistant/memories/{memory_id}",
-                crate::http::handlers::assistant_memories::destroy,
-            );
-            route.get(
-                "/assistant/exceptions",
-                crate::http::handlers::assistant_exceptions::index,
-            );
-            route.post(
-                "/assistant/draft-journal-preview",
-                crate::http::handlers::assistant_draft_preview::store,
-            );
-            route.post(
-                "/assistant/draft-journal-preview/{review_id}/approve",
-                crate::http::handlers::assistant_draft_preview::approve,
-            );
-            route.post(
-                "/assistant/draft-journal-receipts/{receipt_id}/discard-preview",
-                crate::http::handlers::assistant_draft_preview::discard_preview,
-            );
-            route.post(
-                "/assistant/draft-journal-discard/{review_id}/approve",
-                crate::http::handlers::assistant_draft_preview::approve_discard,
-            );
-            route.post(
-                "/assistant/reconciliation-match-preview",
-                crate::http::handlers::assistant_reconciliation_preview::store,
-            );
-            route.post(
-                "/assistant/reconciliation-match-preview/{review_id}/approve",
-                crate::http::handlers::assistant_reconciliation_preview::approve,
-            );
-            route.post(
-                "/assistant/reconciliation-match-receipts/{receipt_id}/unmatch-preview",
-                crate::http::handlers::assistant_reconciliation_preview::unmatch_preview,
-            );
-            route.post(
-                "/assistant/reconciliation-unmatch/{review_id}/approve",
-                crate::http::handlers::assistant_reconciliation_preview::approve_unmatch,
-            );
-            route.get("/assistant/runs", crate::http::handlers::assistant_runs::index);
-            route.post("/assistant/runs", crate::http::handlers::assistant_runs::store);
-            route.get("/assistant/runs/{run_id}", crate::http::handlers::assistant_runs::show);
-            route.post(
-                "/assistant/runs/{run_id}/cancel",
-                crate::http::handlers::assistant_runs::cancel,
-            );
-            route.post("/assistant/tokens", crate::http::handlers::assistant_tokens::store);
-            route.post(
-                "/assistant/tokens/resolve",
-                crate::http::handlers::assistant_tokens::resolve,
-            );
+            route
+                .prefix("/assistant")
+                .middleware(require_open_chat)
+                .group(assistant_routes);
             route.patch("/ai", ai_settings::update);
             route.post("/ai/connections", ai_connections::store);
             route.patch("/ai/connections/{id}", ai_connections::update);
@@ -485,6 +401,70 @@ async fn throttle_by_network(
         .by(request.ip_network().to_string())
         .handle(request, next)
         .await
+}
+
+fn assistant_routes(route: &mut Router) {
+    route.get("/operations", crate::http::handlers::assistant_operations::index);
+    route.post("/messages", crate::http::handlers::assistant::store);
+    route.get("/threads", crate::http::handlers::assistant_threads::index);
+    route.post("/threads", crate::http::handlers::assistant_threads::store);
+    route.get("/threads/{thread_id}", crate::http::handlers::assistant_threads::show);
+    route.patch("/threads/{thread_id}", crate::http::handlers::assistant_threads::update);
+    route.delete(
+        "/threads/{thread_id}",
+        crate::http::handlers::assistant_threads::destroy,
+    );
+    route.get("/memories", crate::http::handlers::assistant_memories::index);
+    route.post("/memories/propose", crate::http::handlers::assistant_memories::propose);
+    route.post("/memories/approve", crate::http::handlers::assistant_memories::approve);
+    route.post("/memories/dismiss", crate::http::handlers::assistant_memories::dismiss);
+    route.patch(
+        "/memories/{memory_id}",
+        crate::http::handlers::assistant_memories::update,
+    );
+    route.delete(
+        "/memories/{memory_id}",
+        crate::http::handlers::assistant_memories::destroy,
+    );
+    route.get("/exceptions", crate::http::handlers::assistant_exceptions::index);
+    route.post(
+        "/draft-journal-preview",
+        crate::http::handlers::assistant_draft_preview::store,
+    );
+    route.post(
+        "/draft-journal-preview/{review_id}/approve",
+        crate::http::handlers::assistant_draft_preview::approve,
+    );
+    route.post(
+        "/draft-journal-receipts/{receipt_id}/discard-preview",
+        crate::http::handlers::assistant_draft_preview::discard_preview,
+    );
+    route.post(
+        "/draft-journal-discard/{review_id}/approve",
+        crate::http::handlers::assistant_draft_preview::approve_discard,
+    );
+    route.post(
+        "/reconciliation-match-preview",
+        crate::http::handlers::assistant_reconciliation_preview::store,
+    );
+    route.post(
+        "/reconciliation-match-preview/{review_id}/approve",
+        crate::http::handlers::assistant_reconciliation_preview::approve,
+    );
+    route.post(
+        "/reconciliation-match-receipts/{receipt_id}/unmatch-preview",
+        crate::http::handlers::assistant_reconciliation_preview::unmatch_preview,
+    );
+    route.post(
+        "/reconciliation-unmatch/{review_id}/approve",
+        crate::http::handlers::assistant_reconciliation_preview::approve_unmatch,
+    );
+    route.get("/runs", crate::http::handlers::assistant_runs::index);
+    route.post("/runs", crate::http::handlers::assistant_runs::store);
+    route.get("/runs/{run_id}", crate::http::handlers::assistant_runs::show);
+    route.post("/runs/{run_id}/cancel", crate::http::handlers::assistant_runs::cancel);
+    route.post("/tokens", crate::http::handlers::assistant_tokens::store);
+    route.post("/tokens/resolve", crate::http::handlers::assistant_tokens::resolve);
 }
 
 fn migration_routes(route: &mut Router) {

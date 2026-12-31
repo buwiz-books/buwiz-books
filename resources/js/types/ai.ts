@@ -47,6 +47,8 @@ export type AiSwitchName = 'chat' | 'statements' | 'bank_categories' | 'rule_not
 export interface AiSwitchModels {
     first: string[];
     fallbacks: string[];
+    /** There is no model to ask, because a chosen one has no price. */
+    no_price: boolean;
 }
 
 export interface AiSwitchItem {
@@ -65,7 +67,7 @@ export interface AiSettingsPayload {
     tasks: AiTaskSpec[];
     budget: {
         daily_budget_usd: string;
-        /** The limit that holds: the lower of the amount above and the limit of the server. */
+        /** The limit that holds: the lower of the amount above and the most that the server allows one business. */
         daily_limit_usd: string;
         server_limits_day: boolean;
         monthly_budget_usd: string | null;

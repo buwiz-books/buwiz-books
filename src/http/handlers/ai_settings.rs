@@ -132,11 +132,11 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         db::query!("SELECT task, model_ids FROM ai_task_overrides WHERE workspace_id = {ws_id}")
             .select_as()
             .await?;
-    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
+    let business_max = laravel::config().section::<AiLimits>().for_business();
     let budget: Option<BudgetRow> = db::query!(
         "SELECT ai_daily_budget_usd::text AS daily_budget_usd,
-                LEAST(ai_daily_budget_usd, {server_limit}::numeric)::text AS daily_limit_usd,
-                {server_limit}::numeric < ai_daily_budget_usd AS server_limits_day,
+                LEAST(ai_daily_budget_usd, {business_max}::numeric)::text AS daily_limit_usd,
+                {business_max}::numeric < ai_daily_budget_usd AS server_limits_day,
                 ai_monthly_budget_usd::text AS budget_usd,
                 ai_monthly_request_cap AS request_cap
          FROM workspaces WHERE id = {ws_id}"
@@ -262,10 +262,11 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
 
     let daily_budget: Option<Decimal> = match payload.daily_budget_usd {
         None => None,
-        Some(raw) => match raw.as_deref().map(|raw| raw.trim().parse::<Decimal>()) {
-            Some(Ok(value)) if value >= Decimal::from(0) && value < Decimal::from(10_000_000_000_i64) => {
-                Some(value.round(2))
-            }
+        Some(raw) => match raw
+            .as_deref()
+            .map(|raw| raw.trim().parse::<Decimal>().map(|value| value.round(2)))
+        {
+            Some(Ok(value)) if value >= Decimal::from(0) && value < Decimal::from(10_000_000_000_i64) => Some(value),
             _ => laravel::abort!(
                 422,
                 "The most money for one day must be an amount in USD, zero or more."

@@ -26,7 +26,7 @@ const EMPTY_SUMMARY: DashboardSummaryData = {
 const dashboardSource: AssistantSource = { scope: 'page', view: { page: 'dashboard' } };
 export default function DashboardIndex({ summary = EMPTY_SUMMARY }: DashboardPageProps) {
     useAssistantSource(dashboardSource);
-    const { workspace } = usePage<SharedProps>().props;
+    const { workspace, chat_open: chatOpen } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? 'default';
     const currency = workspace?.functional_currency ?? 'PHP';
     const minor = getCurrencyMeta(currency).minorUnits;
@@ -88,7 +88,7 @@ export default function DashboardIndex({ summary = EMPTY_SUMMARY }: DashboardPag
                 </div>
 
                 {/* Exceptions strip (zero model calls on load, <= 3 grouped by source_id) */}
-                <ExceptionsStrip slug={slug} enabled={allowDraft} />
+                <ExceptionsStrip slug={slug} enabled={allowDraft && chatOpen === true} />
 
                 {/* 4 Core v1 Accounting KPI Cards */}
                 <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

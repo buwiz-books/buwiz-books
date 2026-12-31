@@ -1397,6 +1397,124 @@ async fn a_read_that_the_day_limit_stopped_goes_on_from_the_first_unread_page(ap
     Ok(())
 }
 
+/// The status of each page, and whether its picture and the file of the read are still stored.
+async fn kept_pages(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<String>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT concat_ws(' ', page.status, page.result IS NOT NULL, page.model IS NOT NULL,
+                              page.png IS NOT NULL, read.file_data IS NOT NULL)
+             FROM statement_extraction_pages page
+             INNER JOIN statement_extractions read ON read.id = page.extraction_id
+             WHERE page.workspace_id = {ws_id} AND page.extraction_id = {extraction_id}
+             ORDER BY page.page_index"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_forced_read_that_the_day_limit_stopped_goes_on_without_its_old_pictures(
+    app: Application,
+) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-forced-limit").await?;
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    let original = png(800, 600);
+    let pages = [normalize_image(&png(800, 600))?, normalize_image(&png(800, 601))?];
+    let start = async |force_re_read: bool| {
+        let started = StatementReading::start_with_file_outcome(
+            ws_id,
+            owner,
+            "two-pages.png",
+            "image/png",
+            pages.to_vec(),
+            Some(original.clone()),
+            force_re_read,
+        )
+        .await?;
+        Ok::<_, laravel::Error>(started.expect("vision is configured").extraction_id)
+    };
+    let next_day = async || {
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE ai_invocations SET created_at = created_at - interval '1 day' WHERE workspace_id = {ws_id}"
+            )
+            .update()
+            .await
+        })
+        .await
+    };
+
+    let finished = start(false).await?;
+    assert_eq!(
+        StatementReading::run(ws_id, finished).await?.status,
+        ExtractionStatus::Completed
+    );
+    backdate_read(ws_id, finished, 3 * 24 * 60).await?;
+    http.assert_sent_count(2);
+
+    next_day().await?;
+    // One page fits in a day.
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_daily_budget_usd = 0.03 WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let stopped = start(true).await?;
+    assert!(
+        page_statuses(ws_id, stopped)
+            .await?
+            .iter()
+            .all(|(_, status)| status == "pending")
+    );
+    assert_eq!(
+        StatementReading::run(ws_id, stopped).await?.status,
+        ExtractionStatus::Failed
+    );
+    http.assert_sent_count(3);
+
+    backdate_read(ws_id, stopped, 23 * 60).await?;
+    StatementReading::purge_expired().await?;
+    assert_eq!(
+        kept_pages(ws_id, stopped).await?,
+        ["completed t t t t", "pending f f t t"]
+    );
+    backdate_read(ws_id, stopped, 25 * 60).await?;
+    StatementReading::purge_expired().await?;
+    assert_eq!(
+        kept_pages(ws_id, stopped).await?,
+        ["completed t t f f", "pending f f f f"]
+    );
+    assert_eq!(
+        kept_pages(ws_id, finished).await?,
+        ["completed t t t t", "completed t t t t"]
+    );
+
+    next_day().await?;
+    let resumed = start(true).await?;
+    assert_eq!(
+        kept_pages(ws_id, resumed).await?,
+        ["completed t t t t", "pending f f t t"]
+    );
+    assert_eq!(
+        StatementReading::run(ws_id, resumed).await?.status,
+        ExtractionStatus::Completed
+    );
+    http.assert_sent_count(4);
+
+    let fresh = start(true).await?;
+    assert_eq!(kept_pages(ws_id, fresh).await?, ["pending f f t t", "pending f f t t"]);
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_read_the_job_gave_up_on_fails_and_is_not_reused(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "statement-abandon").await?;

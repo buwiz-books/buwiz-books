@@ -53,6 +53,50 @@ async fn a_closed_chat_sends_nothing(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+#[laravel::test(app = without_chat)]
+async fn a_closed_chat_closes_every_address_of_the_assistant(app: Application) -> laravel::Result<()> {
+    let owner = open_shop(&app).await?;
+    for path in ["threads", "exceptions", "runs", "operations"] {
+        let refused = app
+            .get(format!("/w/carinderia/assistant/{path}"))
+            .acting_as(&owner)
+            .header("Accept", "application/json")
+            .await;
+        refused.assert_status(404);
+        assert_eq!(refused.json()["message"], "The chat is not open on this server.");
+    }
+    let refused = app
+        .post("/w/carinderia/assistant/threads")
+        .acting_as(&owner)
+        .json(json!({}))
+        .await;
+    refused.assert_status(404);
+    assert_eq!(refused.json()["message"], "The chat is not open on this server.");
+    app.assert_database_count("assistant_threads", 0).await;
+    Ok(())
+}
+
+#[test]
+fn the_server_does_not_start_with_an_ai_limit_below_zero() {
+    for name in ["BOOKS_AI_SERVER_DAILY_LIMIT_USD", "BOOKS_AI_BUSINESS_DAILY_MAX_USD"] {
+        let start = |amount: &str| {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_books"))
+                .arg("list")
+                .env(name, amount)
+                .output()
+                .unwrap();
+            let text = [output.stdout, output.stderr].concat();
+            (output.status.success(), String::from_utf8_lossy(&text).into_owned())
+        };
+        let (started, text) = start("-1");
+        assert!(!started);
+        let sentence = format!("`{name}` is set to `-1`, which is invalid: it must be an amount in USD, 0 or more");
+        assert!(text.contains(&sentence), "{text}");
+        let (started, text) = start("0");
+        assert!(started, "{text}");
+    }
+}
+
 #[laravel::test]
 async fn the_chat_is_open_in_tests_without_a_setting(app: Application) -> laravel::Result<()> {
     let owner = open_shop(&app).await?;

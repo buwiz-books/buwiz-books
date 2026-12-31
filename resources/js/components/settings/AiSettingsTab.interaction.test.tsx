@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AiCapability, AiModelItem, AiSettingsPayload } from '@/types/ai';
 import { AiSettingsTab } from './AiSettingsTab';
 
+const showToast = vi.hoisted(() => vi.fn());
+vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
+
 const model = (id: string, servable?: AiCapability[]): AiModelItem => ({
     id,
     connection_id: 'conn',
@@ -23,10 +26,11 @@ const settings: AiSettingsPayload = {
         {
             name: 'chat',
             on: true,
-            models: { first: ['Main · writer'], fallbacks: ['Main · second'] },
-            picture_models: { first: [], fallbacks: [] },
+            models: { first: ['Main · writer'], fallbacks: ['Main · second'], no_price: false },
+            picture_models: { first: [], fallbacks: [], no_price: false },
         },
-        { name: 'statements', on: true, models: { first: [], fallbacks: [] } },
+        { name: 'statements', on: true, models: { first: [], fallbacks: [], no_price: false } },
+        { name: 'rule_notes', on: true, models: { first: [], fallbacks: [], no_price: true } },
     ],
     connections: [
         {
@@ -41,7 +45,12 @@ const settings: AiSettingsPayload = {
             created_at: '2026-12-01T00:00:00Z',
         },
     ],
-    models: [model('writer', ['text']), model('second', ['text']), model('embedder', ['embeddings']), model('older')],
+    models: [
+        { ...model('writer', ['text']), input_price_per_mtok: '0.50' },
+        { ...model('second', ['text']), input_price_per_mtok: '0.50', output_price_per_mtok: '2.00' },
+        model('embedder', ['embeddings']),
+        model('older'),
+    ],
     defaults: {
         text: ['second'],
         vision: [],
@@ -166,7 +175,7 @@ describe('A model whose provider cannot do the work', () => {
 describe('Limits', () => {
     it('shows what was used today and saves the limit for one day', async () => {
         expect(document.body.textContent).toContain('Used today: $0.0095 of $0.50');
-        expect(document.body.textContent).toContain('This server allows at most 0.50 USD a day.');
+        expect(document.body.textContent).toContain('This server allows a business at most 0.50 USD a day.');
         const field = [...document.querySelectorAll('label')].find((label) =>
             label.textContent?.includes('Most money for one day (USD)'),
         )!;
@@ -187,7 +196,25 @@ describe('Limits', () => {
     });
 
     it('says which models have no price', () => {
+        expect(modelRow('older').textContent).toContain('No price yet');
         expect(modelRow('writer').textContent).toContain('No price yet');
+        expect(modelRow('second').textContent).toContain('$0.50 in / $2.00 out per 1M tokens');
+    });
+
+    it('names the box that has a wrong number of requests', async () => {
+        const input = [...document.querySelectorAll('label')]
+            .find((label) => label.textContent?.includes('Requests in one month'))!
+            .querySelector('input')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '1.5');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const calls = vi.mocked(fetch).mock.calls.length;
+        await press([...document.querySelectorAll('button')].find((b) => b.textContent === 'Save limits')!);
+        expect(showToast).toHaveBeenCalledWith('“Requests in one month” must be a whole number, zero or more', {
+            icon: 'error',
+        });
+        expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
     });
 
     it('shows what was used this month', () => {
@@ -206,6 +233,7 @@ describe('What AI may do', () => {
         expect(detail('chat')).toContain('To: Main · writer. If that fails: Main · second');
         expect(detail('chat')).toContain('No model is set for pictures.');
         expect(detail('statements')).toContain('No model is set, so Books sends nothing yet.');
+        expect(detail('rule_notes')).toContain('The model has no price yet, so Books sends nothing yet.');
     });
 
     it('saves on flip, takes one change at a time and keeps what was saved', async () => {

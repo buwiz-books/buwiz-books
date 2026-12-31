@@ -9,7 +9,8 @@ import type {
 } from '@/types/books';
 import { mount } from './testMount';
 
-const { router, realtime } = vi.hoisted(() => ({
+const { router, realtime, chat } = vi.hoisted(() => ({
+    chat: { chat_open: true },
     router: { reload: vi.fn(), visit: vi.fn() },
     realtime: { hasPendingUpdate: false, lastEvent: null, refreshNow: vi.fn(), dismissUpdate: vi.fn() },
 }));
@@ -23,7 +24,7 @@ vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router,
     usePage: () => ({
-        props: { auth: { user: { id: 1 } }, workspace: { id: 'ws-1', slug: 'acme', role: 'owner' } },
+        props: { ...chat, auth: { user: { id: 1 } }, workspace: { id: 'ws-1', slug: 'acme', role: 'owner' } },
     }),
 }));
 vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
@@ -264,4 +265,23 @@ it('shows a cancelled reconciliation for reading only', () => {
     (page.find((props) => props['aria-label'] === 'More reconciliation actions').onClick as () => void)();
     expect(page.text()).not.toContain('Cancel reconciliation');
     expect(page.text()).not.toContain('Import Statement CSV');
+});
+
+it('offers the approval of a match only while the chat is open', () => {
+    const line: StatementLineItem = {
+        id: 'line-1',
+        reconciliation_id: 'rec-1',
+        transaction_date: '2026-11-05',
+        description: 'Rent',
+        amount: '-500.00',
+        status: 'unmatched',
+    };
+    const open = { ...saved, statement_lines: [line], ledger_lines: [ledgerLine('Rent')] };
+    for (const chatOpen of [true, false]) {
+        chat.chat_open = chatOpen;
+        const text = mount(<ReconciliationsShow reconciliation={open} />).text();
+        expect(text).toContain('Confirm & next');
+        expect(text.includes('Preview & approve match')).toBe(chatOpen);
+    }
+    chat.chat_open = true;
 });

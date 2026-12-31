@@ -385,7 +385,7 @@ async fn cost_of(shop: Shop, answer: impl Into<client::FakeHandler>) -> laravel:
 #[laravel::test]
 async fn a_call_that_the_provider_refused_or_never_got_costs_nothing(app: Application) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-refused").await?, "day-refused").await?;
-    for status in [400, 401, 403, 404, 429, 503] {
+    for status in [400, 401, 403, 404, 429, 503, 529] {
         let (error, used) = cost_of(shop, status).await?;
         assert_eq!(used, "0", "{status}: {error}");
         assert!(shop.calls().await?[0].ends_with(" 0.000000 0.00000000"), "{status}");
@@ -603,6 +603,133 @@ async fn a_call_that_is_dropped_while_it_waits_has_sent_one_request(app: Applica
     Ok(())
 }
 
+#[laravel::test]
+async fn a_wait_that_ends_after_the_deadline_ends_the_tries(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-forever").await?, "day-forever").await?;
+    for asked in [u64::MAX.to_string(), format!("{}0", u64::MAX)] {
+        let http = client::fake()
+            .with(
+                "api.openai.com/*",
+                client::response().status(429).header("retry-after", asked.as_str()),
+            )
+            .prevent_stray_requests();
+        assert_eq!(shop.ask().await?, Err(AiError::RateLimited));
+        http.assert_sent_count(1);
+    }
+    Ok(())
+}
+
+/// Moves each new call to the same time of the day before, as if midnight came right after its reservation.
+async fn reserve_before_midnight() -> laravel::Result<()> {
+    with_admin_context(async || {
+        db::query!(
+            "CREATE FUNCTION reserve_before_midnight() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 NEW.created_at := NEW.created_at - INTERVAL '24 hours';
+                 RETURN NEW;
+             END $$"
+        )
+        .statement()
+        .await?;
+        db::query!(
+            "CREATE TRIGGER reserve_before_midnight BEFORE INSERT ON ai_invocations
+             FOR EACH ROW WHEN (NEW.task <> 'earlier') EXECUTE FUNCTION reserve_before_midnight()"
+        )
+        .statement()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_request_that_is_sent_again_after_midnight_counts_for_the_day_of_its_call(
+    app: Application,
+) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-late").await?, "day-late").await?;
+    shop.limit("0.01").await?;
+    reserve_before_midnight().await?;
+    // The new day has 0.007 already. Two estimates still fit in the day before.
+    shop.has_used("0.007", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    http.assert_sent_count(2);
+    assert_eq!(shop.used_today().await?, "0.007");
+    Ok(())
+}
+
+#[laravel::test(app = small_server)]
+async fn a_request_that_is_sent_again_after_midnight_counts_for_that_day_of_the_server(
+    app: Application,
+) -> laravel::Result<()> {
+    let owner = make_user("day-late-server").await?;
+    let shop = Shop::open(&app, &owner, "day-late-one").await?;
+    let other = Shop::open(&app, &owner, "day-late-two").await?;
+    reserve_before_midnight().await?;
+    // The server has 0.02 for a day: the day before has room for one estimate, and the new day for none.
+    other.used_at("0.016", -1).await?;
+    other.used_at("0.019", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::ServerLimit));
+    http.assert_sent_count(1);
+
+    with_admin_context(async || {
+        db::query!("DELETE FROM ai_invocations WHERE cost_usd = 0.016 OR task <> 'earlier'")
+            .delete()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    http.assert_sent_count(2);
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_business_uses_at_most_what_the_server_lets_it(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-most").await?;
+    let costly = Shop::open(&app, &owner, "day-most-costly").await?;
+    let other = Shop::open(&app, &owner, "day-most-other").await?;
+    let saved = app
+        .patch("/w/day-most-costly/ai")
+        .acting_as(&owner)
+        .json(json!({ "daily_budget_usd": "5" }))
+        .await;
+    saved.assert_status(200);
+    let budget = &saved.json()["budget"];
+    assert_eq!(budget["daily_budget_usd"], "5.00");
+    assert_eq!(budget["daily_limit_usd"], "1");
+    assert_eq!(budget["server_limits_day"], true);
+
+    // One answer costs much more than its estimate.
+    let model_id = costly.model_id;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET output_price_per_mtok = 900 WHERE id = {model_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let mut long_reply = openai_reply();
+    long_reply["usage"]["completion_tokens"] = json!(9_000);
+    let http = client::fake()
+        .with("api.openai.com/*", long_reply)
+        .prevent_stray_requests();
+    assert_eq!(costly.ask().await?, Ok("Rent".to_string()));
+    assert_eq!(costly.used_today().await?, "8.1006");
+    assert_eq!(costly.ask().await?, Err(AiError::DailyLimit));
+    http.assert_sent_count(1);
+    assert_eq!(other.ask().await?, Ok("Rent".to_string()));
+
+    costly.has_used("0.1", 0).await?;
+    assert_eq!(costly.ask().await?, Err(AiError::DailyLimit));
+    Ok(())
+}
+
 #[laravel::test(app = half_dollar_server)]
 async fn the_lower_of_the_two_limits_holds(app: Application) -> laravel::Result<()> {
     let owner = make_user("day-lower").await?;
@@ -773,7 +900,14 @@ async fn the_limit_is_seen_and_changed_in_the_settings(app: Application) -> lara
     })
     .await?;
     change(&bookkeeper, json!("9.00")).await.assert_status(403);
-    for wrong in [json!(null), json!(""), json!("-1"), json!("much"), json!("10000000000")] {
+    for wrong in [
+        json!(null),
+        json!(""),
+        json!("-1"),
+        json!("much"),
+        json!("9999999999.995"),
+        json!("10000000000"),
+    ] {
         change(&owner, wrong).await.assert_status(422);
     }
     assert_eq!(settings().await["budget"]["daily_budget_usd"], "2.50");

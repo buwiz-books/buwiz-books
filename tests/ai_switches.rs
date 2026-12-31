@@ -591,7 +591,7 @@ async fn each_switch_names_the_models_that_its_data_goes_to_now(app: Application
         let switches = settings["switches"].as_array().unwrap();
         switches.iter().find(|item| item["name"] == switch).unwrap()[key].clone()
     };
-    let none = json!({ "first": [], "fallbacks": [] });
+    let none = json!({ "first": [], "fallbacks": [], "no_price": false });
     let empty = books.settings().await;
     for switch in AiSwitch::ALL {
         assert_eq!(models(&empty, switch.as_str(), "models"), none);
@@ -600,14 +600,14 @@ async fn each_switch_names_the_models_that_its_data_goes_to_now(app: Application
 
     books.add_models().await?;
     let settings = books.settings().await;
-    let text = json!({ "first": [TEXT_MODEL], "fallbacks": [FALLBACK_MODEL] });
-    let vision = json!({ "first": [VISION_MODEL], "fallbacks": [] });
+    let text = json!({ "first": [TEXT_MODEL], "fallbacks": [FALLBACK_MODEL], "no_price": false });
+    let vision = json!({ "first": [VISION_MODEL], "fallbacks": [], "no_price": false });
     assert_eq!(models(&settings, "chat", "models"), text);
     assert_eq!(models(&settings, "chat", "picture_models"), vision);
     assert_eq!(models(&settings, "statements", "models"), vision);
     assert_eq!(
         models(&settings, "bank_categories", "models"),
-        json!({ "first": [DECISION_MODEL], "fallbacks": [TEXT_MODEL, FALLBACK_MODEL] })
+        json!({ "first": [DECISION_MODEL], "fallbacks": [TEXT_MODEL, FALLBACK_MODEL], "no_price": false })
     );
     assert_eq!(models(&settings, "rule_notes", "models"), text);
 
@@ -618,11 +618,37 @@ async fn each_switch_names_the_models_that_its_data_goes_to_now(app: Application
     let routed = books.put("/tasks/rule_scan", json!({ "model_ids": [second] })).await;
     assert_eq!(
         models(&routed, "chat", "models"),
-        json!({ "first": [FALLBACK_MODEL, TEXT_MODEL], "fallbacks": [] })
+        json!({ "first": [FALLBACK_MODEL, TEXT_MODEL], "fallbacks": [], "no_price": false })
     );
     assert_eq!(
         models(&routed, "rule_notes", "models"),
-        json!({ "first": [FALLBACK_MODEL], "fallbacks": [] })
+        json!({ "first": [FALLBACK_MODEL], "fallbacks": [], "no_price": false })
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_switch_says_when_its_model_has_no_price(app: Application) -> laravel::Result<()> {
+    let owner = make_user("switch-price").await?;
+    let books = Books::open(&app, &owner, "switch-price").await;
+    books.add_models().await?;
+    let ws_id = books.ws_id;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_models SET output_price_per_mtok = NULL WHERE workspace_id = {ws_id} AND model_id <> 'writer'"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let settings = books.settings().await;
+    let switches = settings["switches"].as_array().unwrap();
+    let models = |switch: &str, key: &str| &switches.iter().find(|item| item["name"] == switch).unwrap()[key];
+    let no_price = json!({ "first": [], "fallbacks": [], "no_price": true });
+    assert_eq!(*models("statements", "models"), no_price);
+    assert_eq!(*models("chat", "picture_models"), no_price);
+    let writer = json!({ "first": [TEXT_MODEL], "fallbacks": [], "no_price": false });
+    assert_eq!(*models("chat", "models"), writer);
+    assert_eq!(*models("bank_categories", "models"), writer);
     Ok(())
 }

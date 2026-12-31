@@ -903,15 +903,15 @@ async fn candidates(
     }))
 }
 
-/// The names of the models that `task` asks for `capability` now, in order. Reads in the caller's
-/// transaction.
+/// The names of the models that `task` asks for `capability` now, in order, or why it asks none. Reads in the
+/// caller's transaction.
 pub async fn model_labels(
     workspace_id: Uuid,
     task: AiTaskName,
     capability: AiCapability,
-) -> laravel::Result<Vec<String>> {
-    let candidates = candidates(workspace_id, task, &[capability]).await?.unwrap_or_default();
-    Ok(candidates.iter().map(CandidateRow::label).collect())
+) -> laravel::Result<Result<Vec<String>, AiError>> {
+    let candidates = candidates(workspace_id, task, &[capability]).await?;
+    Ok(candidates.map(|candidates| candidates.iter().map(CandidateRow::label).collect()))
 }
 
 async fn mark_connection_invalid(workspace_id: Uuid, connection_id: Uuid) -> laravel::Result<()> {

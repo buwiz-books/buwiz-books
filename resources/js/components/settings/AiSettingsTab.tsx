@@ -415,7 +415,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
         event.preventDefault();
         const cap = budget.cap.trim() === '' ? null : Number(budget.cap);
         if (cap !== null && (!Number.isInteger(cap) || cap < 0)) {
-            showToast('Request cap must be a whole number', { icon: 'error' });
+            showToast('“Requests in one month” must be a whole number, zero or more', { icon: 'error' });
             return;
         }
         const payload = await run('budget', () =>
@@ -599,8 +599,8 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                                         <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                                             {connectionsById.get(model.connection_id)?.label} ·{' '}
                                             <span className="font-mono">{model.model_id}</span>
-                                            {model.input_price_per_mtok || model.output_price_per_mtok
-                                                ? ` · $${model.input_price_per_mtok ?? '?'} in / $${model.output_price_per_mtok ?? '?'} out per 1M tokens`
+                                            {model.input_price_per_mtok && model.output_price_per_mtok
+                                                ? ` · $${model.input_price_per_mtok} in / $${model.output_price_per_mtok} out per 1M tokens`
                                                 : ' · No price yet'}
                                         </p>
                                     </div>
@@ -840,7 +840,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         </p>
                         {settings.budget.server_limits_day && (
                             <p>
-                                This server allows at most{' '}
+                                This server allows a business at most{' '}
                                 {Number(settings.budget.daily_limit_usd).toLocaleString('en-US', {
                                     minimumFractionDigits: 2,
                                     maximumFractionDigits: 8,
@@ -1185,13 +1185,23 @@ function goesTo({ first, fallbacks }: AiSwitchModels): string {
 function SwitchDetail({ item }: { item: AiSwitchItem }) {
     if (!item.on) return <p>Off. Books sends nothing for this job.</p>;
     const { models, picture_models: pictures } = item;
-    const apart = pictures && goesTo(pictures) !== goesTo(models);
+    const apart = pictures && (goesTo(pictures) !== goesTo(models) || pictures.no_price !== models.no_price);
     return (
         <>
             <p>Sends: {AI_SWITCH_META[item.name].sends}</p>
-            <p>{models.first.length ? `To: ${goesTo(models)}` : 'No model is set, so Books sends nothing yet.'}</p>
+            <p>
+                {models.first.length
+                    ? `To: ${goesTo(models)}`
+                    : `${models.no_price ? 'The model has no price yet' : 'No model is set'}, so Books sends nothing yet.`}
+            </p>
             {apart && (
-                <p>{pictures.first.length ? `Pictures go to: ${goesTo(pictures)}` : 'No model is set for pictures.'}</p>
+                <p>
+                    {pictures.first.length
+                        ? `Pictures go to: ${goesTo(pictures)}`
+                        : pictures.no_price
+                          ? 'The model for pictures has no price yet.'
+                          : 'No model is set for pictures.'}
+                </p>
             )}
         </>
     );
