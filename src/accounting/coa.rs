@@ -334,7 +334,7 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
     },
     // Credit like every equity account, so what the owner takes shows as a minus in equity.
     AccountSpec {
-        number: OWNER_DRAW_NUMBER,
+        number: "30300",
         name: "Owner's Draw",
         account_type: "equity",
         subtype: "owner_draw",
@@ -469,7 +469,6 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 
 /// Input VAT, output VAT and VAT-exempt sales.
 const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", "40300"];
-const OWNER_DRAW_NUMBER: &str = "30300";
 const CWT_ACCOUNT_NUMBER: &str = "12100";
 const CWT_ACCOUNT_NAME: &str = "Creditable Withholding Tax (Form 2307)";
 const PERCENTAGE_TAX_WITHHELD_NUMBER: &str = "12200";
@@ -547,7 +546,7 @@ const CORE_MAPPINGS: &[MappingSpec] = &[
     MappingSpec {
         mapping_type: "core",
         source_key: "owner_draw",
-        account_number: OWNER_DRAW_NUMBER,
+        account_number: "30300",
     },
     MappingSpec {
         mapping_type: "core",
@@ -743,6 +742,7 @@ struct ExistingAccountRow {
 struct ExistingMappingRow {
     mapping_type: String,
     source_key: String,
+    account_id: Uuid,
 }
 
 #[derive(Debug, Clone, laravel::db::FromRow)]
@@ -816,9 +816,10 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// The accounts that a template adds under the next free number when an account of another kind has their number.
-fn moves_to_a_free_number(preset: CoaPreset, number: &str) -> bool {
-    number == OWNER_DRAW_NUMBER || (preset == CoaPreset::PhilippinesSmb && VAT_ACCOUNT_NUMBERS.contains(&number))
+/// The mappings whose account is never guessed from a subtype. It is the account that already has the mapping, or the
+/// one with the number and the name of the template, or else a new one.
+fn has_strict_account(mapping: &MappingSpec) -> bool {
+    matches!(mapping.source_key, "owner_draw" | "input_vat" | "output_vat")
 }
 
 fn other_use_of_cwt_account<'a>(
@@ -863,7 +864,7 @@ async fn build_preset_plan(
     .await?;
 
     let existing_mappings: Vec<ExistingMappingRow> = db::query!(
-        "SELECT mapping_type, source_key
+        "SELECT mapping_type, source_key, account_id
          FROM category_mappings
          WHERE workspace_id = {workspace_id}"
     )
@@ -884,10 +885,12 @@ async fn build_preset_plan(
     }
 
     let mut used_numbers: HashSet<String> = existing_accounts.iter().map(|a| a.account_number.clone()).collect();
-    let existing_mapping_set: HashSet<(String, String)> = existing_mappings
-        .into_iter()
-        .map(|m| (m.mapping_type, m.source_key))
-        .collect();
+    let mapped_account = |mapping: &MappingSpec| {
+        existing_mappings
+            .iter()
+            .find(|m| m.mapping_type == mapping.mapping_type && m.source_key == mapping.source_key)
+            .map(|m| m.account_id)
+    };
 
     let mut will_create = Vec::new();
     let mut will_reuse = Vec::new();
@@ -901,22 +904,31 @@ async fn build_preset_plan(
     let mut other_accounts: HashMap<&'static str, (&ExistingAccountRow, &'static str)> = HashMap::new();
 
     let mappings = preset_mappings(preset);
-    let is_mapped = |number: &str| {
-        mappings.iter().any(|m| {
-            m.account_number == number
-                && existing_mapping_set.contains(&(m.mapping_type.to_string(), m.source_key.to_string()))
-        })
-    };
 
     for (idx, spec) in specs.iter().enumerate() {
+        let strict_mapping = mappings
+            .iter()
+            .find(|m| m.account_number == spec.number && has_strict_account(m));
+        if let Some(id) = strict_mapping.and_then(|m| mapped_account(m)) {
+            will_reuse.extend(
+                existing_accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| CoaPresetPlannedReuse {
+                        name: a.name.clone(),
+                        account_number: Some(a.account_number.clone()),
+                        matched_by: "mapping".into(),
+                    }),
+            );
+            continue;
+        }
+        let is_strict = strict_mapping.is_some();
+        let named = by_name_and_type
+            .get(&(spec.name.to_lowercase(), spec.account_type))
+            .filter(|_| !is_strict);
         if let Some(existing) = by_number.get(spec.number) {
             let same_type = existing.account_type == spec.account_type;
-            // An account that already has the mapping does this work, also under another name.
-            let needs_free_number = same_type
-                && moves_to_a_free_number(preset, spec.number)
-                && is_another_kind(existing, spec)
-                && !is_mapped(spec.number);
-            if same_type && !needs_free_number {
+            if same_type && (!is_strict || existing.name.trim().eq_ignore_ascii_case(spec.name)) {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),
@@ -955,7 +967,7 @@ async fn build_preset_plan(
                     other_accounts.insert(spec.number, (existing, spec.name));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
-            } else if let Some(named) = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type)) {
+            } else if let Some(named) = named {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: named.name.clone(),
                     account_number: Some(named.account_number.clone()),
@@ -1011,7 +1023,7 @@ async fn build_preset_plan(
                     }
                 }
             }
-        } else if let Some(existing) = by_name_and_type.get(&(spec.name.to_lowercase(), spec.account_type)) {
+        } else if let Some(existing) = named {
             will_reuse.push(CoaPresetPlannedReuse {
                 name: existing.name.clone(),
                 account_number: Some(existing.account_number.clone()),
@@ -1044,8 +1056,8 @@ async fn build_preset_plan(
     let mut keeps_existing_mappings = 0usize;
     let mut mappings_to_write = Vec::new();
 
-    for mapping in mappings {
-        if existing_mapping_set.contains(&(mapping.mapping_type.to_string(), mapping.source_key.to_string())) {
+    for &mapping in &mappings {
+        if mapped_account(mapping).is_some() {
             keeps_existing_mappings += 1;
         } else if let Some(name) = other_use_of_cwt_account(mapping, &resolved_spec_accounts, &existing_accounts) {
             warnings.push(format!(
@@ -1111,6 +1123,11 @@ async fn build_preset_plan(
 
     // The template does not use these accounts, so apply links no tax code to them.
     resolved_spec_accounts.retain(|number, _| !other_accounts.contains_key(number));
+    for mapping in &mappings {
+        if let Some(id) = mapped_account(mapping) {
+            resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(id));
+        }
+    }
 
     let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
         "SELECT code, tax_type, is_active
