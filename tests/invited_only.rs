@@ -50,20 +50,26 @@ async fn verify_code(app: &Application, email: &str, code: &str) -> TestResponse
         .await
 }
 
-/// Waits until the background work has emailed and stored `count` codes for the address.
-async fn wait_for_codes(email: &str, count: i64) -> laravel::Result<()> {
+/// Waits for the background work.
+async fn wait_until(is_done: impl AsyncFn() -> laravel::Result<bool>) -> laravel::Result<()> {
     task::timeout(30.seconds(), async {
-        loop {
-            let stored: Option<i64> = db::query!("SELECT count(*) FROM email_otp_codes WHERE email = {email}")
-                .scalar()
-                .await?;
-            if stored == Some(count) {
-                return Ok(());
-            }
+        while !is_done().await? {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        Ok(())
     })
     .await?
+}
+
+/// Waits until `count` codes were emailed to the address and stored.
+async fn wait_for_codes(email: &str, count: i64) -> laravel::Result<()> {
+    wait_until(async || {
+        let stored: Option<i64> = db::query!("SELECT count(*) FROM email_otp_codes WHERE email = {email}")
+            .scalar()
+            .await?;
+        Ok(stored == Some(count))
+    })
+    .await
 }
 
 fn sent_codes(mail: &MailFake) -> Vec<String> {
@@ -207,23 +213,6 @@ async fn the_page_for_the_code_says_the_same_to_everybody(app: Application) -> l
 }
 
 #[laravel::test(app = invited_only)]
-async fn the_code_of_the_newest_email_works(app: Application) -> laravel::Result<()> {
-    let mail = mail::fake();
-    User::factory().state(|user, _| user.email(JEN)).create().await?;
-    for _ in 0..2 {
-        ask_for_code(&app, JEN).await.assert_ok();
-    }
-    wait_for_codes(JEN, 2).await?;
-    let codes = sent_codes(&mail);
-    assert_eq!(codes.len(), 2);
-    if codes[0] != codes[1] {
-        verify_code(&app, JEN, &codes[0]).await.assert_status(422);
-    }
-    verify_code(&app, JEN, &codes[1]).await.assert_ok();
-    Ok(())
-}
-
-#[laravel::test(app = invited_only)]
 async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> laravel::Result<()> {
     let _mail = mail::fake();
     app.freeze_time();
@@ -242,51 +231,32 @@ async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> 
     Ok(())
 }
 
-/// The code in each email that was tried.
-fn tried_codes(http: &client::HttpFake) -> Vec<String> {
-    let code = |text: &str| {
-        let (_, code) = text.split_once("sign-in code is: ").expect("a code");
-        code[..6].to_string()
-    };
-    http.sent()
-        .iter()
-        .map(|request| code(request.data()["text"].as_str().expect("a text")))
-        .collect()
-}
-
 #[laravel::test(app = invited_only_with_resend)]
-async fn a_code_email_that_fails_is_tried_again_while_the_last_code_works(app: Application) -> laravel::Result<()> {
+async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
     User::factory().state(|user, _| user.email(JEN)).create().await?;
     let mail = mail::fake();
     ask_for_code(&app, JEN).await.assert_ok();
     wait_for_codes(JEN, 1).await?;
-    let first = sent_codes(&mail).remove(0);
     drop(mail);
 
-    let pauses = task::fake_sleep();
     let outage = client::fake().with("api.resend.com/*", 503);
     assert!(send_sign_in_code(JEN).await.is_err());
-    outage.assert_sent_count(3);
-    assert_eq!(pauses.slept(), [2.seconds(), 8.seconds()]);
-    assert!(EmailOtpCode::is_usable(JEN).await?, "the first code still works");
-    drop(outage);
-
-    let hiccup = client::fake().with(
-        "api.resend.com/*",
-        client::sequence().push(503).push(json!({ "id": "sent" })),
-    );
+    outage.assert_sent_count(1);
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;
     stranger.assert_ok();
     member.assert_ok();
     assert_eq!(stranger.json(), member.json());
+    wait_until(async || Ok(outage.sent().len() == 2)).await?;
+    assert!(EmailOtpCode::is_usable(JEN).await?, "the last code still works");
+    drop(outage);
+
+    let mail = mail::fake();
+    ask_for_code(&app, JEN).await.assert_ok();
     wait_for_codes(JEN, 2).await?;
-    let tried = tried_codes(&hiccup);
-    assert_eq!(tried.len(), 2);
-    if first != tried[1] {
-        verify_code(&app, JEN, &first).await.assert_status(422);
-    }
-    verify_code(&app, JEN, &tried[1]).await.assert_ok();
+    verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();
     Ok(())
 }
 

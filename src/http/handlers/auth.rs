@@ -1,7 +1,6 @@
 use std::sync::OnceLock;
 
 use laravel::auth::{Auth, Authenticated};
-use laravel::cache;
 use laravel::db;
 use laravel::errors::Errors;
 use laravel::hash::{self, Password};
@@ -12,7 +11,6 @@ use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
 use laravel::task;
-use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -92,6 +90,7 @@ pub struct OtpVerifyInput {
     #[validate(required, min_length(6), max_length(6))]
     pub code: String,
     #[serde(default)]
+    #[validate(max_length(120))]
     pub name: Option<String>,
     #[serde(default)]
     pub redirect: Option<String>,
@@ -391,28 +390,12 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
     .into_response())
 }
 
-/// Emails a sign-in code to an address that may get one, in up to three tries. The error is that of the last try.
+/// Emails a sign-in code to an address that may get one.
 pub async fn send_sign_in_code(email: &str) -> laravel::Result<()> {
-    // A stopping server waits 20 seconds for this work, so the pauses are short.
-    for pause in [2.seconds(), 8.seconds()] {
-        match try_sign_in_code(email).await {
-            Ok(()) => return Ok(()),
-            Err(error) => tracing::warn!(%error, "a sign-in code was not sent; trying again"),
-        }
-        task::sleep(pause).await;
-    }
-    try_sign_in_code(email).await
-}
-
-async fn try_sign_in_code(email: &str) -> laravel::Result<()> {
     if !sign_up::may_get_code(email).await? {
         return Ok(());
     }
-    // One at a time for each address, so the code of the newest email is also the last one stored.
-    cache::lock(&format!("sign-in-code:{email}"), 2.minutes())?
-        .block(30.seconds())
-        .get(async || EmailOtpCode::send(email, EmailOtpMailable::new).await)
-        .await
+    EmailOtpCode::send(email, EmailOtpMailable::new).await
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
@@ -426,35 +409,8 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
         return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
     }
 
-    let user: Option<User> = db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
-         FROM users
-         WHERE email = {email}"
-    )
-    .select_one_as()
-    .await?;
-
-    let user = if let Some(existing) = user {
-        let existing_id = existing.id as i64;
-        if existing.email_verified_at.is_none() {
-            // Invalidate any password or remember token set before mailbox ownership was proved. The session
-            // is tied to the stored password, so sign in with the updated user.
-            let rotated_pw = hash::make(str::random(32)).await?;
-            db::query!(
-                "UPDATE users
-                 SET email_verified_at = now(),
-                     password = {rotated_pw},
-                     remember_token = NULL,
-                     updated_at = now()
-                 WHERE id = {existing_id}
-                 RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
-            )
-            .update_returning_as::<User>()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))?
-        } else {
-            existing
-        }
+    let user = if let Some(existing) = user_by_email(&email).await? {
+        existing
     } else {
         // An invitation can end between the request for a code and its use.
         if !sign_up::may_open_account(&email).await? {
@@ -471,19 +427,59 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
         let random_pw = hash::make(str::random(32)).await?;
-        db::query!(
+        let created = db::query!(
             "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
              VALUES ({display_name}, {email}, now(), {random_pw}, now(), now())
+             ON CONFLICT (email) DO NOTHING
              RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
         )
         .insert_returning_as::<User>()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("Failed to create user via OTP"))?
+        .await?;
+        match created {
+            Some(created) => created,
+            // The address was registered at the same moment, and the code opens that account.
+            None => user_by_email(&email)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Failed to create user via OTP"))?,
+        }
     };
+    let user = with_confirmed_email(user).await?;
 
     stash_redirect(input.request(), input.redirect.as_deref());
     auth.login(&user).with_two_factor().await?;
     signed_in(&user, input.request(), input.redirect.as_deref()).await
+}
+
+async fn user_by_email(email: &str) -> laravel::Result<Option<User>> {
+    db::query!(
+        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
+         FROM users
+         WHERE email = {email}"
+    )
+    .select_one_as()
+    .await
+}
+
+/// The user after a code proved that the mailbox is theirs.
+async fn with_confirmed_email(user: User) -> laravel::Result<User> {
+    if user.email_verified_at.is_some() {
+        return Ok(user);
+    }
+    // Invalidate any password or remember token set before mailbox ownership was proved. The session
+    // is tied to the stored password, so sign in with the updated user.
+    let (id, rotated_pw) = (user.id as i64, hash::make(str::random(32)).await?);
+    db::query!(
+        "UPDATE users
+         SET email_verified_at = now(),
+             password = {rotated_pw},
+             remember_token = NULL,
+             updated_at = now()
+         WHERE id = {id}
+         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+    )
+    .update_returning_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))
 }
 
 pub fn sha256_hex(input: &str) -> String {
