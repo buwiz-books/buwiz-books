@@ -5,8 +5,7 @@ use crate::config::services::SignUp;
 use crate::models::User;
 use crate::tenancy::with_admin_context;
 
-pub(crate) const INVITATION_NEEDED: &str =
-    "Only invited people can create an account. Ask the owner of your business for an invitation.";
+pub(crate) const INVITATION_NEEDED: &str = "Only invited people can create an account. Ask the owner of your business for an invitation. If you already have an account, sign in instead.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SignUpMode {

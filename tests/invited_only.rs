@@ -4,9 +4,10 @@ use app::http::handlers::auth::send_sign_in_code;
 use app::mail::{EmailOtpMailable, EmailVerificationMailable, WorkspaceInvitationMailable};
 use app::models::{EmailOtpCode, User};
 use laravel::cache;
+use laravel::config::mail::MailerConfig;
 use laravel::db;
 use laravel::http::client;
-use laravel::mail::{self, MailFake};
+use laravel::mail::{self, Email, MailFake, SentMessage, Transport};
 use laravel::task;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
@@ -71,7 +72,7 @@ async fn wait_until(is_done: impl AsyncFn() -> laravel::Result<bool>) -> laravel
 /// Waits until no code is on its way to the address.
 async fn wait_for_the_end_of_the_send(email: &str) -> laravel::Result<()> {
     wait_until(async || {
-        let lock = cache::lock(&format!("sign-in-code:{email}"), 45.seconds())?;
+        let lock = cache::lock(&format!("sign-in-code:{email}"), EmailOtpCode::SEND_LOCK)?;
         Ok(lock.get(async || Ok(())).await?.is_some())
     })
     .await
@@ -130,7 +131,7 @@ async fn a_stranger_gets_no_account(app: Application) -> laravel::Result<()> {
     ] {
         let ask = json!({ "email": "stranger@books.test" });
         app.post(paths[0]).json(ask).await.assert_ok();
-        send_sign_in_code("stranger@books.test", EmailOtpCode::SEND_LIMIT).await?;
+        send_sign_in_code("stranger@books.test", EmailOtpCode::MAIL_LIMIT).await?;
         mail.assert_not_sent::<EmailOtpMailable>();
 
         // The invitation of someone with a code can end before they use it.
@@ -159,7 +160,10 @@ async fn a_refused_sign_up_says_the_same_to_everybody(app: Application) -> larav
     for path in ["/register", "/auth/register"] {
         let known = register(&app, path, JEN).await;
         let unknown = register(&app, path, "stranger@books.test").await;
-        known.assert_status(422).assert_invalid(&["email"]);
+        known.assert_status(422).assert_invalid(&["email"]).assert_see(
+            "Only invited people can create an account. Ask the owner of your business for an invitation. \
+             If you already have an account, sign in instead.",
+        );
         unknown.assert_status(422);
         assert_eq!(known.json(), unknown.json());
 
@@ -278,7 +282,7 @@ async fn asking_for_a_code_says_the_same_to_everybody(app: Application) -> larav
     assert_eq!(stranger.json(), member.json());
 
     wait_for_codes(JEN, 1).await?;
-    send_sign_in_code("stranger@books.test", EmailOtpCode::SEND_LIMIT).await?;
+    send_sign_in_code("stranger@books.test", EmailOtpCode::MAIL_LIMIT).await?;
     mail.assert_sent_times::<EmailOtpMailable>(1);
     mail.assert_sent_to::<EmailOtpMailable>(JEN);
     Ok(())
@@ -347,7 +351,7 @@ async fn ask_during_a_send(app: &Application, url: &str) -> laravel::Result<(Vec
 
     ask_for_code(app, FOUNDER).await.assert_ok();
     // The same work as the request's own, awaited here to know that it has ended.
-    task::timeout(30.seconds(), send_sign_in_code(FOUNDER, EmailOtpCode::SEND_LIMIT)).await??;
+    task::timeout(30.seconds(), send_sign_in_code(FOUNDER, EmailOtpCode::MAIL_LIMIT)).await??;
     finish_once_waited_for(&mut colleague, 1, "SELECT 1").await?;
     wait_for_codes(FOUNDER, 1).await?;
     let codes = sent_codes(&mail);
@@ -371,39 +375,72 @@ async fn a_request_during_a_send_gets_the_code_on_its_way(_app: Application) -> 
     Ok(())
 }
 
-/// Runs into the limit while the code waits to be stored, and returns the error and whether the next code works.
-async fn send_past_the_limit(app: &Application, url: &str) -> laravel::Result<(laravel::Error, TestResponse)> {
+/// Never finishes a mail.
+struct HeldMail;
+
+impl Transport for HeldMail {
+    async fn send(&self, _email: &Email) -> laravel::Result<SentMessage> {
+        std::future::pending().await
+    }
+}
+
+fn invited_only_with_held_mail() -> Application {
+    app::testing::configure()
+        .with_envs(INVITED_ONLY)
+        .with_env("MAIL_MAILER", "held")
+        .with_config(|config, _| {
+            config.mail.add_mailer("held", MailerConfig::custom("held"));
+        })
+        .with_services(|app| {
+            app.mail().extend("held", async |_, _| Ok(HeldMail));
+        })
+        .create()
+}
+
+#[laravel::test(app = invited_only_with_held_mail)]
+async fn a_mail_past_its_limit_fails_and_stores_no_code(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
+    let error = send_sign_in_code(FOUNDER, Duration::from_millis(100))
+        .await
+        .expect_err("a mail past its limit");
+    assert!(error.is::<task::TimedOut>());
+    app.assert_database_count("email_otp_codes", 0).await;
+
+    let mail = mail::fake();
+    ask_for_code(&app, FOUNDER).await.assert_ok();
+    wait_for_codes(FOUNDER, 1).await?;
+    verify_code(&app, FOUNDER, &sent_codes(&mail)[0]).await.assert_ok();
+    Ok(())
+}
+
+/// Stores a code only after the time limit of its mail has passed, and returns the answer to that code.
+async fn store_slowly(app: &Application, url: &str) -> laravel::Result<TestResponse> {
     let mail = mail::fake();
     let mut colleague = PgConnection::connect(url).await?;
     colleague
         .batch("BEGIN; LOCK TABLE email_otp_codes IN SHARE ROW EXCLUSIVE MODE")
         .await?;
-    let error = send_sign_in_code(FOUNDER, Duration::from_millis(300))
-        .await
-        .expect_err("a send past its limit");
-    colleague.batch("COMMIT").await?;
-    assert_eq!(sent_codes(&mail).len(), 1);
-    app.assert_database_count("email_otp_codes", 0).await;
-
-    ask_for_code(app, FOUNDER).await.assert_ok();
-    wait_for_codes(FOUNDER, 1).await?;
-    let answer = verify_code(app, FOUNDER, &sent_codes(&mail)[1]).await;
-    Ok((error, answer))
+    let mail_limit = Duration::from_millis(100);
+    let finish_late = async {
+        wait_until(async || Ok(sent_codes(&mail).len() == 1)).await?;
+        tokio::time::sleep(mail_limit * 3).await;
+        finish_once_waited_for(&mut colleague, 1, "SELECT 1").await
+    };
+    let (sent, finished) = tokio::join!(send_sign_in_code(FOUNDER, mail_limit), finish_late);
+    finished?;
+    sent?;
+    Ok(verify_code(app, FOUNDER, &sent_codes(&mail)[0]).await)
 }
 
 #[laravel::test]
-async fn a_send_past_its_limit_fails_and_stores_no_code(_app: Application) -> laravel::Result<()> {
-    let (external_app, database) = external_database::migrated_app_with("send_limit", &INVITED_ONLY).await?;
+async fn a_slow_store_after_the_mail_still_stores_the_code(_app: Application) -> laravel::Result<()> {
+    let (external_app, database) = external_database::migrated_app_with("slow_store", &INVITED_ONLY).await?;
     let url = external_database::database_url(&database)?;
     let app = external_app.clone();
-    let outcome = external_app
-        .scope(async move || send_past_the_limit(&app, &url).await)
-        .await;
+    let answer = external_app.scope(async move || store_slowly(&app, &url).await).await;
     external_database::drop_database(database).await?;
 
-    let (error, answer) = outcome?;
-    assert!(error.is::<task::TimedOut>());
-    answer.assert_ok();
+    answer?.assert_ok();
     Ok(())
 }
 
@@ -414,14 +451,14 @@ async fn take_the_lock_during_a_send(app: &Application, url: &str) -> laravel::R
     colleague
         .batch("BEGIN; LOCK TABLE email_otp_codes IN SHARE ROW EXCLUSIVE MODE")
         .await?;
-    let other = cache::lock(&format!("sign-in-code:{FOUNDER}"), 45.seconds())?;
+    let other = cache::lock(&format!("sign-in-code:{FOUNDER}"), EmailOtpCode::SEND_LOCK)?;
     let take_over = async {
         wait_until(async || Ok(sent_codes(&mail).len() == 1)).await?;
-        app.travel(46.seconds());
+        app.travel(16.seconds());
         assert!(other.acquire().await?);
         finish_once_waited_for(&mut colleague, 1, "SELECT 1").await
     };
-    let (sent, taken) = tokio::join!(send_sign_in_code(FOUNDER, EmailOtpCode::SEND_LIMIT), take_over);
+    let (sent, taken) = tokio::join!(send_sign_in_code(FOUNDER, EmailOtpCode::MAIL_LIMIT), take_over);
     sent?;
     taken?;
     other.release().await
@@ -498,7 +535,7 @@ async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_
     drop(mail);
 
     let outage = client::fake().with("api.resend.com/*", 503);
-    assert!(send_sign_in_code(JEN, EmailOtpCode::SEND_LIMIT).await.is_err());
+    assert!(send_sign_in_code(JEN, EmailOtpCode::MAIL_LIMIT).await.is_err());
     outage.assert_sent_count(1);
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;

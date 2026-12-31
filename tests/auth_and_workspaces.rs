@@ -6,10 +6,6 @@ use laravel::db;
 use laravel::mail::{self, MailFake};
 use laravel::testing::{TestRequest, TestResponse};
 
-#[path = "support/password_links.rs"]
-mod password_links;
-use password_links::wait_for_links;
-
 async fn user_count(email: String) -> laravel::Result<i64> {
     let count: Option<i64> = db::query!("SELECT COUNT(*)::BIGINT FROM users WHERE email = {email}")
         .scalar()
@@ -803,7 +799,6 @@ async fn a_new_password_leads_to_the_page_that_the_guest_asked_for(app: Applicat
         .json(json!({ "email": person.email }))
         .await
         .assert_ok();
-    wait_for_links(&mail, 1).await;
     let queued = mail.queued::<PasswordLinkMailable>();
     let link = &queued.last().expect("an email with a link").mailable().url;
     let (_, link) = link.split_once("/reset-password/").expect("a link");

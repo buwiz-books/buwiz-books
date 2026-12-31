@@ -25,7 +25,10 @@ pub struct EmailOtpCode {
 
 impl EmailOtpCode {
     pub const LIFETIME_MINUTES: i32 = 10;
-    pub const SEND_LIMIT: Duration = Duration::from_secs(30);
+    // The mail gets 10 seconds, and the lock of a send lasts 15: longer than the mail can take, and shorter than the 20
+    // seconds that a stopping server waits for background work.
+    pub const MAIL_LIMIT: Duration = Duration::from_secs(10);
+    pub const SEND_LOCK: Duration = Duration::from_secs(15);
     pub const REFUSED: &str = "This code doesn't work. Use the newest code we sent, or ask for a new one.";
 
     /// Emails a new 6-digit code, which then replaces the one sent before. Only its hash is stored.
@@ -33,12 +36,12 @@ impl EmailOtpCode {
     /// Count it with an `AccountLimit` first. As each code allows five tries, that also limits how often someone can
     /// guess.
     pub async fn send<M: Mailable + 'static>(email: &str, mailable: impl FnOnce(String) -> M) -> laravel::Result<()> {
-        Self::send_within(Self::SEND_LIMIT, email, mailable).await
+        Self::send_within(Self::MAIL_LIMIT, email, mailable).await
     }
 
-    /// A send that takes longer than `limit` fails and stores no code.
+    /// A mail that takes longer than `mail_limit` fails and stores no code. Storing a mailed code has no limit.
     pub async fn send_within<M: Mailable + 'static>(
-        limit: Duration,
+        mail_limit: Duration,
         email: &str,
         mailable: impl FnOnce(String) -> M,
     ) -> laravel::Result<()> {
@@ -46,8 +49,8 @@ impl EmailOtpCode {
         let code_hash = hash_code(email, &code);
         let (email, mailable) = (email.to_owned(), mailable(code));
         // A spawned task finishes even when the person leaves the page, so a code that was sent is stored too.
-        task::spawn(task::timeout(limit, async move {
-            mail::to(&email).send(mailable).await?;
+        task::spawn(async move {
+            task::timeout(mail_limit, mail::to(&email).send(mailable)).await??;
 
             // Together, so the earlier code works until the new one is stored.
             db::transaction(async |_| {
@@ -71,8 +74,8 @@ impl EmailOtpCode {
                 Ok(())
             })
             .await
-        }))
-        .await??
+        })
+        .await?
     }
 
     /// Whether the last code sent to `email` can still be used.
