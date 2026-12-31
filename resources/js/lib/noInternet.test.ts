@@ -1,4 +1,3 @@
-import { HttpNetworkError } from '@inertiajs/core';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { NO_INTERNET, watchForNoInternet } from './noInternet';
 
@@ -21,14 +20,16 @@ let stop: () => void;
 
 let lastId = 0;
 
+/** What Inertia raises when a request gets no answer. */
+const networkError = (url: string) => Object.assign(new Error('Network error'), { name: 'HttpNetworkError', url });
+
 function start(method: string, path: string, background = {}) {
     const url = new URL(path, 'https://books.test');
     const visit = { id: String(++lastId), method, url, async: false, prefetch: false, ...background };
     listeners.get('start')?.({ detail: { visit } });
     const address = url.href.split('#')[0];
     return {
-        fail: (error: Error = new HttpNetworkError('Network error', address)) =>
-            listeners.get('networkError')?.({ detail: { error } }),
+        fail: (error: Error = networkError(address)) => listeners.get('networkError')?.({ detail: { error } }),
         finish: () => listeners.get('finish')?.({ detail: { visit } }),
     };
 }
@@ -42,6 +43,7 @@ function visitWithoutInternet(method: string, path: string, background = {}) {
 
 beforeEach(() => {
     vi.stubGlobal('window', { location: { pathname: '/account', assign } });
+    vi.stubGlobal('navigator', { serviceWorker: { controller: {} } });
     stop = watchForNoInternet(showMessage);
 });
 
@@ -83,7 +85,10 @@ it('answers a link to a part of a page', () => {
 
 it('leaves any other error as it is', () => {
     const visit = start('get', '/w/carinderia');
-    expect(visit.fail(new TypeError('The page could not be shown'))).toBeUndefined();
+    const error = Object.assign(new TypeError('The page could not be shown'), {
+        url: 'https://books.test/w/carinderia',
+    });
+    expect(visit.fail(error)).toBeUndefined();
     expect(assign).not.toHaveBeenCalled();
     expect(showMessage).not.toHaveBeenCalled();
 });
@@ -97,4 +102,14 @@ it('answers only for the request that failed', () => {
 
     expect(save.fail()).toBe(false);
     expect(showMessage).toHaveBeenCalledOnce();
+});
+
+it.each([
+    ['does not control the page yet', { serviceWorker: { controller: null } }],
+    ['is not offered by the browser', {}],
+])('stays on the page when a service worker %s', (_, browser) => {
+    vi.stubGlobal('navigator', browser);
+    expect(visitWithoutInternet('get', '/w/carinderia')).toBe(false);
+    expect(showMessage).toHaveBeenCalledExactlyOnceWith(NO_INTERNET);
+    expect(assign).not.toHaveBeenCalled();
 });

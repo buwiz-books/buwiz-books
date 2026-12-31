@@ -32,13 +32,18 @@ it('the_menu_has_one_line_for_the_bookkeeper', () => {
 it('opens the business that the person opened last', () => {
     page.props.last_workspace_id = '2';
     expect(links()).toContain('/w/carwash');
-    expect(menu()).not.toContain('For the bookkeeper:');
 });
 
-it('names the business when it can be another one than expected', () => {
-    expect(menu()).toContain('For the bookkeeper: Carinderia');
-    page.props.last_workspace_id = 'left';
-    expect(menu()).toContain('For the bookkeeper: Carinderia');
+it('names the business it opens when there are several', () => {
+    for (const [lastId, name] of [
+        [null, 'Carinderia'],
+        ['1', 'Carinderia'],
+        ['2', 'Carwash'],
+        ['left', 'Carinderia'],
+    ]) {
+        page.props.last_workspace_id = lastId;
+        expect(menu()).toContain(`For the bookkeeper: ${name}`);
+    }
     page.props.workspaces = page.all.slice(1);
     expect(links()).toContain('/w/carwash');
     expect(menu()).not.toContain('For the bookkeeper:');

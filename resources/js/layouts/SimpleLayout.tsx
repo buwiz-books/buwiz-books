@@ -43,11 +43,20 @@ export function SimpleLayout({ title, children }: { title: string; children: Rea
                         </button>
                     )}
                 </div>
+                {localeChosen && (
+                    <div
+                        id="simple-menu"
+                        hidden={!menuOpen}
+                        className="absolute inset-x-0 top-full max-h-[calc(100dvh-3.5rem-env(safe-area-inset-top))] overflow-y-auto overscroll-contain border-b border-slate-200 bg-white p-4 shadow-lg lg:hidden dark:border-slate-800 dark:bg-slate-900"
+                    >
+                        <SimpleMenu onNavigate={() => setMenuOpen(false)} />
+                    </div>
+                )}
             </header>
             {localeChosen ? (
                 <div className="mx-auto grid max-w-5xl gap-6 px-4 py-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
-                    <aside id="simple-menu" className={menuOpen ? '' : 'hidden lg:block'}>
-                        <SimpleMenu onNavigate={() => setMenuOpen(false)} />
+                    <aside className="hidden lg:block">
+                        <SimpleMenu />
                     </aside>
                     <main className="min-w-0 space-y-6">
                         <h1 className="text-2xl font-bold">{title}</h1>

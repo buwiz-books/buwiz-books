@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { SimpleLayout } from './SimpleLayout';
@@ -21,4 +23,18 @@ it('gives the page the language of the person, and the next page English again',
 
     view.rerender(<p>Overview</p>);
     expect(documentElement.lang).toBe('en');
+});
+
+it('opens the menu under the header, which stays on the screen', () => {
+    vi.stubGlobal('document', { documentElement: { lang: 'en' } });
+    const view = mount(<SimpleLayout title="Aking account">x</SimpleLayout>);
+    const panel = () => view.find((props) => props.id === 'simple-menu');
+    expect(panel().hidden).toBe(true);
+
+    (view.find((props) => props['aria-controls'] === 'simple-menu').onClick as () => void)();
+    expect(panel().hidden).toBe(false);
+    for (const name of ['absolute', 'top-full', 'overflow-y-auto']) expect(panel().className).toContain(name);
+
+    const header = view.find((props) => String(props.className).startsWith('sticky top-0'));
+    expect(renderToStaticMarkup(<header>{header.children as ReactNode}</header>)).toContain('id="simple-menu"');
 });

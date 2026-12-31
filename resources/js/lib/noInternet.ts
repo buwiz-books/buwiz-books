@@ -1,10 +1,9 @@
-import { HttpNetworkError } from '@inertiajs/core';
 import { router } from '@inertiajs/react';
 
 export const NO_INTERNET = 'No internet · Walang internet';
 
 /**
- * Answers a tap that finds no internet. A link loads its page in full, so the service worker shows the page
+ * Answers a tap that finds no internet. Where the service worker runs, a link loads its page in full and gets the page
  * "No internet". Anything else stays on its page, which keeps what someone typed, and shows the message.
  */
 export function watchForNoInternet(showMessage: (text: string) => void): () => void {
@@ -20,14 +19,20 @@ export function watchForNoInternet(showMessage: (text: string) => void): () => v
         }),
         router.on('networkError', ({ detail: { error } }) => {
             // The event also carries any other error of a visit, and a refresh can fail while a save is still running.
-            if (!(error instanceof HttpNetworkError) || !tapped || error.url !== withoutHash(tapped.url)) return;
+            if (!tapped || failedAddress(error) !== withoutHash(tapped.url)) return;
             const { method, url } = tapped;
-            if (method === 'get' && url.pathname !== window.location.pathname) window.location.assign(url.href);
+            const isOtherPage = method === 'get' && url.pathname !== window.location.pathname;
+            if (isOtherPage && navigator.serviceWorker?.controller) window.location.assign(url.href);
             else showMessage(NO_INTERNET);
             return false;
         }),
     ];
     return () => stops.forEach((stop) => stop());
+}
+
+/** The address of a request that got no answer. Inertia names such an error, and its React package has no class for it. */
+function failedAddress(error: Error & { url?: string }): string | undefined {
+    return error.name === 'HttpNetworkError' ? error.url : undefined;
 }
 
 /** The address as the request sends it. */

@@ -16,9 +16,7 @@ interface MenuLine {
 export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
     const { workspace, workspaces, last_workspace_id: lastId } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const lastOpened = workspace ?? workspaces.find(({ id }) => id === lastId);
-    const books = lastOpened ?? workspaces[0];
-    const mustNameBooks = !lastOpened && workspaces.length > 1;
+    const books = workspace ?? workspaces.find(({ id }) => id === lastId) ?? workspaces[0];
     const bookkeeper = t('For the bookkeeper');
 
     const lines: MenuLine[] = [
@@ -28,7 +26,7 @@ export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
             ? [
                   {
                       href: workspacePath(books.slug, ''),
-                      label: mustNameBooks ? `${bookkeeper}: ${books.name}` : bookkeeper,
+                      label: workspaces.length > 1 ? `${bookkeeper}: ${books.name}` : bookkeeper,
                       icon: BookOpen,
                   },
               ]
