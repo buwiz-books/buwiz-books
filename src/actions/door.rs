@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
+use super::shop_save::ShopSave;
 use super::{Action, Listed};
 use crate::accounting::PeriodCloseService;
 use crate::batch_item::refusal_message;
@@ -153,7 +154,10 @@ pub(crate) async fn knock(
         laravel::abort!(422, "The action {} has no blank '{unknown}'", listed.name);
     }
 
-    let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {}).await;
+    let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {
+        Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
+    })
+    .await;
     match answer {
         Ok(answer) => Ok(answer),
         // An error that has a status keeps it: no right, or a business that is being moved.

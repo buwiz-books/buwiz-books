@@ -1,0 +1,203 @@
+#![allow(dead_code)]
+
+use app::models::User;
+use laravel::db;
+use laravel::foundation::Application;
+use laravel::hash::Password;
+use laravel::model::create;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::testing::{MakesHttpRequests, TestResponse};
+use serde_json::{Value, json};
+
+/// A business that has no VAT.
+pub struct Business {
+    pub app: Application,
+    pub owner: User,
+    pub id: Uuid,
+    pub slug: &'static str,
+}
+
+/// How many rows a cost left: entries, costs, money lines, receipts of costs, and bridge rows.
+pub type Rows = [i64; 5];
+pub const NOTHING: Rows = [0; 5];
+pub const ONE_COST: Rows = [1; 5];
+
+pub async fn person(email: &str) -> laravel::Result<User> {
+    let password = Password::from("Carinderia!2027");
+    create!(User {
+        name: "Jen",
+        email,
+        email_verified_at: laravel::now(),
+        password: &password,
+    })
+    .await
+}
+
+/// The blanks of a shop with every place of money.
+pub fn shop(name: &str) -> Value {
+    json!({
+        "name": name,
+        "colour": "green",
+        "closes_at": "20:30",
+        "open_days": "123456",
+        "drawer": true,
+        "box_at_home": true,
+        "gcash": true,
+        "stays_in_drawer": "2,700",
+    })
+}
+
+/// `blanks` with other values for some of them.
+pub fn with(mut blanks: Value, changes: Value) -> Value {
+    for (name, value) in changes.as_object().expect("an object") {
+        blanks[name] = value.clone();
+    }
+    blanks
+}
+
+pub fn id_of(value: &Value) -> Uuid {
+    value.as_str().expect("an ID").parse().expect("a UUID")
+}
+
+impl Business {
+    pub async fn open(app: &Application, slug: &'static str, coa_preset: &str) -> laravel::Result<Self> {
+        let owner = person(&format!("{slug}@example.com")).await?;
+        let created = app
+            .post("/workspaces")
+            .acting_as(&owner)
+            .json(json!({ "name": slug, "slug": slug, "functional_currency": "PHP", "coa_preset": coa_preset }))
+            .await;
+        created.assert_status(201);
+        Ok(Self {
+            app: app.clone(),
+            owner,
+            id: id_of(&created.json()["workspace"]["id"]),
+            slug,
+        })
+    }
+
+    pub async fn without_vat(app: &Application, slug: &'static str) -> laravel::Result<Self> {
+        Self::open(app, slug, "philippines_smb_non_vat").await
+    }
+
+    pub async fn member(&self, role: &str) -> laravel::Result<User> {
+        let user = person(&format!("{role}@{}.example.com", self.slug)).await?;
+        let (id, workspace_id, user_id) = (str::uuid(), self.id, user.id as i64);
+        db::query!(
+            "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+             VALUES ({id}, {workspace_id}, {user_id}, {role})"
+        )
+        .insert()
+        .await?;
+        Ok(user)
+    }
+
+    pub async fn knock(&self, user: &User, body: Value) -> TestResponse {
+        self.app
+            .post(format!("/w/{}/act", self.slug))
+            .acting_as(user)
+            .json(body)
+            .await
+    }
+
+    /// The body of a save by somebody who has looked first.
+    pub async fn seen(&self, action: &str, key: &str, blanks: Value) -> Value {
+        let mut body = json!({
+            "action": action,
+            "version": 1,
+            "repeat_key": key,
+            "save": false,
+            "blanks": blanks,
+            "answers": { "another_one": true },
+        });
+        let look = self.knock(&self.owner, body.clone()).await;
+        body["seen_hash"] = look.json()["seen_hash"].clone();
+        body["save"] = json!(true);
+        body["answers"] = json!({});
+        body
+    }
+
+    /// Looks and saves as the owner, and gives the answer of the door.
+    pub async fn act(&self, action: &str, key: &str, blanks: Value) -> Value {
+        let body = self.seen(action, key, blanks).await;
+        let answer = self.knock(&self.owner, body).await;
+        answer.assert_status(200);
+        answer.json()
+    }
+
+    pub async fn save_shop(&self, key: &str, blanks: Value) -> Uuid {
+        let answer = self.act("shop.save", key, blanks).await;
+        assert_eq!(answer["answer"], "done", "{answer}");
+        id_of(&answer["receipt"]["records"][0]["id"])
+    }
+
+    /// The first place of money on the account with this number.
+    pub async fn place(&self, account_number: &str) -> laravel::Result<Uuid> {
+        let id = self.id;
+        let place = db::query!(
+            "SELECT p.id FROM financial_accounts p JOIN accounts a ON a.id = p.account_id
+             WHERE p.workspace_id = {id} AND a.account_number = {account_number}"
+        )
+        .scalar()
+        .await?;
+        Ok(place.expect("a place of money"))
+    }
+
+    /// "Ice 90" of January 18, paid from the drawer of the shop.
+    pub async fn ice(&self, shop_id: Uuid) -> laravel::Result<Value> {
+        Ok(json!({
+            "shop": shop_id,
+            "day": "2027-01-18",
+            "what": "Ice",
+            "amount": "90",
+            "paid_from": self.place("10100").await?,
+        }))
+    }
+
+    pub async fn rows(&self) -> laravel::Result<Rows> {
+        let id = self.id;
+        let rows: Option<(i64, i64, i64, i64, i64)> = db::query!(
+            "SELECT (SELECT COUNT(*) FROM journal_headers WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM costs WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM money_lines WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM action_receipts WHERE workspace_id = {id} AND action = 'cost.save'),
+                    (SELECT COUNT(*) FROM entry_sources WHERE workspace_id = {id})"
+        )
+        .select_one_as()
+        .await?;
+        let (entries, costs, money_lines, receipts, bridge) = rows.expect("five counts");
+        Ok([entries, costs, money_lines, receipts, bridge])
+    }
+
+    /// How many shops, places of money, accounts, locations and receipts there are.
+    pub async fn setup(&self) -> laravel::Result<[i64; 5]> {
+        let id = self.id;
+        let rows: Option<(i64, i64, i64, i64, i64)> = db::query!(
+            "SELECT (SELECT COUNT(*) FROM shops WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM financial_accounts WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM accounts WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM dimensions WHERE workspace_id = {id}),
+                    (SELECT COUNT(*) FROM action_receipts WHERE workspace_id = {id})"
+        )
+        .select_one_as()
+        .await?;
+        let (shops, places, accounts, locations, receipts) = rows.expect("five counts");
+        Ok([shops, places, accounts, locations, receipts])
+    }
+
+    /// Debit less credit of the account with this number.
+    pub async fn balance(&self, account_number: &str) -> laravel::Result<Decimal> {
+        let id = self.id;
+        let balance = db::query!(
+            "SELECT COALESCE(SUM(l.debit - l.credit), 0)
+             FROM journal_lines l
+             JOIN journal_headers h ON h.id = l.journal_header_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.workspace_id = {id} AND h.status = 'posted' AND a.account_number = {account_number}"
+        )
+        .scalar()
+        .await?;
+        Ok(balance.expect("a sum"))
+    }
+}

@@ -6,6 +6,7 @@ mod books_tests;
 pub(crate) mod door;
 pub mod kinds;
 mod receipts;
+mod shop_save;
 
 use crate::models::WorkspaceRole;
 use kinds::{Blank, Kind};
@@ -56,13 +57,17 @@ pub(crate) struct Listed {
 /// The actions of the app. The door matches them without a wildcard, so an action without its function does not
 /// compile.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Action {}
+pub(crate) enum Action {
+    ShopSave,
+}
 
 impl Action {
-    const ALL: [Self; 0] = [];
+    const ALL: [Self; 1] = [Self::ShopSave];
 
     pub fn listed(self) -> &'static Listed {
-        match self {}
+        match self {
+            Self::ShopSave => &SHOP_SAVE,
+        }
     }
 
     pub fn find(name: &str, version: i32) -> Option<Self> {
@@ -88,3 +93,28 @@ const fn may_stay_empty(name: &'static str, kind: Kind) -> Blank {
         is_needed: false,
     }
 }
+
+static SHOP_SAVE: Listed = Listed {
+    name: "shop.save",
+    version: 1,
+    words: "Add or change a shop",
+    blanks: &[
+        // The shop to change. Empty makes a new one.
+        may_stay_empty("shop", Kind::Shop),
+        needed("name", Kind::Words { longest: 60 }),
+        needed(
+            "colour",
+            Kind::Choice(&["amber", "blue", "green", "pink", "purple", "teal"]),
+        ),
+        needed("closes_at", Kind::Words { longest: 5 }),
+        needed("open_days", Kind::Words { longest: 7 }),
+        needed("drawer", Kind::YesNo),
+        needed("box_at_home", Kind::YesNo),
+        needed("gcash", Kind::YesNo),
+        may_stay_empty("stays_in_drawer", Kind::Money),
+        // The user who is asked at closing time.
+        may_stay_empty("who_closes", Kind::Number),
+    ],
+    effect: Effect::Set,
+    who: Who::Owner,
+};

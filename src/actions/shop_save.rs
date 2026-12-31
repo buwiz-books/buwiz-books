@@ -1,0 +1,506 @@
+//! Adds or changes a shop, with its location, its places of money and the accounts that are missing.
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::{Date, Time};
+use serde_json::{Value, json};
+
+use super::door::{Plan, Save, Work, Written};
+use super::kinds::{Blanks, NeedsBlank};
+use crate::accounting::accounts_service::MappedAccount;
+use crate::accounting::{AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService};
+use crate::lock_order::{lock_financial_account_scopes, lock_shops, lock_workspace_no_key_update};
+use crate::models::{Account, Shop, ShopPlace};
+
+const CASH: MappedAccount = MappedAccount {
+    source_key: "default_cash",
+    name: "Cash on Hand",
+    account_type: "asset",
+    subtype: "cash",
+    first_number: 10100,
+};
+const BANK: MappedAccount = MappedAccount {
+    source_key: "default_bank",
+    name: "Cash in Bank",
+    account_type: "asset",
+    subtype: "bank",
+    first_number: 10200,
+};
+const BOX_AT_HOME: MappedAccount = MappedAccount {
+    source_key: "box_at_home",
+    name: "Box at Home",
+    account_type: "asset",
+    subtype: "cash",
+    first_number: 10110,
+};
+const GCASH: MappedAccount = MappedAccount {
+    source_key: "gcash",
+    name: "GCash",
+    account_type: "asset",
+    subtype: "e_wallet",
+    first_number: 10120,
+};
+const HELPERS_PAY: MappedAccount = MappedAccount {
+    source_key: "helpers_pay",
+    name: "Helpers' Pay",
+    account_type: "expense",
+    subtype: "payroll",
+    first_number: 60500,
+};
+const DRAWER_GAP: MappedAccount = MappedAccount {
+    source_key: "drawer_gap",
+    name: "Drawer Short or Over",
+    account_type: "other_expense",
+    subtype: "cash_over_short",
+    first_number: 80200,
+};
+/// The account of a further drawer takes the next free number after Cash on Hand.
+const FIRST_NUMBER_OF_FURTHER_DRAWERS: u32 = 10101;
+
+pub(crate) struct ShopSave {
+    shop_id: Option<Uuid>,
+    name: String,
+    colour: String,
+    closes_at: Time,
+    open_days: String,
+    has_drawer: bool,
+    has_box: bool,
+    has_gcash: bool,
+    stays_in_drawer: Decimal,
+    asks_user_id: Option<i64>,
+}
+
+/// "20:30", with two digits on each side.
+fn time_of_day(text: &str) -> Option<Time> {
+    let (hour, minute) = text.split_once(':')?;
+    let two_digits = |part: &str| {
+        let is_right = part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_digit());
+        is_right.then(|| part.parse::<i8>().ok()).flatten()
+    };
+    Time::new(two_digits(hour)?, two_digits(minute)?, 0, 0).ok()
+}
+
+/// "123456" is open from Monday to Saturday: each day once, in order.
+fn are_open_days(text: &str) -> bool {
+    let days = text.as_bytes();
+    days.iter().all(|day| (b'1'..=b'7').contains(day)) && days.windows(2).all(|pair| pair[0] < pair[1])
+}
+
+impl Work for ShopSave {
+    type Plan = ShopPlan;
+
+    fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>> {
+        let mut needs = Vec::new();
+        let closes_at = time_of_day(&blanks.words("closes_at").expect("a needed blank"));
+        if closes_at.is_none() {
+            needs.push(NeedsBlank::new("closes_at", "Write a time, such as 20:30."));
+        }
+        let open_days = blanks.words("open_days").expect("a needed blank");
+        if !are_open_days(&open_days) {
+            needs.push(NeedsBlank::new(
+                "open_days",
+                "Write the open days in order, 1 for Monday to 7 for Sunday.",
+            ));
+        }
+        let has_drawer = blanks.yes("drawer").expect("a needed blank");
+        let stays_in_drawer = blanks.money("stays_in_drawer").unwrap_or_else(|| Decimal::from(0));
+        if !has_drawer && !stays_in_drawer.is_zero() {
+            needs.push(NeedsBlank::new(
+                "stays_in_drawer",
+                "Leave this empty for a shop without a drawer.",
+            ));
+        }
+        let Some(closes_at) = closes_at.filter(|_| needs.is_empty()) else {
+            return Err(needs);
+        };
+        Ok(Self {
+            shop_id: blanks.id("shop"),
+            name: blanks.words("name").expect("a needed blank"),
+            colour: blanks.words("colour").expect("a needed blank"),
+            closes_at,
+            open_days,
+            has_drawer,
+            has_box: blanks.yes("box_at_home").expect("a needed blank"),
+            has_gcash: blanks.yes("gcash").expect("a needed blank"),
+            stays_in_drawer,
+            asks_user_id: blanks.number("who_closes"),
+        })
+    }
+
+    async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        lock_shops(workspace_id).await?;
+        // Before the places, because a cost takes the row of its shop and then its place.
+        if let Some(shop_id) = self.shop_id {
+            db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
+                .statement()
+                .await?;
+        }
+        let places: Vec<Uuid> = db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id}")
+            .select_as()
+            .await?;
+        lock_financial_account_scopes(workspace_id, places).await?;
+        lock_workspace_no_key_update(workspace_id).await
+    }
+
+    /// Two open shops can not have the same name, so a second shop is refused and not asked about.
+    async fn same_again(&self, _workspace_id: Uuid) -> laravel::Result<Option<String>> {
+        Ok(None)
+    }
+
+    fn books_on(&self) -> Option<Date> {
+        None
+    }
+
+    async fn plan(self, workspace_id: Uuid) -> laravel::Result<ShopPlan> {
+        let old = match self.shop_id {
+            Some(shop_id) => Some(open_shop(workspace_id, shop_id).await?),
+            None => None,
+        };
+        let (name, shop_id) = (&self.name, self.shop_id);
+        let same_name: Option<i64> = db::query!(
+            "SELECT 1::BIGINT FROM shops
+             WHERE workspace_id = {workspace_id} AND closed_on IS NULL AND lower(name) = lower({name})
+               AND id IS DISTINCT FROM {shop_id}"
+        )
+        .scalar()
+        .await?;
+        if same_name.is_some() {
+            return Err(laravel::Error::msg(format!(
+                "There is a shop with the name {name} already."
+            )));
+        }
+        if let Some(user_id) = self.asks_user_id {
+            let is_member: Option<i64> = db::query!(
+                "SELECT 1::BIGINT FROM workspace_members WHERE workspace_id = {workspace_id} AND user_id = {user_id}"
+            )
+            .scalar()
+            .await?;
+            if is_member.is_none() {
+                return Err(laravel::Error::msg("The person who closes is not in this business."));
+            }
+        }
+
+        let income = income_account(workspace_id, old.as_ref()).await?;
+        // Decided: only the label of the income account says whether a business adds VAT, not its country and not its
+        // list of accounts. The price is that a business with a wrong label is told to wait until the label is changed.
+        if income.vat_classification.as_deref() == Some("vatable") {
+            return Err(laravel::Error::msg(format!(
+                "Shops can not add VAT to their sales yet, and the account {} is for sales with VAT. Please wait for it. Nothing was saved.",
+                income.name
+            )));
+        }
+        for wanted in [&HELPERS_PAY, &DRAWER_GAP] {
+            CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
+        }
+
+        // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
+        // to one shop. The price is that two shops with a box each see one sum for both.
+        let mut places = vec![mapped_place(workspace_id, "bank", "bank", &BANK).await?];
+        if self.has_drawer {
+            places.push(drawer(workspace_id, self.shop_id, &self.name).await?);
+        }
+        if self.has_box {
+            places.push(mapped_place(workspace_id, "box_at_home", "cash", &BOX_AT_HOME).await?);
+        }
+        if self.has_gcash {
+            places.push(mapped_place(workspace_id, "gcash", "ewallet", &GCASH).await?);
+        }
+        Ok(ShopPlan {
+            shop: self,
+            old,
+            income,
+            places,
+        })
+    }
+}
+
+/// A place of money of the shop, and what of it is there already.
+struct PlannedPlace {
+    role: &'static str,
+    name: String,
+    account_kind: &'static str,
+    account: PlannedAccount,
+    place_id: Option<Uuid>,
+}
+
+enum PlannedAccount {
+    Mapped(&'static MappedAccount),
+    /// The own account of a further drawer.
+    OfDrawer,
+}
+
+pub(crate) struct ShopPlan {
+    shop: ShopSave,
+    old: Option<Shop>,
+    income: Account,
+    places: Vec<PlannedPlace>,
+}
+
+pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Shop> {
+    db::query!(
+        "SELECT id, workspace_id, name, colour, dimension_id, income_account_id, drawer_place_id, box_place_id,
+                closes_at, day_ends_at, open_days, stays_in_drawer, asks_user_id, closed_on, created_at, updated_at
+         FROM shops
+         WHERE workspace_id = {workspace_id} AND id = {shop_id} AND closed_on IS NULL"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("This shop is not in this business, or it is closed."))
+}
+
+/// A shop keeps the income account that it started with.
+async fn income_account(workspace_id: Uuid, old: Option<&Shop>) -> laravel::Result<Account> {
+    let Some(old) = old else {
+        return CategoryMappingService::find_account(workspace_id, "default_revenue")
+            .await?
+            .ok_or_else(|| {
+                laravel::Error::msg("This business has no account for its sales. Choose a list of accounts first.")
+            });
+    };
+    let account_id = old.income_account_id;
+    db::query!(
+        "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
+                currency_code, description, is_system, is_active, bir_income_category, vat_classification,
+                is_vat_exempt, default_atc_code, created_at, updated_at
+         FROM accounts
+         WHERE workspace_id = {workspace_id} AND id = {account_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))
+}
+
+/// The place on an account. An account holds at most one.
+async fn place_on(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Option<ShopPlace>> {
+    db::query!(
+        "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND account_id = {account_id}"
+    )
+    .select_one_as()
+    .await
+}
+
+/// Decided: a place that a person made on the account is used as it is, or the save is refused. It is never changed
+/// here, because its bank checks belong to it. The price is one trip to the page of financial accounts.
+async fn assert_usable(workspace_id: Uuid, place: &ShopPlace, account_kind: &str) -> laravel::Result<()> {
+    let place_id = place.id;
+    let is_usable: Option<bool> = db::query!(
+        "SELECT p.is_active AND p.account_kind = {account_kind} AND p.currency_code = w.functional_currency
+         FROM financial_accounts p
+         JOIN workspaces w ON w.id = p.workspace_id
+         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id}"
+    )
+    .scalar()
+    .await?;
+    if is_usable != Some(true) {
+        return Err(laravel::Error::msg(format!(
+            "{} is closed, holds another currency, or is of another kind. Change it under Financial accounts first.",
+            place.name
+        )));
+    }
+    Ok(())
+}
+
+async fn mapped_place(
+    workspace_id: Uuid,
+    role: &'static str,
+    account_kind: &'static str,
+    wanted: &'static MappedAccount,
+) -> laravel::Result<PlannedPlace> {
+    let account = CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
+    let place = match &account {
+        Some(account) => place_on(workspace_id, account.id).await?,
+        None => None,
+    };
+    if let Some(place) = &place {
+        assert_usable(workspace_id, place, account_kind).await?;
+    }
+    Ok(PlannedPlace {
+        role,
+        name: place
+            .as_ref()
+            .map_or(wanted.name.to_string(), |place| place.name.clone()),
+        account_kind,
+        account: PlannedAccount::Mapped(wanted),
+        place_id: place.map(|place| place.id),
+    })
+}
+
+/// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. The first shop with a drawer
+/// gets Cash on Hand, and each further one an account of its own. The price is an account that stays in the list when a
+/// shop gives its drawer up.
+async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> laravel::Result<PlannedPlace> {
+    let own: Option<ShopPlace> = db::query!(
+        "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id}"
+    )
+    .select_one_as()
+    .await?;
+    if let Some(own) = own {
+        assert_usable(workspace_id, &own, "cash").await?;
+        return Ok(PlannedPlace {
+            role: "drawer",
+            name: own.name,
+            account_kind: "cash",
+            account: PlannedAccount::OfDrawer,
+            place_id: Some(own.id),
+        });
+    }
+    let cash = CategoryMappingService::find_account(workspace_id, CASH.source_key).await?;
+    let taken = match &cash {
+        Some(cash) => place_on(workspace_id, cash.id)
+            .await?
+            .is_some_and(|place| place.shop_id.is_some()),
+        None => false,
+    };
+    if !taken {
+        return mapped_place(workspace_id, "drawer", "cash", &CASH).await;
+    }
+    Ok(PlannedPlace {
+        role: "drawer",
+        name: format!("Drawer {shop_name}"),
+        account_kind: "cash",
+        account: PlannedAccount::OfDrawer,
+        place_id: None,
+    })
+}
+
+impl PlannedPlace {
+    async fn find_or_make(&self, workspace_id: Uuid) -> laravel::Result<Uuid> {
+        if let Some(place_id) = self.place_id {
+            return Ok(place_id);
+        }
+        let account = match self.account {
+            PlannedAccount::Mapped(wanted) => {
+                CategoryMappingService::find_or_make_account(workspace_id, wanted).await?
+            }
+            PlannedAccount::OfDrawer => {
+                AccountService::create_with_next_number(
+                    workspace_id,
+                    FIRST_NUMBER_OF_FURTHER_DRAWERS,
+                    &self.name,
+                    "asset",
+                    "cash",
+                )
+                .await?
+            }
+        };
+        let place = CreateFinancialAccountInput {
+            account_id: account.id,
+            name: self.name.clone(),
+            institution_name: None,
+            account_mask: None,
+            account_kind: self.account_kind.into(),
+            currency_code: None,
+        };
+        Ok(FinancialAccountService::create(workspace_id, place).await?.id)
+    }
+}
+
+impl Plan for ShopPlan {
+    fn shown(&self) -> Value {
+        let places: Vec<Value> = self
+            .places
+            .iter()
+            .map(|place| json!({ "place": place.role, "name": place.name, "is_new": place.place_id.is_none() }))
+            .collect();
+        json!({ "lines": [], "income_account": self.income.name, "places": places })
+    }
+
+    async fn write(self, save: &Save) -> laravel::Result<Written> {
+        let workspace_id = save.workspace_id;
+        let (mut drawer_place_id, mut box_place_id) = (None, None);
+        for place in &self.places {
+            let place_id = place.find_or_make(workspace_id).await?;
+            match place.role {
+                "drawer" => drawer_place_id = Some(place_id),
+                "box_at_home" => box_place_id = Some(place_id),
+                _ => {}
+            }
+        }
+        for wanted in [&HELPERS_PAY, &DRAWER_GAP] {
+            CategoryMappingService::find_or_make_account(workspace_id, wanted).await?;
+        }
+
+        let ShopSave {
+            name,
+            colour,
+            closes_at,
+            open_days,
+            stays_in_drawer,
+            asks_user_id,
+            ..
+        } = self.shop;
+        let shop_id = match &self.old {
+            Some(old) => {
+                let (shop_id, dimension_id) = (old.id, old.dimension_id);
+                db::query!(
+                    "UPDATE shops
+                     SET name = {name}, colour = {colour}, drawer_place_id = {drawer_place_id},
+                         box_place_id = {box_place_id}, closes_at = {closes_at}, open_days = {open_days},
+                         stays_in_drawer = {stays_in_drawer}, asks_user_id = {asks_user_id}, updated_at = now()
+                     WHERE workspace_id = {workspace_id} AND id = {shop_id}"
+                )
+                .update()
+                .await?;
+                db::query!(
+                    "UPDATE dimensions SET name = {name}, updated_at = now()
+                     WHERE workspace_id = {workspace_id} AND id = {dimension_id}"
+                )
+                .update()
+                .await?;
+                shop_id
+            }
+            None => {
+                let (shop_id, income_account_id) = (str::uuid(), self.income.id);
+                let dimension_id = make_location(workspace_id, &name).await?;
+                db::query!(
+                    "INSERT INTO shops (
+                         id, workspace_id, name, colour, dimension_id, income_account_id, drawer_place_id,
+                         box_place_id, closes_at, open_days, stays_in_drawer, asks_user_id
+                     )
+                     VALUES (
+                         {shop_id}, {workspace_id}, {name}, {colour}, {dimension_id}, {income_account_id},
+                         {drawer_place_id}, {box_place_id}, {closes_at}, {open_days}, {stays_in_drawer},
+                         {asks_user_id}
+                     )"
+                )
+                .insert()
+                .await?;
+                shop_id
+            }
+        };
+        if let Some(place_id) = drawer_place_id {
+            db::query!(
+                "UPDATE financial_accounts SET shop_id = {shop_id}, updated_at = now()
+                 WHERE workspace_id = {workspace_id} AND id = {place_id} AND shop_id IS NULL"
+            )
+            .update()
+            .await?;
+        }
+        Ok(Written {
+            before: self.old.as_ref().map(serde_json::to_value).transpose()?,
+            records: json!([{ "type": "shop", "id": shop_id, "entries": 0 }]),
+        })
+    }
+}
+
+/// The location that the journal lines of the shop carry.
+async fn make_location(workspace_id: Uuid, name: &str) -> laravel::Result<Uuid> {
+    let id = str::uuid();
+    db::query!(
+        "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
+         SELECT {id}::uuid, {workspace_id}::uuid, 'location', 'SHOP-' || number, {name}::text
+         FROM generate_series(1, 10000) AS number
+         WHERE NOT EXISTS (
+             SELECT 1 FROM dimensions
+             WHERE workspace_id = {workspace_id} AND dimension_type = 'location' AND code = 'SHOP-' || number
+         )
+         ORDER BY number
+         LIMIT 1"
+    )
+    .insert()
+    .await?;
+    Ok(id)
+}
