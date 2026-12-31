@@ -417,8 +417,8 @@ impl StatementReading {
     /// from reads that started after the last finished one: somebody wants that result read again.
     /// An import needs all pages from one model, so the pages are those of the model of `models`, the chain of the
     /// new read, that finished pages last, and most of them when that read has pages of more than one model. The
-    /// new read asks only that model. A page whose reply that model cut off stays failed: it would be paid for and
-    /// cut off again. The label is compared as in `Ai::chain`, so pages under the old name of a model stay behind.
+    /// new read asks only that model. A page that this model can never give whole stays failed. The label is
+    /// compared as in `Ai::chain`, so pages under the old name of a model stay behind.
     async fn copy_paid_pages(
         workspace_id: Uuid,
         extraction_id: Uuid,
@@ -548,11 +548,12 @@ impl StatementReading {
             .iter()
             .find(|page| page.status == "completed")
             .and_then(|page| page.model.clone());
-        let mut day_limit: Option<AiError> = None;
+        let mut stopped_by: Option<AiError> = None;
 
         let already_rejected = first_page_rejected(&pages);
-        // Whether the next answer replaces the pages that another model finished.
-        let mut starts_again = false;
+        // Decided: see "When a statement read stops at a limit" in the README.
+        // Why the model of the finished pages cannot go on, until the first page of the next model replaces them.
+        let mut starts_again: Option<AiError> = None;
         let mut started_again = false;
         let mut next = 0;
         while !already_rejected && next < pages.len() {
@@ -568,11 +569,16 @@ impl StatementReading {
             };
             let request = page_request(&image, page.page_index, extraction.page_count);
             let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).staying_with(model_so_far.clone());
-            match ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await? {
+            let answer = ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await?;
+            let answer = answer.map_err(|error| match ai.open_limit() {
+                Some(limit) if !retryable_provider_error(&error) => limit.clone(),
+                _ => error,
+            });
+            match answer {
                 Ok(outcome) => {
-                    if std::mem::take(&mut starts_again) {
+                    if starts_again.take().is_some() {
                         Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
-                        day_limit = None;
+                        stopped_by = None;
                     }
                     let outcome_model = outcome.model_label;
                     let not_statement = !outcome.value.is_statement;
@@ -596,16 +602,16 @@ impl StatementReading {
                 Err(error) if retryable_provider_error(&error) => {
                     return Err(laravel::Error::new(500, TransientProviderError(error)));
                 }
-                // Decided: a statement read stays with the model of its finished pages while that model only has to
-                // wait for the next day, because an import needs all pages from one model. When one request is more
-                // than a whole day, or the budget of the month is used up, waiting for the next day does not help,
-                // so the read starts again from the first page with the next model that fits. The price: the
-                // finished pages are read and paid for again. The same when the chain no longer has that model.
                 Err(
-                    AiError::OverDailyLimit | AiError::OverServerLimit | AiError::Budget | AiError::Unconfigured(_),
+                    error @ (AiError::OverDailyLimit
+                    | AiError::OverServerLimit
+                    | AiError::Budget
+                    | AiError::Unconfigured(_)
+                    | AiError::Auth
+                    | AiError::KeyUnreadable),
                 ) if model_so_far.is_some() && !started_again => {
                     model_so_far = None;
-                    starts_again = true;
+                    starts_again = Some(error);
                     started_again = true;
                     next = 0;
                     for page in &mut pages {
@@ -614,12 +620,15 @@ impl StatementReading {
                         page.model = None;
                     }
                 }
-                // The page stays unread. A read that starts later takes over the finished pages and reads this one.
-                Err(error) if error.is_day_limit() || ai.day_limit().is_some() => {
-                    day_limit.get_or_insert_with(|| ai.day_limit().cloned().unwrap_or(error));
-                    if starts_again {
+                Err(error) if error.is_day_limit() => {
+                    stopped_by.get_or_insert(error);
+                    if starts_again.is_some() {
                         break;
                     }
+                }
+                Err(_) if let Some(error) = starts_again.take() => {
+                    stopped_by.get_or_insert(error);
+                    break;
                 }
                 Err(
                     error @ (AiError::Unconfigured(_)
@@ -630,7 +639,7 @@ impl StatementReading {
                     | AiError::Auth
                     | AiError::KeyUnreadable),
                 ) => {
-                    if day_limit.is_some() {
+                    if stopped_by.is_some() {
                         break;
                     }
                     let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
@@ -638,10 +647,6 @@ impl StatementReading {
                     return Ok(failed);
                 }
                 Err(error) => {
-                    if std::mem::take(&mut starts_again) {
-                        Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
-                        day_limit = None;
-                    }
                     let cut_off_by = ai.cut_off_model().filter(|_| error == AiError::Truncated);
                     Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, cut_off_by).await?;
                     page.status = format!("failed:{}", error.class());
@@ -649,7 +654,7 @@ impl StatementReading {
             }
         }
 
-        if let Some(error) = day_limit {
+        if let Some(error) = stopped_by {
             let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
             Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
             return Ok(failed);

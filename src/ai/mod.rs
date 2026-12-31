@@ -276,7 +276,7 @@ pub struct Ai {
     user_id: Option<i64>,
     deadline: Option<Instant>,
     only_model: Option<String>,
-    day_limit: OnceLock<AiError>,
+    open_limit: OnceLock<AiError>,
     cut_off_model: OnceLock<String>,
 }
 
@@ -287,29 +287,25 @@ impl Ai {
             user_id,
             deadline: None,
             only_model: None,
-            day_limit: OnceLock::new(),
+            open_limit: OnceLock::new(),
             cut_off_model: OnceLock::new(),
         }
     }
 
     /// Asks only the model with this label. A chain without it counts as not set up.
-    ///
-    /// Decided: once a read has a finished page, it asks only the model of that page, for every later page and for
-    /// every reason (a refusal, a cut-off reply, a limit, an error). A page that this model cannot give fails or
-    /// waits as that reason says. The only way to another model is the new start from the first page (when waiting
-    /// for the next day does not help).
     pub fn staying_with(mut self, model_label: Option<String>) -> Self {
         self.only_model = model_label;
         self
     }
 
-    /// The used-up day that refused a model of `json`, `text` or `complete` before any model was asked, or that
-    /// refused to send a request again. The next day has room for it.
-    pub fn day_limit(&self) -> Option<&AiError> {
-        self.day_limit.get()
+    /// The money limit that refused a request of `json`, `text` or `complete` which fits when that limit has room
+    /// again: the first one to any model, one that is sent again, or the larger one after a cut-off reply.
+    pub fn open_limit(&self) -> Option<&AiError> {
+        self.open_limit.get()
     }
 
-    /// The first model of `json`, `text` or `complete` whose reply was cut off.
+    /// The first model of `json`, `text` or `complete` that cannot give the whole answer: its larger request was cut
+    /// off too, or one day cannot pay for both requests.
     pub fn cut_off_model(&self) -> Option<&str> {
         self.cut_off_model.get().map(String::as_str)
     }
@@ -591,7 +587,7 @@ impl Ai {
                 }
             };
             let mut attempt_request = request.clone();
-            let mut cut_off = false;
+            let mut cut_off: Option<Uuid> = None;
             for attempt in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
@@ -611,14 +607,20 @@ impl Ai {
                         slot
                     }
                     Ok(None) => break,
-                    // Decided: a page whose reply was cut off gets one larger request if the money allows it. If a
-                    // money limit refuses that request, the page counts as cut off and the read goes on with its
-                    // other pages. It is not kept for the next day, because the same page would be sent, paid for
-                    // and cut off again. The price: a person types the numbers of that page.
-                    Err(error) if error.is_money_limit() && attempt > 0 => break,
+                    Err(error) if error.is_money_limit() && attempt > 0 => {
+                        if let Some(first_call) = cut_off {
+                            let larger = candidate.estimate(&attempt_request);
+                            if usage::fits_one_day_with(self.workspace_id, first_call, larger).await? {
+                                self.open_limit.get_or_init(|| error);
+                            } else {
+                                self.cut_off_model.get_or_init(|| candidate.label());
+                            }
+                        }
+                        break;
+                    }
                     Err(error) if error.is_money_limit() => {
                         if !skipped.fits && matches!(error, AiError::DailyLimit | AiError::ServerLimit) {
-                            self.day_limit.get_or_init(|| error.clone());
+                            self.open_limit.get_or_init(|| error.clone());
                         }
                         skipped.add(error);
                         break;
@@ -652,10 +654,10 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
-                        cut_off = reply.truncated;
-                        if cut_off {
+                        if cut_off.is_some() && reply.truncated {
                             self.cut_off_model.get_or_init(|| candidate.label());
                         }
+                        cut_off = reply.truncated.then_some(slot.invocation_id);
                         match candidate.second_request(request, reply) {
                             Some(second) => attempt_request = second,
                             None => break,
@@ -669,10 +671,10 @@ impl Ai {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
                         let falls_back = error.falls_back();
-                        if error.is_day_limit() && !cut_off {
-                            self.day_limit.get_or_init(|| error.clone());
+                        if error.is_day_limit() {
+                            self.open_limit.get_or_init(|| error.clone());
                         }
-                        last_error = after_cut_off(cut_off, error);
+                        last_error = after_cut_off(cut_off.is_some(), error);
                         if !falls_back {
                             return Ok(Err(last_error));
                         }
