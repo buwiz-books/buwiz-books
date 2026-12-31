@@ -665,7 +665,7 @@ fn preset_mappings(preset: CoaPreset) -> Vec<&'static MappingSpec> {
     }
     // A list without VAT touches nothing of VAT: it creates no VAT account, writes no input_vat or output_vat mapping, and
     // links no VAT tax code. VAT accounts, mappings and codes that the business already has stay exactly as they are. A
-    // mapped account cannot be deactivated, and a business without VAT must be able to put such an account away.
+    // mapped account cannot be deactivated, and a business without VAT must be able to put an account of its own away.
     if preset.is_without_vat() {
         mappings.retain(|mapping| !VAT_ACCOUNT_NUMBERS.contains(&mapping.account_number));
     }
@@ -900,8 +900,9 @@ struct LineLinks {
     tax_codes: HashMap<&'static str, Vec<Uuid>>,
     /// The lines whose new account gets a mapping or a tax code.
     links_a_new_account: HashSet<&'static str>,
-    /// The accounts mapped to Owner's Draw, Input VAT and Output VAT, also when the template has no such line.
-    strict_accounts: HashMap<&'static str, Uuid>,
+    /// The accounts mapped to Owner's Draw, Input VAT and Output VAT, also when the template has no such line. A
+    /// template without VAT adds the active accounts that the VAT codes post to.
+    strict_accounts: Vec<(&'static str, Uuid)>,
 }
 
 impl LineLinks {
@@ -946,7 +947,7 @@ fn assign_accounts<'a>(
     for spec in strict {
         let account = strict_account(spec, specs, mappings, links, accounts);
         if let Some(LineAccount::Linked(a) | LineAccount::Named(a)) = account {
-            strict_accounts.insert(spec.number, a.id);
+            strict_accounts.push((spec.number, a.id));
         }
         assigned.extend(account.map(|a| (spec.number, a)));
     }
@@ -1157,6 +1158,15 @@ async fn build_preset_plan(
             links.tax_codes.entry(number).or_default().push(id);
         }
     }
+    if preset.is_without_vat() {
+        let is_active = |id: &Uuid| existing_accounts.iter().any(|a| a.id == *id && a.is_active);
+        for number in VAT_ACCOUNT_NUMBERS {
+            let accounts = links.tax_codes.get(number).into_iter().flatten().copied();
+            links
+                .strict_accounts
+                .extend(accounts.filter(is_active).map(|id| (number, id)));
+        }
+    }
     let preset_codes = preset_tax_codes(preset);
     let has_no_account = |code: &TaxCodeSpec| {
         existing_tax_codes
@@ -1182,11 +1192,16 @@ async fn build_preset_plan(
             Some(LineAccount::LeftOut(_)) | None => None,
         };
         if let Some((existing, matched_by)) = taken {
-            will_reuse.push(CoaPresetPlannedReuse {
-                name: existing.name.clone(),
-                account_number: Some(existing.account_number.clone()),
-                matched_by: matched_by.into(),
-            });
+            let is_counted = will_reuse
+                .iter()
+                .any(|r: &CoaPresetPlannedReuse| r.account_number.as_ref() == Some(&existing.account_number));
+            if !is_counted {
+                will_reuse.push(CoaPresetPlannedReuse {
+                    name: existing.name.clone(),
+                    account_number: Some(existing.account_number.clone()),
+                    matched_by: matched_by.into(),
+                });
+            }
             let lacks_subtype = existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty());
             let other_use = matched_by == "number" && has_other_use(existing, spec.name, spec.subtype);
             let is_the_line = matched_by != "link" || has_line_name(&existing.name, spec.name);
@@ -1278,6 +1293,8 @@ async fn build_preset_plan(
                                 || links.is_linked_to_another(&mappings, spec.number, existing.id)
                             {
                                 ("another account of the template".into(), String::new())
+                            } else if is_another_kind(existing, spec) {
+                                (format!("not {} from the template", spec.name), String::new())
                             } else {
                                 (
                                     format!("not {} from the template", spec.name),
