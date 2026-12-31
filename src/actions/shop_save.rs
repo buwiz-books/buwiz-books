@@ -12,6 +12,7 @@ use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::{
     AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService, UpdateAccountInput,
 };
+use crate::batch_item::SAVED_AT_THE_SAME_TIME;
 use crate::lock_order::{lock_financial_account_scopes, lock_shops, lock_workspace_no_key_update};
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Shop, ShopPlace};
@@ -90,6 +91,37 @@ fn are_open_days(text: &str) -> bool {
     days.iter().all(|day| (b'1'..=b'7').contains(day)) && days.windows(2).all(|pair| pair[0] < pair[1])
 }
 
+impl ShopSave {
+    /// Takes the tokens of the places and the workspace row. False when a place that this shop would use was made
+    /// during the wait.
+    ///
+    /// Decided: a shop uses a place only while it holds the token of that place, because a cost and a change of the
+    /// place hold it too. No place can be made while the workspace row is held, so the places are read again after it.
+    /// The token of a new place can not be taken then, because it comes before that row. So the caller gives both back
+    /// and starts over once, and refuses when it happens again. The price is a save that a person sends again when two
+    /// places are made during one save.
+    async fn hold_places(&self, workspace_id: Uuid) -> laravel::Result<bool> {
+        let held: Vec<Uuid> = db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id}")
+            .select_as()
+            .await?;
+        lock_financial_account_scopes(workspace_id, held.iter().copied()).await?;
+        lock_workspace_no_key_update(workspace_id).await?;
+        let (has_drawer, has_box, has_gcash) = (self.has_drawer, self.has_box, self.has_gcash);
+        let used: Vec<Uuid> = db::query!(
+            "SELECT p.id
+             FROM financial_accounts p
+             JOIN category_mappings m ON m.workspace_id = p.workspace_id AND m.account_id = p.account_id
+             WHERE p.workspace_id = {workspace_id} AND m.mapping_type = 'core'
+               AND (m.source_key = 'default_cash' AND {has_drawer}
+                    OR m.source_key = 'box_at_home' AND {has_box}
+                    OR m.source_key = 'gcash' AND {has_gcash})"
+        )
+        .select_as()
+        .await?;
+        Ok(used.iter().all(|place_id| held.contains(place_id)))
+    }
+}
+
 impl Work for ShopSave {
     type Plan = ShopPlan;
 
@@ -139,11 +171,14 @@ impl Work for ShopSave {
                 .statement()
                 .await?;
         }
-        let places: Vec<Uuid> = db::query!("SELECT id FROM financial_accounts WHERE workspace_id = {workspace_id}")
-            .select_as()
-            .await?;
-        lock_financial_account_scopes(workspace_id, places).await?;
-        lock_workspace_no_key_update(workspace_id).await
+        for _ in 0..2 {
+            let mut savepoint = db::begin().await?;
+            if savepoint.scope(async |_| self.hold_places(workspace_id).await).await? {
+                return savepoint.commit().await;
+            }
+            savepoint.rollback().await?;
+        }
+        Err(laravel::Error::msg(SAVED_AT_THE_SAME_TIME))
     }
 
     /// Two open shops can not have the same name, so a second shop is refused and not asked about.
@@ -505,6 +540,9 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
 /// place on Cash on Hand becomes a drawer only when it is not there yet, or when it has no shop, no open shop has it as
 /// its box or its GCash, and it has no money lines of another shop. The price is one more account for a shop that
 /// comes later.
+///
+/// The column `shop_id` of the place says for which shop it was made or taken as a drawer, and it stays when the shop
+/// gives the drawer up. The column `drawer_place_id` of the shop says which place is its drawer now.
 async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<bool> {
     let Some(cash) = CategoryMappingService::find_account(workspace_id, CASH.source_key).await? else {
         return Ok(true);

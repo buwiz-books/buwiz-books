@@ -5,7 +5,7 @@ use external_database::raw_postgres::PgConnection;
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::numeric::Decimal;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::testing::MakesHttpRequests;
 use serde_json::json;
 use shop::{Business, NOTHING, ONE_COST, shop, with};
@@ -195,6 +195,128 @@ async fn a_member_who_is_removed_during_a_save_of_the_shop_is_not_asked(_app: Ap
             .scalar()
             .await?;
         assert_eq!(still_asked, Some(0));
+        Ok(())
+    })
+    .await
+}
+
+/// Points the box at home and GCash at two accounts that have no place yet, "10950" and "10951".
+async fn move_box_and_gcash(jen: &Business) -> laravel::Result<()> {
+    let id = jen.id;
+    for (number, role) in [("10950", "gcash"), ("10951", "box_at_home")] {
+        db::query!(
+            "WITH made AS (
+                 INSERT INTO accounts (
+                     id, workspace_id, account_number, name, account_type, normal_balance, currency_code
+                 )
+                 VALUES (gen_random_uuid(), {id}, {number}, {role}, 'asset', 'debit', 'PHP')
+                 RETURNING id
+             )
+             UPDATE category_mappings SET account_id = (SELECT id FROM made)
+             WHERE workspace_id = {id} AND source_key = {role}"
+        )
+        .update()
+        .await?;
+    }
+    Ok(())
+}
+
+/// Holds up a save at the workspace row, and makes a place on the account with this number.
+fn make_place(jen: &Business, place_id: Uuid, number: &str, kind: &str) -> String {
+    format!(
+        "SELECT id FROM workspaces WHERE id = '{id}' FOR SHARE;
+         INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+         SELECT '{place_id}', '{id}', a.id, 'By hand', '{kind}', 'PHP'
+         FROM accounts a WHERE a.workspace_id = '{id}' AND a.account_number = '{number}'",
+        id = jen.id
+    )
+}
+
+#[laravel::test]
+async fn a_place_that_is_made_during_a_save_of_the_shop_is_held_before_it_is_used(
+    _app: Application,
+) -> laravel::Result<()> {
+    in_own_database(async |jen, _, mut third| {
+        move_box_and_gcash(&jen).await?;
+        let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
+        let place_id = str::uuid();
+        let make = make_place(&jen, place_id, "10950", "ewallet");
+        third.batch(&format!("BEGIN; {make}")).await?;
+        let (asked, made) = tokio::join!(
+            jen.knock(&jen.owner, body.clone()),
+            finish_once_waited_for(&mut third, 1, "")
+        );
+        made?;
+        // The second round has the new place, which the person did not see yet.
+        let asked = asked.json();
+        assert_eq!(asked["question"], "look_again", "{asked}");
+        let mut again = body;
+        again["seen_hash"] = asked["seen_hash"].clone();
+        let saved = jen.knock(&jen.owner, again).await.json();
+        assert_eq!(saved["answer"], "done", "{saved}");
+        let gcash: Option<Uuid> = db::query!("SELECT gcash_place_id FROM shops WHERE name = 'Night Food'")
+            .scalar()
+            .await?;
+        assert_eq!(gcash, Some(place_id));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_second_place_that_is_made_during_a_save_of_the_shop_refuses_it(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, _, mut third| {
+        move_box_and_gcash(&jen).await?;
+        let body = jen.seen("shop.save", "shop-key-2", shop("Night Food")).await;
+        let before = jen.setup().await?;
+        let (first, second, workspace_id) = (str::uuid(), str::uuid(), jen.id);
+        // A fourth person holds the token of the first new place, so the second round waits for it.
+        let mut fourth = db::begin().await?;
+        fourth
+            .scope(async |_| {
+                db::query!(
+                    "SELECT pg_advisory_xact_lock(
+                         ('x' || encode(substring(sha256(
+                             convert_to('books.financial-account-scope.v1', 'UTF8') || '\\x00'::bytea
+                             || uuid_send({workspace_id}::uuid) || uuid_send({first}::uuid)
+                         ) FROM 1 FOR 8), 'hex'))::bit(64)::bigint
+                     )"
+                )
+                .statement()
+                .await
+            })
+            .await?;
+        third
+            .batch(&format!("BEGIN; {}", make_place(&jen, first, "10950", "ewallet")))
+            .await?;
+        let make_both = async {
+            finish_once_waited_for(&mut third, 1, "").await?;
+            for _ in 0..1500 {
+                let waits_for_the_token: Option<bool> = db::query!(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_stat_activity
+                         WHERE datname = current_database() AND wait_event = 'advisory'
+                     )"
+                )
+                .scalar()
+                .await?;
+                if waits_for_the_token == Some(true) {
+                    let make = make_place(&jen, second, "10951", "cash");
+                    third.batch(&format!("BEGIN; {make}; COMMIT")).await?;
+                    return fourth.commit().await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            fourth.rollback().await?;
+            Err(laravel::Error::msg("the save never waited for the new place"))
+        };
+        let (answer, made) = tokio::join!(jen.knock(&jen.owner, body), make_both);
+        made?;
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert_eq!(answer["why"], "Someone else was saving at the same time. Try again.");
+        let [shops, places, accounts, locations, receipts] = before;
+        assert_eq!(jen.setup().await?, [shops, places + 2, accounts, locations, receipts]);
         Ok(())
     })
     .await

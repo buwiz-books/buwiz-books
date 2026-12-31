@@ -459,35 +459,29 @@ impl FinancialAccountService {
             }
         }
 
-        // Decided: a place of money that an open shop has as its drawer, its box or its GCash, or that has money lines,
+        // Decided: a place of money that an open shop names as its drawer, its box or its GCash, or that has money lines,
         // keeps its account and its currency, because the shop and its entries count on both. The price is that the shop
         // gives the place up first, and that a place with money on it stays as it is.
         if repointing || changing_currency {
             let reason: Option<String> = db::query!(
-                "SELECT CASE
-                     WHEN p.shop_id IS NOT NULL THEN 'it is the drawer of a shop'
-                     WHEN EXISTS (
-                         SELECT 1 FROM shops s
-                         WHERE s.workspace_id = p.workspace_id AND s.box_place_id = p.id AND s.closed_on IS NULL
-                     ) THEN 'a shop uses it as its box at home'
-                     WHEN EXISTS (
-                         SELECT 1 FROM shops s
-                         WHERE s.workspace_id = p.workspace_id AND s.gcash_place_id = p.id AND s.closed_on IS NULL
-                     ) THEN 'a shop uses it as its GCash'
-                     ELSE 'the money of a shop is recorded on it'
-                 END
-                 FROM financial_accounts p
-                 WHERE p.workspace_id = {workspace_id} AND p.id = {financial_account_id}
-                   AND (p.shop_id IS NOT NULL
-                        OR EXISTS (
-                            SELECT 1 FROM shops s
-                            WHERE s.workspace_id = p.workspace_id AND s.closed_on IS NULL
-                              AND p.id IN (s.box_place_id, s.gcash_place_id)
-                        )
-                        OR EXISTS (
-                            SELECT 1 FROM money_lines m
-                            WHERE m.workspace_id = p.workspace_id AND m.place_id = p.id
-                        ))"
+                "SELECT reason FROM (
+                     SELECT 1 AS place, 'it is the drawer of a shop' AS reason FROM shops
+                     WHERE workspace_id = {workspace_id} AND drawer_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 2, 'a shop uses it as its box at home' FROM shops
+                     WHERE workspace_id = {workspace_id} AND box_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 3, 'a shop uses it as its GCash' FROM shops
+                     WHERE workspace_id = {workspace_id} AND gcash_place_id = {financial_account_id}
+                       AND closed_on IS NULL
+                     UNION ALL
+                     SELECT 4, 'the money of a shop is recorded on it' FROM money_lines
+                     WHERE workspace_id = {workspace_id} AND place_id = {financial_account_id}
+                 ) reasons
+                 ORDER BY place
+                 LIMIT 1"
             )
             .scalar()
             .await?;

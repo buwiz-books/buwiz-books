@@ -447,7 +447,7 @@ async fn change_place(jen: &Business, place: Uuid, change: Value) -> laravel::Re
         .await?;
     Ok(jen
         .app
-        .put(format!("/w/carinderia/financial-accounts/{place}"))
+        .put(format!("/w/{}/financial-accounts/{place}", jen.slug))
         .acting_as(&jen.owner)
         .json(with(json!({ "name": name }), change))
         .await)
@@ -510,6 +510,57 @@ async fn a_place_that_a_shop_uses_keeps_its_currency(app: Application) -> larave
     let changed = change_place(&jen, gcash, in_dollars).await?;
     changed.assert_status(200);
     assert_eq!(changed.json()["financial_account"]["currency_code"], "USD");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_that_no_open_shop_names_can_change_without_money(app: Application) -> laravel::Result<()> {
+    for (slug, is_closed, has_cost) in [
+        ("given-up", false, false),
+        ("given-up-with-money", false, true),
+        ("closed", true, false),
+        ("closed-with-money", true, true),
+    ] {
+        let jen = Business::without_vat(&app, slug).await?;
+        let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+        let drawer = jen.place("10100").await?;
+        if has_cost {
+            let paid = jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+            assert_eq!(paid["answer"], "done", "{paid}");
+        }
+        if is_closed {
+            db::query!("UPDATE shops SET closed_on = '2027-01-19' WHERE id = {shop_id}")
+                .update()
+                .await?;
+        } else {
+            let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+            jen.save_shop("shop-key-2", with(shop("The Carinderia"), without_a_drawer))
+                .await;
+        }
+        let (spare, id) = (str::uuid(), jen.id);
+        db::query!(
+            "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+             VALUES ({spare}, {id}, '10950', 'Spare', 'asset', 'debit', 'PHP')"
+        )
+        .insert()
+        .await?;
+        for (change, refusal) in [
+            (json!({ "account_id": spare }), "Cannot repoint financial account"),
+            (
+                json!({ "currency_code": "USD" }),
+                "Cannot change the currency of a financial account",
+            ),
+        ] {
+            let changed = change_place(&jen, drawer, change).await?;
+            if has_cost {
+                assert_eq!(changed.status(), 422, "{slug}: {}", changed.text());
+                let why = format!("{refusal} while the money of a shop is recorded on it");
+                assert_eq!(changed.json()["message"], why, "{slug}");
+            } else {
+                assert_eq!(changed.status(), 200, "{slug}: {}", changed.text());
+            }
+        }
+    }
     Ok(())
 }
 
