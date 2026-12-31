@@ -140,16 +140,29 @@ page books.localhost > /dev/null || fail "the live copy doesn't open after a res
 login=$(sed -n 's|^DATABASE_URL=||p' /etc/books/live.env)
 psql "$login" -qc 'SELECT count(*) FROM users' > /dev/null || fail "the app can't read the restored database"
 
+# A backup still runs when the second restore starts.
+printf '#!/bin/sh\nexec sleep 600\n' > /usr/local/bin/pg_dump
+chmod +x /usr/local/bin/pg_dump
+systemctl start --no-block books-backup
+for _ in {1..30}; do
+    ! pgrep -fx 'sleep 600' > /dev/null || break
+    sleep 1
+done
+pgrep -fx 'sleep 600' > /dev/null || fail "the slow backup did not start"
 "$here/restore.sh" "$backup"
+rm /usr/local/bin/pg_dump
+! pgrep -fx 'sleep 600' > /dev/null || fail "the restore did not stop the backup"
 kept=$(runuser -u postgres -- psql -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'books_live_before_%'")
 [[ $kept == 2 ]] || fail "a second restore removed the first replaced database"
 
 step "A backup without totals is still a backup, and lets a release go on"
+backup_alerts() { grep -c 'books-backup.service failed' "$bucket/emails" || true; }
+earlier=$(backup_alerts)
 echo 'SELECT 1 / 0;' > /usr/local/share/books/totals.sql
 ! systemctl start books-backup 2> /dev/null || fail "a backup without totals raised no alarm"
 [[ $(systemctl show --property ExecMainStatus --value books-backup) == 2 ]] || fail "a backup without totals didn't end with 2"
 sleep 3
-grep -q 'books-backup.service failed' "$bucket/emails" || fail "the founders got no alert about the totals"
+(($(backup_alerts) > earlier)) || fail "the founders got no alert about the totals"
 publish build-5 "$bundle"
 point test build-5
 point live build-5

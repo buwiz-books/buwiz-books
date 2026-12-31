@@ -12,7 +12,8 @@ sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
-systemctl stop books-release@live.timer books-backup.timer
+# A backup that still runs is stopped too, and this waits until it has ended.
+systemctl stop books-release@live.timer books-backup.timer books-backup.service
 trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 exec 9> /run/books-release-live.lock
 flock -n 9 || { echo "A release is running. Try again when it is done." >&2; exit 1; }

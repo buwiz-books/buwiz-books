@@ -4,6 +4,9 @@
 set -euo pipefail
 export database=${1:?usage: books-copy DATABASE FOLDER} folder=${2:?usage: books-copy DATABASE FOLDER}
 rm -f "$folder"/{database.dump,totals.txt,totals.sql}
+problems=$(mktemp)
+export problems
+trap 'rm -f "$problems"' EXIT
 cp "$(dirname "$0")/../share/books/totals.sql" "$folder/totals.sql" || true
 
 # The locks keep every table as it is until the totals are written. The snapshot comes after them, and pg_dump reads it.
@@ -17,7 +20,7 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 :lock_tables;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv snapshot :snapshot
-\! pg_dump --format=custom --lock-wait-timeout=5s --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" && mv "$folder/unfinished.dump" "$folder/database.dump"
+\! pg_dump --format=custom --lock-wait-timeout=5s --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" 2> "$problems" && mv "$folder/unfinished.dump" "$folder/database.dump"
 \if :SHELL_ERROR
     DO $$ BEGIN RAISE EXCEPTION 'pg_dump made no copy'; END $$;
 \endif
@@ -30,10 +33,16 @@ SQL
 
 # A table change that starts between our locks and those of pg_dump waits for us, and pg_dump waits for it.
 # Then pg_dump gives up, the change goes first, and the next try copies the database after it.
+# Nothing else is tried again: after an ended connection, the database can be another one, or gone.
 for _ in 1 2 3; do
-    if write_copy; then exit 0; fi
+    : > "$problems"
+    copied=true
+    write_copy || copied=false
+    cat "$problems" >&2
+    if $copied; then exit 0; fi
     rm -f "$folder"/{unfinished.dump,totals.txt}
     [[ ! -f $folder/database.dump ]] || { echo "The copy is made, but its totals are not." >&2; exit 1; }
+    grep -q 'statement timeout' "$problems" || break
 done
 rm -f "$folder/totals.sql"
 exit 1

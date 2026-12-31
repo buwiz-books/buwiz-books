@@ -685,6 +685,36 @@ exec pg_dump \"$@\"
 }
 
 #[laravel::test]
+async fn a_copy_whose_connection_was_ended_is_not_tried_again() -> laravel::Result<()> {
+    let books = books().await?;
+    let tools = Folder::new();
+    let tries = tools.0.join("tries");
+    // A restore ends every connection to the database that it replaces...
+    stand_in(
+        &tools,
+        "pg_dump",
+        &format!(
+            "PATH=${{PATH#*:}}
+echo try >> '{}'
+psql -Xq -d postgres -c \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{}'\" > /dev/null
+exec pg_dump \"$@\"
+",
+            tries.display(),
+            books.database.0
+        ),
+    )?;
+    let folder = Folder::new();
+    let (copied, text) = run(command(script("bin/books-copy"))
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(&books.database.0)
+        .arg(&folder.0));
+    assert!(!copied, "{text}");
+    assert_eq!(fs::read_to_string(tries)?, "try\n", "{text}");
+    assert_eq!(fs::read_dir(&folder.0)?.count(), 0, "a part of a copy was kept");
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_interrupted_check_leaves_no_database() -> laravel::Result<()> {
     let folder = Folder::new();
     for file in ["database.dump", "totals.txt", "totals.sql"] {

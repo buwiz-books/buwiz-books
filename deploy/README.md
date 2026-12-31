@@ -55,7 +55,7 @@ To restore, download `database.dump`, `files.tar.gz` and `live.env` of one backu
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 ```
 
-It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
+It first stops a backup that still runs, and it updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
 ### Check that a backup comes back
 
