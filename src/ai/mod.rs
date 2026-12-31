@@ -942,7 +942,7 @@ impl Ai {
 /// The task override's usable models if one exists and yields at least one usable candidate for
 /// `capabilities`, else the capability default's usable models, in order, with the connections whose
 /// key was refused at the end. Every workspace has a money limit for the day, so only models with both token
-/// prices are usable.
+/// prices are asked.
 /// Reads in the caller's transaction.
 async fn candidates(
     workspace_id: Uuid,
@@ -952,7 +952,6 @@ async fn candidates(
     let Some(capability) = capabilities.first().copied() else {
         return Ok(Err(AiError::Unconfigured("")));
     };
-    let mut left_out_for_price = false;
     let task_name = task.as_str();
     let capability_name = capability.as_str();
     let chains: Vec<ChainRow> = db::query!(
@@ -992,6 +991,7 @@ async fn candidates(
         .await?;
 
         let mut ordered: Vec<CandidateRow> = Vec::new();
+        let mut left_out_for_price = false;
         for id in model_ids {
             if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
                 let row = rows.swap_remove(index);
@@ -1008,12 +1008,16 @@ async fn candidates(
             ordered.sort_by_key(|row| row.status == "invalid");
             return Ok(Ok(ordered));
         }
+        // Decided: a job's own models (its task override) are the admin's choice of where its data goes. When that
+        // override has models that could be used but all of them lack a price, the job answers no_price and no model
+        // of the default chain is asked. Inside one chain, a model without a price is skipped for the next model of
+        // the same chain, which the admin put there as its fallback. The default chain is used only when the job has
+        // no override, or its override names no usable model for a reason other than the price.
+        if left_out_for_price {
+            return Ok(Err(AiError::NoPrice));
+        }
     }
-    Ok(Err(if left_out_for_price {
-        AiError::NoPrice
-    } else {
-        AiError::Unconfigured(capability.as_str())
-    }))
+    Ok(Err(AiError::Unconfigured(capability.as_str())))
 }
 
 /// The names of the models that `task` asks for `capability` now, in order, or why it asks none. Reads in the

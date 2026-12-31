@@ -1962,6 +1962,62 @@ async fn a_model_without_prices_is_passed_over(app: Application) -> laravel::Res
 }
 
 #[laravel::test]
+async fn a_task_with_its_own_models_leaves_them_only_when_none_is_usable_for_another_reason_than_the_price(
+    app: Application,
+) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-own-price").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let anthropic = connection(ws_id, "anthropic", None, true).await?;
+    let unpriced = model(ws_id, openai, "gpt-unpriced", json!(["text"])).await?;
+    let off = model(ws_id, openai, "gpt-off", json!(["text"])).await?;
+    let deleted = str::uuid();
+    let priced = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let default = model(ws_id, anthropic, "claude-haiku-4-5", json!(["text"])).await?;
+    set_default(ws_id, "text", &[default]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = NULL WHERE id IN ({unpriced}, {off})")
+            .update()
+            .await?;
+        db::query!("UPDATE ai_models SET enabled = false WHERE id = {off}")
+            .update()
+            .await
+    })
+    .await?;
+    let ai = Ai::for_workspace(ws_id, None);
+
+    for (own, answer) in [
+        (vec![unpriced], Err(AiError::NoPrice)),
+        (vec![deleted, off, unpriced], Err(AiError::NoPrice)),
+        (vec![unpriced, priced], Ok("Own".to_string())),
+        (vec![off], Ok("Default".to_string())),
+        (vec![deleted], Ok("Default".to_string())),
+    ] {
+        let model_ids = serde_json::to_string(&own).unwrap();
+        with_admin_context(async move || {
+            db::query!(
+                "INSERT INTO ai_task_overrides (id, workspace_id, task, model_ids)
+                 VALUES (gen_random_uuid(), {ws_id}, 'bank_import_classification_structured', {model_ids}::jsonb)
+                 ON CONFLICT (workspace_id, task) DO UPDATE SET model_ids = EXCLUDED.model_ids"
+            )
+            .insert()
+            .await
+        })
+        .await?;
+        let http = client::fake()
+            .with("api.openai.com/*", openai_reply(r#"{"category":"Own"}"#))
+            .with(
+                "api.anthropic.com/*",
+                json!({ "content": [{ "type": "tool_use", "name": "emit_result", "input": { "category": "Default" } }] }),
+            )
+            .prevent_stray_requests();
+        let result = ai.json::<Suggestion>(CATEGORIZE, &suggestion_request()).await?;
+        http.assert_sent_count(usize::from(answer.is_ok()));
+        assert_eq!(result.map(|outcome| outcome.value.category), answer);
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_call_still_names_its_model_and_prompt_after_the_connection_is_deleted(
     app: Application,
 ) -> laravel::Result<()> {

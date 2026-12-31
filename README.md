@@ -229,6 +229,7 @@ How the limits for the AI work:
 
 - Decided: held money counts as used. A call is refused with the day limit when what is final, what calls in progress hold and its own estimate do not fit together. The limit is a promise never to pass the amount, and there is one answer instead of two. The price: near the limit a call can be refused a few minutes before a running call ends and frees room.
 - Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the month) is skipped and the next model is asked, so a cheaper or free model still helps. For one request, a money limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its error is the answer, and a refused model after it changes nothing. The price: the answer can come from a model lower in the list. The monthly cap on requests counts requests, not money, and stops at once.
+- Decided: a job's own models (its task override) are the admin's choice of where its data goes. When that override has models that could be used but all of them lack a price, the job answers `no_price` and no model of the default chain is asked. Inside one chain, a model without a price is skipped for the next model of the same chain, which the admin put there as its fallback. The default chain is used only when the job has no override, or its override names no usable model for a reason other than the price.
 
 #### When a statement read stops at a limit
 

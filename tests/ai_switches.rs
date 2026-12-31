@@ -584,6 +584,73 @@ async fn a_rule_scan_keeps_its_result_when_notes_are_off(app: Application) -> la
 }
 
 #[laravel::test]
+async fn a_statement_stays_with_its_own_model_when_that_model_has_no_price(app: Application) -> laravel::Result<()> {
+    let owner = make_user("switch-own-model").await?;
+    let books = Books::open(&app, &owner, "switch-own-model").await;
+    books.add_models().await?;
+    let connection_id = books.settings().await["connections"][0]["id"].clone();
+    let own = books.model(&connection_id, "own-reader", json!(["vision"])).await;
+    books
+        .put("/tasks/statement_extraction", json!({ "model_ids": [own] }))
+        .await;
+    let queue = queue::fake();
+    let http = client::fake().prevent_stray_requests();
+    let pages = vec![normalize_image(&png(600))?];
+    let queued = StatementReading::start(books.ws_id, owner.id as i64, "november.png", "image/png", pages)
+        .await?
+        .expect("a read");
+    let ws_id = books.ws_id;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL
+             WHERE workspace_id = {ws_id} AND model_id = 'own-reader'"
+        )
+        .update()
+        .await
+    })
+    .await?;
+
+    let job = ExtractStatementJob {
+        workspace_id: ws_id,
+        extraction_id: queued,
+    };
+    job.handle().await?;
+    let (status, _) = StatementReading::find(ws_id, queued).await?.unwrap();
+    assert_eq!(status, ExtractionStatus::Failed);
+    let shown = app
+        .get(format!("/w/switch-own-model/reconciliations/extractions/{queued}"))
+        .acting_as(&owner)
+        .await;
+    shown.assert_status(200);
+    assert_eq!(shown.json()["error"], "no_price");
+
+    let upload = books
+        .post(
+            "/reconciliations/smart-upload",
+            json!({
+                "filename": "december.png",
+                "content_type": "image/png",
+                "data_base64": general_purpose::STANDARD.encode(png(604)),
+                "commit": false,
+            }),
+        )
+        .await;
+    assert_eq!(upload["extraction_id"], Value::Null);
+    assert_eq!(upload["extraction_error"], "no_price");
+    queue.assert_pushed_times::<ExtractStatementJob>(1);
+    http.assert_nothing_sent();
+
+    let settings = books.settings().await;
+    let switches = settings["switches"].as_array().unwrap();
+    let statements = switches.iter().find(|item| item["name"] == "statements").unwrap();
+    assert_eq!(
+        statements["models"],
+        json!({ "first": [], "fallbacks": [], "no_price": true })
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn each_switch_names_the_models_that_its_data_goes_to_now(app: Application) -> laravel::Result<()> {
     let owner = make_user("switch-models").await?;
     let books = Books::open(&app, &owner, "switch-models").await;
