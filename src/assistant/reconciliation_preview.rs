@@ -9,6 +9,7 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::accounting::card_matching::left_out_lines;
 use crate::accounting::reconciliation::{ReconciliationService, round_to_minor_units};
 use crate::assistant::codemode_query::assert_no_sensitive_keys;
 use crate::assistant::draft_preview::{
@@ -194,6 +195,7 @@ struct CandidateJournalLineDetail {
     foreign_credit: Decimal,
     entry_date: Date,
     status: String,
+    is_replaced: bool,
 }
 
 struct ResolvedMatchCandidate {
@@ -511,7 +513,7 @@ async fn resolve_match_candidate(
     let expected_positive = statement_amount > Decimal::from(0);
     let mut matched_signed_sum = Decimal::from(0);
     let mut resolved_lines = Vec::with_capacity(journal_line_ids.len());
-    let left_out = ReconciliationService::left_out_lines(workspace_id, fa_id).await?;
+    let left_out = left_out_lines(workspace_id, fa_id).await?;
 
     for &jl_id in journal_line_ids {
         let jl: Option<CandidateJournalLineDetail> = db::query!(
@@ -527,7 +529,13 @@ async fn resolve_match_candidate(
                     jl.foreign_debit,
                     jl.foreign_credit,
                     jh.entry_date,
-                    jh.status
+                    jh.status,
+                    EXISTS (
+                        SELECT 1 FROM journal_headers successor
+                        WHERE successor.workspace_id = jh.workspace_id
+                          AND successor.replaces_journal_id IN (jh.id, jh.reverses_journal_id)
+                          AND successor.source <> 'system'
+                    ) AS is_replaced
              FROM journal_lines jl
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
              WHERE jl.id = {jl_id} AND jl.workspace_id = {workspace_id}"
@@ -541,7 +549,7 @@ async fn resolve_match_candidate(
         let (Some(entry_number), "posted") = (jl.entry_number, jl.status.as_str()) else {
             return Ok(Err((422, "Only posted journal lines can be reconciled".into())));
         };
-        if left_out.contains(&jl.id) {
+        if jl.is_replaced || left_out.contains(&jl.id) {
             return Ok(Err((
                 422,
                 "This entry was corrected. Match the entry that replaced it.".into(),

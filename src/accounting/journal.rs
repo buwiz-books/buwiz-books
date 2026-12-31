@@ -1608,8 +1608,14 @@ impl JournalService {
                 header: rep_header,
                 lines: rep_lines,
             };
-            ReconciliationService::move_matches_to_replacement(workspace_id, actor_user_id, &orig_lines, &replacement)
-                .await?;
+            ReconciliationService::move_matches_to_replacement(
+                workspace_id,
+                actor_user_id,
+                &orig_lines,
+                Some(&replacement),
+                false,
+            )
+            .await?;
             Some(replacement)
         } else {
             None

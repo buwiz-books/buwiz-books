@@ -904,6 +904,55 @@ async fn an_undo_of_a_closed_month_leaves_two_ordinary_lines(app: Application) -
 }
 
 #[laravel::test(app = crate::testing::create)]
+async fn a_save_after_an_undo_is_one_fix(app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let cost = async || books.between(COSTS, BANK, "1500").await;
+    let saved = books.save(1, vec![cost().await?]).await?[0];
+    let check = books.bank_check("-1500").await?;
+    books.match_bank(&check, saved).await?;
+    books.finish(&check).await?;
+    let next = books.check_after(&check, FEBRUARY).await?;
+
+    for version in [2, 4] {
+        books.save(version, Vec::new()).await?;
+        assert_eq!(books.offered(&app, next).await?.len(), 1);
+        books.save(version + 1, vec![cost().await?]).await?;
+        assert_eq!(books.offered(&app, next).await?, Vec::<String>::new());
+        assert_eq!(books.open_sum(next).await?, amount("0"));
+    }
+    assert_eq!(books.matched(&check).await?, [books.bank_line(saved).await?]);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_cost_that_is_saved_again_on_its_day_stands_in_for_the_old_one(app: Application) -> laravel::Result<()> {
+    app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
+    let books = Carinderia::open("2026-12-05").await?;
+    let owner = books.owner;
+    let cost = async || books.between(COSTS, BANK, "1500").await;
+    let saved = books.save(1, vec![cost().await?]).await?[0];
+    let check = books.bank_check_of(BANK, DECEMBER, "-1500").await?;
+    books.close_december().await?;
+    books.save(2, Vec::new()).await?;
+    books
+        .run(async |id| PeriodCloseService::reopen_period(id, None, "A late receipt", owner).await)
+        .await?;
+
+    let again = books.save(3, vec![cost().await?]).await?[0];
+    let new = books.bank_line(again).await?.to_string();
+    assert_eq!(books.offered(&app, check.id).await?, std::slice::from_ref(&new));
+    assert_eq!(books.open_sum(check.id).await?, amount("-1500"));
+    let next = books.check_after(&check, JANUARY).await?;
+    assert_eq!(books.offered(&app, next).await?, [new]);
+    let refused = books
+        .match_bank(&check, saved)
+        .await
+        .expect_err("the new one stands in");
+    assert!(refused.to_string().contains("This entry was corrected"), "{refused}");
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
 async fn an_undo_of_a_closed_month_keeps_the_match(app: Application) -> laravel::Result<()> {
     app.travel_to("2027-01-18T04:00:00Z".parse::<Timestamp>()?);
     let books = Carinderia::open("2026-12-05").await?;

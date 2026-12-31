@@ -13,6 +13,7 @@ use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::accounting::card_matching::left_out_lines;
 use crate::accounting::reconciliation::{StatementPageImage, round_to_minor_units, statement_line_amount};
 use crate::accounting::reconciliation_smart::AUTO_MATCH_DAYS;
 use crate::accounting::{
@@ -504,6 +505,14 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id AND successor.source <> 'system'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id AND successor.source <> 'system'
+                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
@@ -530,13 +539,21 @@ pub async fn show(
                    AND jh.status = 'posted'
                    AND jh.entry_date <= {end_date}
                    AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id AND successor.source <> 'system'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM journal_headers successor
+                       WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id AND successor.source <> 'system'
+                   )
                  ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
             )
             .select_as()
             .await?
         };
 
-        let left_out = ReconciliationService::left_out_lines(ws_id, fa_id).await?;
+        let left_out = left_out_lines(ws_id, fa_id).await?;
         ledger_rows.retain(|row| !left_out.contains(&row.journal_line_id));
 
         let matched_entries: Vec<MatchedEntryRow> = db::query!(
@@ -1672,6 +1689,14 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id AND successor.source <> 'system'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id AND successor.source <> 'system'
+               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()
@@ -1697,13 +1722,21 @@ async fn load_ledger_candidates_for_reconciliation(
                AND jh.status = 'posted'
                AND jh.entry_date BETWEEN {oldest_date} AND {end_date}
                AND (rm.id IS NULL OR rm.reconciliation_id = {rec_id})
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.id AND successor.source <> 'system'
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM journal_headers successor
+                   WHERE successor.workspace_id = {ws_id} AND successor.replaces_journal_id = jh.reverses_journal_id AND successor.source <> 'system'
+               )
              ORDER BY jh.entry_date ASC, jh.entry_number ASC, jl.line_number ASC"
         )
         .select_as()
         .await?
     };
 
-    let left_out = ReconciliationService::left_out_lines(ws_id, fa_id).await?;
+    let left_out = left_out_lines(ws_id, fa_id).await?;
     Ok(rows
         .into_iter()
         .filter(|row| !left_out.contains(&row.journal_line_id))

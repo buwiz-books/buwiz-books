@@ -132,7 +132,10 @@ pub(crate) async fn show(
 
         standing.dedup_by_key(|line| line.journal_id);
         let mut taken_back_on_their_day = Vec::new();
-        let replaces = standing.first().map(|line| line.journal_id);
+        let replaces = match standing.first() {
+            Some(line) => Some(line.journal_id),
+            None => last_taken_back(workspace_id, record, &name).await?,
+        };
         for entry in standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
             let old = JournalService::get_journal(workspace_id, entry.journal_id).await?;
@@ -166,8 +169,14 @@ pub(crate) async fn show(
             new_entry = Some(entry);
         }
         for old in taken_back_on_their_day {
-            ReconciliationService::move_or_release_matches(workspace_id, actor_user_id, &old.lines, new_entry.as_ref())
-                .await?;
+            ReconciliationService::move_matches_to_replacement(
+                workspace_id,
+                actor_user_id,
+                &old.lines,
+                new_entry.as_ref(),
+                true,
+            )
+            .await?;
         }
     }
 
@@ -230,6 +239,21 @@ async fn standing_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Res
          ORDER BY source.version, source.part, jl.line_number"
     )
     .select_as()
+    .await
+}
+
+/// The last entry of a part for which nothing stands, because an Undo took it back.
+async fn last_taken_back(workspace_id: Uuid, record: &Record<'_>, part: &str) -> laravel::Result<Option<Uuid>> {
+    let (record_type, record_id) = (record.kind, record.id);
+    db::query!(
+        "SELECT journal_id
+         FROM entry_sources
+         WHERE workspace_id = {workspace_id} AND record_type = {record_type} AND record_id = {record_id}
+           AND part = {part} AND NOT takes_back
+         ORDER BY version DESC
+         LIMIT 1"
+    )
+    .scalar()
     .await
 }
 

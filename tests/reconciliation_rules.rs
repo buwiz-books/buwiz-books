@@ -932,99 +932,34 @@ async fn a_reversal_without_a_replacement_can_be_matched(app: Application) -> la
 }
 
 #[laravel::test]
-async fn a_reversal_on_the_same_day_is_left_out_with_its_entry(app: Application) -> laravel::Result<()> {
-    let books = Books::open(&app, "same-day-reversal").await?;
-    let day = "2026-11-05";
-    let cheque = books.post_entry(day, "500").await?;
-    books.amend(&cheque, day, None).await.assert_status(200);
-    let rec = books.start("2026-11-01", "2026-11-30", "1000", "1000").await?;
-    let line = books.add_lines(rec, &[(day, "500")]).await?[0];
-
-    let page = books.get(&format!("reconciliations/{rec}")).await.json();
-    assert_eq!(offered_lines(&page), Vec::<String>::new());
-    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
-    let refused = books.match_line(rec, line, &cheque).await;
-    assert_eq!(refused.status(), 422, "body: {}", refused.text());
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_entry_that_keeps_its_date_stands_in_for_the_one_that_is_reversed_later(
-    app: Application,
-) -> laravel::Result<()> {
-    let books = Books::open(&app, "stands-in").await?;
-    let (day, later) = ("2026-11-05", "2026-12-03");
-    let matched = books.post_entry(day, "500").await?;
-    let rec = books.start("2026-11-01", "2026-11-30", "0", "1000").await?;
-    let lines = books.add_lines(rec, &[(day, "500"), (day, "500")]).await?;
-    books.match_line(rec, lines[0], &matched).await.assert_status(200);
-    books
-        .amend(&matched, later, Some(books.deposit(day, "PHP", None, "500")))
-        .await
-        .assert_status(200);
-
-    let (reversal, replacement) = books.reversal_and_replacement(&matched).await?;
+async fn an_entry_that_is_reversed_later_gives_way_to_its_replacement(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app, "reversed-later").await?;
+    let (day, reversed_on) = ("2026-11-05", "2026-12-03");
+    let rec = books.start("2026-11-01", "2026-11-30", "0", "1500").await?;
     let show = format!("reconciliations/{rec}");
-    let page = books.get(&show).await.json();
-    let new_line = replacement.bank_line_id.to_string();
-    assert_eq!(page["matches"][0]["journal_line_id"], new_line);
-    assert_eq!(offered_lines(&page), std::slice::from_ref(&new_line));
-    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
-    let refused = books.match_line(rec, lines[1], &matched).await;
-    assert_eq!(refused.status(), 422, "body: {}", refused.text());
-    assert!(refused.text().contains("This entry was corrected"));
+    let mut live = Vec::new();
+    for replaced_on in [day, "2026-11-06"] {
+        let deposit = books.post_entry(day, "500").await?;
+        let lines = books.add_lines(rec, &[(day, "500"), (day, "500")]).await?;
+        books.match_line(rec, lines[0], &deposit).await.assert_status(200);
+        let replacement = books.deposit(replaced_on, "PHP", None, "500");
+        books
+            .amend(&deposit, reversed_on, Some(replacement))
+            .await
+            .assert_status(200);
 
-    // Without a match the new entry is the only one that is open.
-    books.unmatch_line(rec, lines[0]).await.assert_status(200);
-    let page = books.get(&show).await.json();
-    assert_eq!(offered_lines(&page), [new_line]);
-    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("500"));
-
-    let december = books.start("2026-12-01", "2026-12-31", "500", "500").await?;
-    let page = books.get(&format!("reconciliations/{december}")).await.json();
-    assert!(!offered_lines(&page).contains(&reversal.bank_line_id.to_string()));
-    Ok(())
-}
-
-#[laravel::test]
-async fn equal_lines_of_a_corrected_entry_stand_in_one_by_one(app: Application) -> laravel::Result<()> {
-    let books = Books::open(&app, "equal-stand-in").await?;
-    let (day, bank, offset) = ("2026-11-05", books.bank_account_id, books.offset_account_id);
-    let draft = books.post_entry(day, "200").await?;
-    let equal_lines = [(bank, "100", "0"), (bank, "100", "0"), (offset, "0", "200")];
-    let (entry, _) = books.amend_to(draft.id, day, &equal_lines).await;
-    let one_left = [(bank, "100", "0"), (bank, "40", "0"), (offset, "0", "140")];
-    let (_, new_lines) = books.amend_to(entry, day, &one_left).await;
-
-    let rec = books.start("2026-11-01", "2026-11-30", "0", "140").await?;
-    let page = books.get(&format!("reconciliations/{rec}")).await.json();
-    let mut offered = offered_lines(&page);
-    offered.sort();
-    let mut open: Vec<String> = new_lines[..2].iter().map(Uuid::to_string).collect();
-    open.sort();
-    assert_eq!(offered, open);
-    assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("140"));
-    Ok(())
-}
-
-#[laravel::test]
-async fn an_entry_that_is_corrected_on_a_later_day_can_be_matched_on_its_own(app: Application) -> laravel::Result<()> {
-    let books = Books::open(&app, "later-correction").await?;
-    let later = "2026-12-03";
-    let deposit = books.post_entry("2026-11-05", "500").await?;
-    let same_amount = books.deposit(later, "PHP", None, "500");
-    books.amend(&deposit, later, Some(same_amount)).await.assert_status(200);
-
-    let november = books.start("2026-11-01", "2026-11-30", "0", "500").await?;
-    let line = books.add_lines(november, &[("2026-11-05", "500")]).await?[0];
-    let page = books.get(&format!("reconciliations/{november}")).await.json();
-    assert_eq!(offered_lines(&page), [deposit.bank_line_id.to_string()]);
-    books.match_line(november, line, &deposit).await.assert_status(200);
-    books.finalize(november).await.assert_status(200);
-
-    let december = books.start("2026-12-01", "2026-12-31", "500", "500").await?;
-    let page = books.get(&format!("reconciliations/{december}")).await.json();
-    assert_eq!(offered_lines(&page), Vec::<String>::new());
+        let (_, replacement) = books.reversal_and_replacement(&deposit).await?;
+        live.push(replacement.bank_line_id.to_string());
+        let page = books.get(&show).await.json();
+        assert_eq!(offered_lines(&page), live);
+        assert_eq!(d(page["uncleared_total"].as_str().unwrap()), d("0"));
+        let refused = books.match_line(rec, lines[1], &deposit).await;
+        assert_eq!(refused.status(), 422, "body: {}", refused.text());
+        assert_eq!(
+            refused.json()["message"],
+            "This entry was corrected. Match the entry that replaced it."
+        );
+    }
     Ok(())
 }
 

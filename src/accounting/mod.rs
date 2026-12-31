@@ -1,6 +1,7 @@
 pub mod accounts_service;
 pub mod bank_reference;
 pub mod business_year;
+pub(crate) mod card_matching;
 pub mod category_activity;
 pub mod category_resolver;
 pub mod classification;
