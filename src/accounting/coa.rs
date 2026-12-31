@@ -835,11 +835,19 @@ fn comparable_name(name: &str) -> String {
     name.trim().replace(['\u{2018}', '\u{2019}'], "'").to_lowercase()
 }
 
-fn is_named_by_a_template(name: &str, number: &str) -> bool {
-    CoaPreset::ALL
-        .into_iter()
-        .flat_map(preset_specs)
-        .any(|s| s.number == number && comparable_name(s.name) == comparable_name(name))
+/// Whether an account on the number of a strict line has a name that any template gives it, or names the VAT of the line.
+fn has_name_for_its_number(account: &ExistingAccountRow) -> bool {
+    let name = comparable_name(&account.name);
+    let names_the_vat = match account.account_number.as_str() {
+        "12000" => name.contains("input vat"),
+        "21100" => name.contains("output vat"),
+        _ => false,
+    };
+    names_the_vat
+        || CoaPreset::ALL
+            .into_iter()
+            .flat_map(preset_specs)
+            .any(|s| s.number == account.account_number && comparable_name(s.name) == name)
 }
 
 fn strict_mappings() -> impl Iterator<Item = &'static MappingSpec> {
@@ -899,7 +907,7 @@ impl LineLinks {
 /// Gives each line of the template its account. A line without one needs a new account.
 ///
 /// Owner's Draw, Input VAT and Output VAT are the strict lines. The first that fits wins: the mapped account; an active
-/// account with the name of the line, on its number first; the one on its number if any template names it so; for
+/// account with the name of the line, on its number first; the one on its number if its name fits the line; for
 /// Owner's Draw the only active account with that subtype. They use no account that another line has by a link.
 ///
 /// Another line uses the account on its number, or else an active one with its name. Only when the account on its number
@@ -923,31 +931,7 @@ fn assign_accounts<'a>(
     let mut strict_accounts = links.strict_accounts.clone();
 
     for spec in strict {
-        let usable: Vec<&ExistingAccountRow> = accounts
-            .iter()
-            .filter(|a| {
-                a.is_active
-                    && a.account_type == spec.account_type
-                    && !links.is_linked_to_another(mappings, spec.number, a.id)
-            })
-            .collect();
-        let named = usable
-            .iter()
-            .copied()
-            .filter(|a| comparable_name(&a.name) == comparable_name(spec.name))
-            .min_by_key(|a| a.account_number != spec.number);
-        let account = match links.mapped.get(spec.number).and_then(|id| account_by_id(*id)) {
-            Some(account) => Some(LineAccount::Linked(account)),
-            None => named
-                .or_else(|| {
-                    usable
-                        .iter()
-                        .copied()
-                        .find(|a| a.account_number == spec.number && is_named_by_a_template(&a.name, spec.number))
-                })
-                .or_else(|| only_owner_draw(spec, specs, accounts).filter(|a| usable.iter().any(|u| u.id == a.id)))
-                .map(LineAccount::Named),
-        };
+        let account = strict_account(spec, specs, mappings, links, accounts);
         if let Some(LineAccount::Linked(a) | LineAccount::Named(a)) = account {
             strict_accounts.insert(spec.number, a.id);
         }
@@ -992,6 +976,42 @@ fn assign_accounts<'a>(
         assigned.extend(account.map(|a| (spec.number, a)));
     }
     assigned
+}
+
+/// The account of a strict line, in the order that `assign_accounts` describes.
+fn strict_account<'a>(
+    spec: &AccountSpec,
+    specs: &[AccountSpec],
+    mappings: &[&MappingSpec],
+    links: &LineLinks,
+    accounts: &'a [ExistingAccountRow],
+) -> Option<LineAccount<'a>> {
+    let usable: Vec<&ExistingAccountRow> = accounts
+        .iter()
+        .filter(|a| {
+            a.is_active
+                && a.account_type == spec.account_type
+                && !links.is_linked_to_another(mappings, spec.number, a.id)
+        })
+        .collect();
+    let named = usable
+        .iter()
+        .copied()
+        .filter(|a| comparable_name(&a.name) == comparable_name(spec.name))
+        .min_by_key(|a| a.account_number != spec.number);
+    let linked = links.mapped.get(spec.number);
+    match linked.and_then(|id| accounts.iter().find(|a| a.id == *id)) {
+        Some(account) => Some(LineAccount::Linked(account)),
+        None => named
+            .or_else(|| {
+                usable
+                    .iter()
+                    .copied()
+                    .find(|a| a.account_number == spec.number && has_name_for_its_number(a))
+            })
+            .or_else(|| only_owner_draw(spec, specs, accounts).filter(|a| usable.iter().any(|u| u.id == a.id)))
+            .map(LineAccount::Named),
+    }
 }
 
 /// For the line Owner's Draw, the only active equity account with that subtype, unless its name is another line.
@@ -1316,6 +1336,27 @@ async fn build_preset_plan(
                 "Cannot set mapping {}:{} because account {} was skipped",
                 mapping.mapping_type, mapping.source_key, mapping.account_number
             ));
+        }
+    }
+
+    // A business without VAT keeps the VAT accounts that it already has, so their mappings are set too.
+    if preset.is_without_vat() {
+        let vat_specs = preset_specs(CoaPreset::PhilippinesSmb);
+        for mapping in strict_mappings().filter(|m| mapped_account(m).is_none()) {
+            let vat_spec = vat_specs
+                .iter()
+                .find(|s| s.number == mapping.account_number && VAT_ACCOUNT_NUMBERS.contains(&s.number));
+            if let Some(LineAccount::Named(account)) =
+                vat_spec.and_then(|s| strict_account(s, &vat_specs, &mappings, &links, &existing_accounts))
+            {
+                resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(account.id));
+                will_map.push(CoaPresetPlannedMap {
+                    mapping_type: mapping.mapping_type.to_string(),
+                    source_key: mapping.source_key.to_string(),
+                    source: "preset".into(),
+                });
+                mappings_to_write.push(mapping);
+            }
         }
     }
 
