@@ -13,6 +13,7 @@ use super::kinds::{Blanks, NeedsBlank};
 use super::shop_save::open_shop;
 use crate::accounting::date_in_timezone;
 use crate::accounting::journal::DoorLine;
+use crate::accounting::ledger_transfer::name_key;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
 
@@ -63,15 +64,15 @@ impl Work for CostSave {
             amount,
             ..
         } = self;
-        let same: Option<i64> = db::query!(
-            "SELECT 1::BIGINT FROM costs
+        let others: Vec<String> = db::query!(
+            "SELECT what FROM costs
              WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'counted'
-               AND total = {amount} AND lower(what) = lower({what})
-             LIMIT 1"
+               AND total = {amount}"
         )
-        .scalar()
+        .select_as()
         .await?;
-        Ok(same.map(|_| format!("{what} {amount} is saved for {day} already. Is this another one?")))
+        let is_same = others.iter().any(|other| name_key(other) == name_key(what));
+        Ok(is_same.then(|| format!("{what} {amount} is saved for {day} already. Is this another one?")))
     }
 
     fn books_on(&self) -> Option<Date> {

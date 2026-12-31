@@ -135,9 +135,9 @@ fn day(text: &str) -> Option<Date> {
 
 /// Decided: signs that nobody sees are left out of names and words, so that two names that look the same are the same.
 /// An accent that was typed as a sign of its own becomes one letter with the letter before it. The price is that an emoji
-/// that is joined from several is shown as its parts, and that a heart can be shown in black. The Arabic, Syriac and Kaithi number signs are format characters
-/// too, but they are seen, so they stay.
-fn without_unseen_signs(text: &str) -> String {
+/// that is joined from several is shown as its parts, and that a heart can be shown in black. The Arabic, Syriac and
+/// Kaithi number signs are format characters too, but they are seen, so they stay.
+pub(crate) fn without_unseen_signs(text: &str) -> String {
     let is_unseen = |sign: char| {
         matches!(
             sign,

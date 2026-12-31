@@ -1313,3 +1313,54 @@ async fn the_look_shows_the_accounts_that_every_shop_needs(app: Application) -> 
     assert_eq!(jen.setup().await?[0], 0);
     Ok(())
 }
+
+#[laravel::test]
+async fn a_stored_name_that_looks_the_same_is_the_same_name(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let theirs = add_location(&jen, "CL", "Cafe\u{301} Luz", true).await?;
+    add_account(&jen, "10900", "G\u{200B}Cash", "asset").await?;
+    add_account(&jen, "10901", "Box  at Home", "asset").await?;
+    let locations = jen.setup().await?[3];
+    let shop_id = jen.save_shop("shop-key-1", shop("Caf\u{E9} Luz")).await;
+    assert_eq!(
+        location_of(shop_id).await?,
+        (theirs, "CL".into(), "Caf\u{E9} Luz".into())
+    );
+    assert_eq!(jen.setup().await?[3], locations);
+    assert_eq!(import_errors(&jen, "Cafe\u{301} luz").await?, json!([]));
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
+    assert_eq!(mapped(&jen, "box_at_home").await?.as_deref(), Some("10901"));
+
+    // The name of a shop, of a drawer and of a place of money.
+    db::query!("UPDATE shops SET name = 'Cafe\u{301}  Luz' WHERE id = {shop_id}")
+        .update()
+        .await?;
+    assert_refused(
+        &jen,
+        shop("Caf\u{E9} Luz"),
+        "There is a shop with the name Caf\u{E9} Luz already.",
+    )
+    .await?;
+    add_account(&jen, "10902", "Drawer Cafe\u{301}  Ana", "asset").await?;
+    forget_role(&jen, "gcash").await?;
+    let id = jen.id;
+    db::query!("UPDATE accounts SET name = 'Phone' WHERE workspace_id = {id} AND account_number = '10900'")
+        .update()
+        .await?;
+    db::query!(
+        "UPDATE financial_accounts SET name = 'GCash\u{FEFF}'
+         WHERE workspace_id = {id} AND account_kind = 'ewallet'"
+    )
+    .update()
+    .await?;
+    jen.save_shop("shop-key-2", shop("Caf\u{E9} Ana")).await;
+    assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
+    let drawers: Vec<String> = places(&jen)
+        .await?
+        .into_iter()
+        .filter(|place| place.5)
+        .map(|place| place.0)
+        .collect();
+    assert_eq!(drawers, ["Cash on Hand", "Drawer Caf\u{E9} Ana 2"]);
+    Ok(())
+}

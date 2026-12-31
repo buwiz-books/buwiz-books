@@ -442,6 +442,37 @@ async fn an_account_with_the_typed_name_comes_first(app: Application) -> laravel
 }
 
 #[laravel::test]
+async fn a_stored_name_that_looks_the_same_is_found(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let id = jen.id;
+    for (key, stored) in [
+        ("cafe-key-1", "Cafe\u{301} Luz"),
+        ("cafe-key-2", "Caf\u{E9}  Luz\u{200B}"),
+    ] {
+        db::query!("UPDATE accounts SET name = {stored} WHERE workspace_id = {id} AND account_number = '60300'")
+            .update()
+            .await?;
+        let day = if key == "cafe-key-1" {
+            "2027-01-18"
+        } else {
+            "2027-01-19"
+        };
+        let cost = with(jen.ice(shop_id).await?, json!({ "what": "caf\u{E9} luz", "day": day }));
+        assert_eq!(jen.act("cost.save", key, cost).await["answer"], "done");
+    }
+    assert_eq!(jen.balance("60300").await?, Decimal::from(180));
+
+    // The same cost again is asked, too.
+    db::query!("UPDATE costs SET what = 'Cafe\u{301}  Luz' WHERE workspace_id = {id}")
+        .update()
+        .await?;
+    let again = with(jen.ice(shop_id).await?, json!({ "what": "Caf\u{E9} Luz" }));
+    let asked = jen.act("cost.save", "cafe-key-3", again).await;
+    assert_eq!(asked["question"], "another_one", "{asked}");
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_broken_body_is_not_an_answer(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let body = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;

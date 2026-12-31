@@ -30,7 +30,7 @@ const WORDS: &[(&[&str], Meaning)] = &[
 /// Decided: a word counts only when it is all that the person wrote, so "water bottles to sell" is not the water bill.
 /// The price is that "market, fish" goes to Operating Expenses. The person sees the account before they save.
 fn meaning(what: &str) -> Option<Meaning> {
-    let what = what.to_lowercase();
+    let what = name_key(what);
     WORDS
         .iter()
         .find(|(words, _)| words.contains(&what.as_str()))

@@ -388,6 +388,51 @@ async fn a_name_that_two_records_share_is_not_guessed(app: Application) {
 }
 
 #[laravel::test]
+async fn a_name_is_found_when_it_looks_the_same(app: Application) -> laravel::Result<()> {
+    let books = Books::open(&app).await;
+    let party = books.party("Jose\u{301}  Santos", "vendor").await;
+    books
+        .create(
+            "dimensions",
+            json!({ "dimension_type": "location", "code": "CL", "name": "Cafe\u{301} Luz\u{200B}" }),
+        )
+        .await;
+    db::query!("UPDATE accounts SET name = 'Rente\u{301}  Expense' WHERE account_number = '60200'")
+        .update()
+        .await?;
+    let names = json!({ "party": "Jos\u{E9} Santos", "location": "caf\u{E9} luz" });
+
+    let rows = json!([bank_row(2, "2026-12-01", names.clone())]);
+    let result = books.bank("commit", "YYYY-MM-DD", &rows).await;
+    assert_eq!(texts(&result["results"][0]["warnings"]), Vec::<&str>::new(), "{result}");
+    let entry = books.journal(&result["results"][0]["journal_id"]).await;
+    assert_eq!(entry["header"]["party_id"], party, "{entry}");
+
+    let mut entries = journal_rows("JE-1", "2026-12-01", names);
+    entries[0]["category_number"] = json!("");
+    entries[0]["category_name"] = json!("Rent\u{E9} expense");
+    let entries = Value::Array(entries);
+    let group = books.journals("validate", "YYYY-MM-DD", &entries).await["groups"][0].clone();
+    assert_eq!(group["valid"], true, "{group}");
+    assert_eq!(group["lines"][0]["account_number"], "60200", "{group}");
+
+    // Two stored names that look the same are not guessed.
+    books
+        .create(
+            "dimensions",
+            json!({ "dimension_type": "location", "code": "CL2", "name": "Caf\u{E9} Luz" }),
+        )
+        .await;
+    let rows = json!([bank_row(3, "2026-12-01", json!({ "location": "Caf\u{E9} Luz" }))]);
+    let preview = books.bank("validate", "YYYY-MM-DD", &rows).await;
+    assert_eq!(
+        texts(&preview["rows"][0]["errors"]),
+        ["Ambiguous location 'Caf\u{E9} Luz': more than one has this name"]
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_category_number_that_no_active_account_has_is_an_error(app: Application) {
     let books = Books::open(&app).await;
     let name = books

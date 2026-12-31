@@ -192,14 +192,13 @@ impl Work for ShopSave {
             None => None,
         };
         let (name, shop_id) = (&self.name, self.shop_id);
-        let same_name: Option<i64> = db::query!(
-            "SELECT 1::BIGINT FROM shops
-             WHERE workspace_id = {workspace_id} AND closed_on IS NULL AND lower(name) = lower({name})
-               AND id IS DISTINCT FROM {shop_id}"
+        let other_names: Vec<String> = db::query!(
+            "SELECT name FROM shops
+             WHERE workspace_id = {workspace_id} AND closed_on IS NULL AND id IS DISTINCT FROM {shop_id}"
         )
-        .scalar()
+        .select_as()
         .await?;
-        if same_name.is_some() {
+        if other_names.iter().any(|other| name_key(other) == name_key(name)) {
             return Err(laravel::Error::msg(format!(
                 "There is a shop with the name {name} already."
             )));

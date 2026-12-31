@@ -20,6 +20,7 @@ use crate::accounting::{
     AccountService, CreateJournalInput, JournalLineInput, JournalService, JournalWithLines, LedgerQueryFilter,
     LedgerReadContext, LedgerReadService, LedgerRowItem, PeriodCloseService, ReportService, TransactionKind,
 };
+use crate::actions::kinds::without_unseen_signs;
 use crate::batch_item;
 use crate::lock_order::{lock_bank_imports, lock_workspace_no_key_update};
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -862,9 +863,15 @@ fn assert_fits_ledger(amount: &Decimal, label: &str) -> Result<(), String> {
 // Lookup caches for import validation / commit
 // ---------------------------------------------------------------------------
 
-/// Names match in any letter case, accented letters included.
+/// The key that every comparison of two names uses on both sides. Names match in any letter case, accented letters
+/// included, and whatever spaces and unseen signs they have.
+///
+/// Decided: two names that look the same are the same name, in the door and in an import. The price is that two stored
+/// names that differ only by such signs are ambiguous for an import, which names neither of them.
 pub(crate) fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
+    let seen = without_unseen_signs(name);
+    let words: Vec<&str> = seen.split_whitespace().collect();
+    words.join(" ").to_lowercase()
 }
 
 /// Finds a record by the name or the id that a CSV row gives.
