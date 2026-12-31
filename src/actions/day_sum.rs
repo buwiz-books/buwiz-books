@@ -20,6 +20,8 @@ pub struct Evening {
     pub i_took: Decimal,
     /// The numbers that were said for places without a drawer, such as GCash.
     pub said: Vec<Said>,
+    /// Sales that were paid into a place without a number of its own.
+    pub paid_into: Vec<Said>,
     pub not_paid: Vec<NotPaid>,
     pub old_debts: Vec<OldDebt>,
     pub other_in: Vec<OtherIn>,
@@ -143,7 +145,7 @@ impl Evening {
     pub fn sum(&self) -> Result<Sum, CanNotBe> {
         let sold_at = self.sold_at()?;
         let not_paid: Decimal = self.not_paid.iter().map(|sale| &sale.amount).sum();
-        let from_the_money = sold_at.iter().map(|sold| &sold.amount).sum::<Decimal>() + not_paid;
+        let from_the_money = sold_at.iter().map(|sold| &sold.amount).sum::<Decimal>() + not_paid + self.paid_into();
         let gap = self.said_total.as_ref().map(|said| said - &from_the_money);
         let sold = self.said_total.clone().unwrap_or_else(|| from_the_money.clone());
         let should_be = match (&self.drawer, &gap) {
@@ -152,6 +154,7 @@ impl Evening {
         };
         let parts = [
             ("sales", self.sales_lines(&sold_at, &sold, gap.as_ref())),
+            ("paid_into", self.paid_into_lines()),
             ("costs", self.costs_lines()),
             (
                 "owner",
@@ -189,7 +192,12 @@ impl Evening {
             .sum()
     }
 
-    /// Money that came into a place without a number of its own is not subtracted anywhere: it is only an entry.
+    fn paid_into(&self) -> Decimal {
+        self.paid_into.iter().map(|paid| &paid.amount).sum()
+    }
+
+    /// Decided: a place has a number of its own when it is the drawer or a number was said for it, and only from such a
+    /// number money that is no sale is taken off. The price is that money into another place is nothing but its entry.
     fn sold_at(&self) -> Result<Vec<Said>, CanNotBe> {
         let drawer = self.drawer.iter().map(|drawer| {
             let from_the_drawer = self.paid_out.iter().filter(|paid| paid.from == DRAWER);
@@ -227,7 +235,14 @@ impl Evening {
         places
             .chain(not_paid)
             .chain(gap)
-            .chain([credit(Role::Sales, sold)])
+            .chain([credit(Role::Sales, &(sold - self.paid_into()))])
+            .collect()
+    }
+
+    fn paid_into_lines(&self) -> Vec<Line> {
+        self.paid_into
+            .iter()
+            .flat_map(|paid| moved(Role::Place(paid.place.clone()), Role::Sales, &paid.amount))
             .collect()
     }
 

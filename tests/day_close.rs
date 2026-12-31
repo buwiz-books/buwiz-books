@@ -585,26 +585,26 @@ async fn yesterday_missing_is_said_first(app: Application) -> laravel::Result<()
 async fn a_missing_day_ends_with_what_the_next_one_began_with(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = without_debts(&app, "carinderia").await?;
     let day = |day: &str, now: &str, stays: &str| json!({ "shop": shop_id, "day": day, "drawer_now": now, "stays_for_tomorrow": stays });
-    jen.done("day.close", "day-key-1", day("2027-01-18", "3,000", "2,700"), json!({}))
-        .await?;
     // Ice of the day between comes out of what the missing day left.
     let ice = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-16" }));
     jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
-    for (stays, answer) in [("2,700", "question"), ("", "question"), ("2,790", "done")] {
+    jen.done("day.close", "day-key-1", day("2027-01-18", "3,000", "2,700"), json!({}))
+        .await?;
+    for (stays, answer) in [("2,610", "question"), ("", "question"), ("2,700", "done")] {
         let given = close(&jen, "day-key-2", day("2027-01-15", "3,500", stays), json!({})).await?;
         assert_eq!(given["answer"], answer, "{given}");
         if answer == "question" {
             assert_eq!(
                 said(&given),
-                "2027-01-18 is saved with 2700 in the drawer in the morning. Write 2790 as what stays for tomorrow."
+                "2027-01-18 is saved with 2610 in the drawer in the morning. Write 2700 as what stays for tomorrow."
             );
         }
     }
-    assert_eq!(jen.balances([DRAWER, SOLD]).await?, [2_700, -1_100]);
+    assert_eq!(jen.balances([DRAWER, SOLD]).await?, [2_700, -1_190]);
     // The next day begins with what stayed, and the first numbers do not count again.
     jen.done("day.close", "day-key-3", day("2027-01-19", "2,800", ""), json!({}))
         .await?;
-    assert_eq!(jen.balances([DRAWER, SOLD]).await?, [2_800, -1_200]);
+    assert_eq!(jen.balances([DRAWER, SOLD]).await?, [2_800, -1_290]);
     Ok(())
 }
 
@@ -894,4 +894,149 @@ async fn undo_of_the_morning_ice_waits_for_the_day(app: Application) -> laravel:
     assert_eq!(jen.undo(&ice, json!({})).await?["answer"], "done");
     assert_eq!(jen.balances([DRAWER, COSTS]).await?, [2_700, 0]);
     jen.assert_the_evenings_fit().await
+}
+
+/// Rule B in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn a_drawer_moves_only_after_the_last_saved_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = without_debts(&app, "carinderia").await?;
+    let cost = async |what: &str, day: &str, from: &str| -> laravel::Result<Value> {
+        let cost = json!({ "what": what, "day": day, "paid_from": jen.place(from).await? });
+        Ok(with(jen.ice(shop_id).await?, cost))
+    };
+    let mut receipts = Vec::new();
+    for (key, day, from) in [
+        ("rice-key-15", "2027-01-15", DRAWER),
+        ("rice-key-16", "2027-01-16", DRAWER),
+        ("rice-key-17", "2027-01-16", BOX),
+        ("rice-key-18", "2027-01-18", DRAWER),
+        ("rice-key-19", "2027-01-19", DRAWER),
+    ] {
+        let answers = json!({ "another_one": true });
+        receipts.push(
+            jen.done("cost.save", key, cost("Rice", day, from).await?, answers)
+                .await?,
+        );
+    }
+    for (key, day) in [("day-key-15", "2027-01-15"), ("day-key-18", "2027-01-18")] {
+        let day = json!({ "shop": shop_id, "day": day, "drawer_now": "2,700" });
+        jen.done("day.close", key, day, json!({})).await?;
+    }
+
+    let later = "A later day is saved. Take the days back first.";
+    let own = "This day is saved. Take the day back, add the cost, and close it again.";
+    for (day, from, why) in [
+        ("2027-01-15", DRAWER, own),
+        ("2027-01-16", DRAWER, later),
+        ("2027-01-18", DRAWER, own),
+        ("2027-01-19", DRAWER, ""),
+        ("2027-01-15", BOX, ""),
+        ("2027-01-16", GCASH, ""),
+        ("2027-01-18", BANK, ""),
+    ] {
+        let key = format!("ice-key-{day}-{from}");
+        let given = jen
+            .press("cost.save", &key, cost("Ice", day, from).await?, json!({}))
+            .await?;
+        assert_eq!(said(&given), why, "{day} {from}: {given}");
+        assert_eq!(given["answer"], if why.is_empty() { "done" } else { "refused" });
+    }
+    let own = "This cost is counted in a saved day. Take the day back first.";
+    for (receipt, why) in receipts.iter().zip([own, later, "", own, ""]) {
+        let given = jen.undo(receipt, json!({})).await?;
+        assert_eq!(said(&given), why, "{given}");
+        assert_eq!(given["answer"], if why.is_empty() { "done" } else { "refused" });
+        jen.assert_the_evenings_fit().await?;
+    }
+    Ok(())
+}
+
+/// Rule E in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn money_into_a_place_without_a_number_is_only_entries(app: Application) -> laravel::Result<()> {
+    for (slug, ben, sold) in [("more", "500", 4_500), ("less", "100", 4_100)] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let start = with(
+            jen.start_of_the_carinderia(shop_id).await?,
+            json!({ "owed_to_us": [{ "person": "Ana", "amount": "300" }] }),
+        );
+        jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+        let bank = jen.place(BANK).await?;
+        let paid = json!([
+            { "person": "Ana", "amount": "300", "place": bank },
+            { "person": "Ben", "amount": ben, "place": bank },
+        ]);
+        let evening = with(
+            jen.evening_of_the_carinderia(shop_id).await?,
+            json!({ "old_debts_paid": paid }),
+        );
+        jen.done(
+            "day.close",
+            "day-key-1",
+            evening,
+            json!({ "owed_before": { "ben": false } }),
+        )
+        .await?;
+        // The drawer, GCash and Dodong are 4,000 of it.
+        assert_eq!(
+            jen.balances([SOLD, BANK, OWED_TO_US]).await?,
+            [-sold, 41_871 + sold, 260],
+            "{slug}"
+        );
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_old_debt_in_a_closed_month_is_asked_first(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
+    let start = with(
+        jen.start_of_the_carinderia(shop_id).await?,
+        json!({ "first_day": "2026-12-20", "owed_to_us": [] }),
+    );
+    jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let yes = json!({ "owed_before": { "tess": true } });
+    let look = json!({
+        "action": "day.close", "version": 1, "repeat_key": "day-look-1", "save": false, "blanks": evening,
+        "answers": yes,
+    });
+    let dates = |look: &Value| -> Vec<(Value, Value)> {
+        let lines = look["lines"].as_array().expect("lines").iter();
+        let lines = lines.filter(|line| line.get("day").is_some());
+        lines
+            .map(|line| (line["day"].clone(), line["tax_day"].clone()))
+            .collect()
+    };
+    let open = jen.knock(&jen.owner, look.clone()).await.json();
+    assert_eq!(dates(&open), vec![(json!("2026-12-20"), Value::Null); 2], "{open}");
+
+    jen.closed_until("2026-12-31").await?;
+    let asked = close(&jen, "day-key-1", evening.clone(), yes.clone()).await?;
+    assert_eq!(asked["question"], "closed_month", "{asked}");
+    assert_eq!(
+        said(&asked),
+        "The books are closed until 2026-12-31. Write this today, 2027-01-20? It still counts for tax on 2026-12-20."
+    );
+    let answers = with(yes, json!({ "write_today": true }));
+    let closed = jen
+        .knock(&jen.owner, with(look, json!({ "answers": answers })))
+        .await
+        .json();
+    assert_eq!(
+        dates(&closed),
+        vec![(json!("2027-01-20"), json!("2026-12-20")); 2],
+        "{closed}"
+    );
+    jen.done("day.close", "day-key-1", evening, answers).await?;
+    let id = jen.id;
+    let written: Option<(String, String)> = db::query!(
+        "SELECT h.entry_date::text, h.tax_day::text FROM entry_sources e
+         JOIN journal_headers h ON h.id = e.journal_id
+         WHERE e.workspace_id = {id} AND e.record_type = 'sale'"
+    )
+    .select_one_as()
+    .await?;
+    assert_eq!(written, Some(("2027-01-20".into(), "2026-12-20".into())));
+    Ok(())
 }

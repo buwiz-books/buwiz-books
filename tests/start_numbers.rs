@@ -7,6 +7,7 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use shop::{Business, shop, with};
@@ -403,82 +404,322 @@ async fn undo_of_the_start_waits_for_saved_days(app: Application) -> laravel::Re
     Ok(())
 }
 
-/// The rows about a saved day in the table "What start.numbers answers" in docs/plans/blueprint/steps/step-1.md.
+const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
+
+/// Rule A in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
 #[laravel::test]
-async fn a_saved_day_stands_on_the_first_numbers(app: Application) -> laravel::Result<()> {
-    let day_18 = "2027-01-18 is saved with 2700 in the drawer in the morning. Take that day back first.";
-    let places = [(BOX, "5,900"), (GCASH, "1"), (BANK, "2")];
-    let [with_2700, with_2800, not_known]: [Vec<(&str, &str)>; 3] =
-        ["2,700", "2,800", ""].map(|drawer| [&[(DRAWER, drawer)], &places[..]].concat());
-    let tess = |amount: &str| json!({ "owed_to_us": [{ "person": "Tess", "amount": amount }] });
-    for (slug, places, changes, answer, why) in [
-        ("other-places", &with_2700, json!({ "we_owe": [] }), "done", ""),
-        ("other-drawer", &with_2800, json!({}), "refused", day_18),
-        ("drawer-not-known", &not_known, json!({}), "refused", day_18),
+async fn under_a_saved_day_only_the_other_places_change(app: Application) -> laravel::Result<()> {
+    let tess = |amount: &str| json!({ "owed_to_us": [{ "person": "tess", "amount": amount }] });
+    let tank = |amount: &str| json!({ "we_owe": [{ "person": "The Carwash", "what": "gas tank", "amount": amount }] });
+    let twice = json!([{ "person": "Tess", "amount": "350" }, { "person": "Tess", "amount": "350" }]);
+    let none = json!({});
+    // The places that are sent, the other changes, whether it is saved, and then the box, GCash and the bank.
+    for (slug, places, changes, others) in [
+        ("nothing", vec![], none.clone(), Some([6_400, 14_669, 45_571])),
+        ("box", vec![(BOX, "5,900")], none.clone(), Some([6_470, 14_669, 45_571])),
         (
-            "earlier-day",
-            &with_2700,
-            json!({ "first_day": "2027-01-15" }),
-            "done",
-            "",
+            "all",
+            vec![(BOX, "1"), (GCASH, "2"), (BANK, "3")],
+            none.clone(),
+            Some([571, 782, 3]),
         ),
+        ("not-known", vec![(BANK, "")], none.clone(), Some([6_400, 14_669, 0])),
         (
-            "later-day",
-            &with_2700,
-            json!({ "first_day": "2027-01-19" }),
-            "refused",
-            "2027-01-18 is saved already. The first day can not be after it.",
+            "same-drawer",
+            vec![(DRAWER, "2,700.00")],
+            none.clone(),
+            Some([6_400, 14_669, 45_571]),
         ),
-        ("tess-owes-what-she-paid", &with_2700, tess("150"), "done", ""),
+        ("other-drawer", vec![(DRAWER, "2,800")], none.clone(), None),
+        ("drawer-not-known", vec![(DRAWER, "")], none.clone(), None),
+        ("earlier-day", vec![], json!({ "first_day": "2027-01-15" }), None),
+        ("later-day", vec![], json!({ "first_day": "2027-01-19" }), None),
+        ("same-tess", vec![(BANK, "3")], tess("350"), Some([6_400, 14_669, 3])),
+        ("tess-owes-what-she-paid", vec![], tess("150"), None),
+        ("tess-not-known", vec![], tess(""), None),
+        ("tess-twice", vec![], json!({ "owed_to_us": twice }), None),
         (
-            "tess-owes-less",
-            &with_2700,
-            tess("149"),
-            "refused",
-            "Tess paid this debt already. Take back the day of the payment first.",
+            "somebody-new",
+            vec![],
+            json!({ "owed_to_us": [{ "person": "Ana", "amount": "1" }] }),
+            None,
         ),
+        ("same-tank", vec![(BANK, "3")], tank("1,150"), Some([6_400, 14_669, 3])),
+        ("other-tank", vec![], tank("1,100"), None),
         (
-            "tess-is-not-there",
-            &with_2700,
-            json!({ "owed_to_us": [] }),
-            "refused",
-            "Tess paid this debt already. Take back the day of the payment first.",
+            "new-deposit",
+            vec![],
+            json!({ "deposits": [{ "person": "Lorna", "amount": "1" }] }),
+            None,
         ),
     ] {
         let (jen, shop_id) = Business::carinderia_with_numbers(&app, slug).await?;
         let evening = jen.evening_of_the_carinderia(shop_id).await?;
         jen.done("day.close", "day-key-1", evening, json!({})).await?;
-        let start = with(
-            jen.start_of_the_carinderia(shop_id).await?,
-            json!({ "places": jen.places(places).await? }),
-        );
+        let change = json!({ "shop": shop_id, "first_day": "2027-01-18", "places": jen.places(&places).await? });
         let given = jen
-            .press("start.numbers", "start-key-2", with(start, changes), json!({}))
+            .press("start.numbers", "start-key-2", with(change, changes), json!({}))
             .await?;
+        match others {
+            Some(others) => {
+                assert_eq!(given["answer"], "done", "{slug}: {given}");
+                assert_eq!(jen.balances([BOX, GCASH, BANK]).await?, others, "{slug}");
+            }
+            None => assert_eq!(given["why"], DAYS_ARE_SAVED, "{slug}: {given}"),
+        }
         assert_eq!(
-            (&given["answer"], given.get("why")),
-            (&json!(answer), (!why.is_empty()).then_some(&json!(why))),
+            jen.balances([DRAWER, OWED_TO_US, WE_OWE]).await?,
+            [2_700, 905, -1_150],
             "{slug}"
         );
     }
+    Ok(())
+}
 
-    // The debt of Tess was written with the day.
-    let (jen, shop_id) = Business::before_the_start(&app, "written", "The Carinderia", json!({})).await?;
-    let start = jen.start_of_the_carinderia(shop_id).await?;
-    let without_her = with(start.clone(), json!({ "owed_to_us": [] }));
-    jen.done("start.numbers", "start-key-1", without_her, json!({})).await?;
+#[laravel::test]
+async fn a_change_that_leaves_lines_out_carries_them_over(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let ana = json!({ "deposits": [{ "person": "Ana", "amount": "" }] });
+    let start = with(jen.start_of_the_carinderia(shop_id).await?, ana);
+    jen.done("start.numbers", "start-key-1", start, json!({})).await?;
     let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    // Kiko can not be chosen any more, and his debt stands.
+    let id = jen.id;
+    db::query!("UPDATE parties SET is_active = FALSE WHERE workspace_id = {id} AND name = 'Kiko'")
+        .update()
+        .await?;
+    for (key, amount) in [("start-key-2", "5,900"), ("start-key-3", "5,910")] {
+        let change = json!({
+            "shop": shop_id, "first_day": "2027-01-18", "places": jen.places(&[(BOX, amount)]).await?,
+            "deposits": [{ "person": "Ana", "amount": "" }],
+        });
+        let answer = jen.press("start.numbers", key, change, json!({})).await?;
+        assert_eq!(answer["answer"], "done", "{answer}");
+    }
+    assert_eq!(
+        jen.balances([DRAWER, BOX, OWED_TO_US, WE_OWE]).await?,
+        [2_700, 6_480, 905, -1_150]
+    );
+    // Without the day the next morning still knows the drawer.
+    assert_eq!(jen.undo(&day, json!({})).await?["answer"], "done");
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    jen.done("day.close", "day-key-2", evening, json!({})).await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_that_came_later_stands_too(app: Application) -> laravel::Result<()> {
+    let without = json!({ "drawer": false, "stays_in_drawer": "" });
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", without).await?;
+    let first = json!({ "shop": shop_id, "day": "2027-01-18", "wallet_in": jen.places(&[(GCASH, "500")]).await? });
+    jen.done("day.close", "day-key-1", first, json!({})).await?;
+    jen.save_shop("shop-key-2", with(shop("The Carinderia"), json!({ "shop": shop_id })))
+        .await;
+    let start = async |first_day: &str, drawer: &str| -> laravel::Result<Value> {
+        let places = jen.places(&[(DRAWER, drawer)]).await?;
+        Ok(json!({ "shop": shop_id, "first_day": first_day, "places": places }))
+    };
+    let later = jen
+        .press(
+            "start.numbers",
+            "start-key-1",
+            start("2027-01-19", "1,000").await?,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(
+        later["why"],
+        "2027-01-18 is saved already. The first day can not be after it."
+    );
     jen.done(
-        "day.close",
-        "day-key-1",
-        evening,
-        json!({ "owed_before": { "tess": true } }),
+        "start.numbers",
+        "start-key-1",
+        start("2027-01-18", "1,000").await?,
+        json!({}),
     )
     .await?;
-    let refused = jen.press("start.numbers", "start-key-2", start, json!({})).await?;
-    assert_eq!(
-        refused["why"],
-        "What Tess owed from before is saved with 2027-01-18 already. Leave Tess out here, or take that day back first."
+    let second = json!({ "shop": shop_id, "day": "2027-01-19", "drawer_now": "1,200" });
+    jen.done("day.close", "day-key-2", second, json!({})).await?;
+    let refused = jen
+        .press(
+            "start.numbers",
+            "start-key-2",
+            start("2027-01-18", "2,000").await?,
+            json!({}),
+        )
+        .await?;
+    assert_eq!(refused["why"], DAYS_ARE_SAVED);
+    assert_eq!(jen.balances([DRAWER]).await?, [1_200]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn first_numbers_after_a_counted_day_leave_the_drawer_out(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let day = json!({ "shop": shop_id, "day": "2027-01-18", "drawer_start": "2,000", "drawer_now": "2,700" });
+    jen.done("day.close", "day-key-1", day, json!({})).await?;
+    for (places, answer) in [
+        ([(DRAWER, "2,000"), (BOX, "10")], "refused"),
+        ([(DRAWER, ""), (BOX, "10")], "done"),
+    ] {
+        let start = json!({
+            "shop": shop_id, "first_day": "2027-01-18", "places": jen.places(&places).await?,
+        });
+        let given = jen.press("start.numbers", "start-key-1", start, json!({})).await?;
+        assert_eq!(given["answer"], answer, "{given}");
+        if answer == "refused" {
+            assert_eq!(given["why"], DAYS_ARE_SAVED);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_that_is_turned_off_keeps_its_first_number(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let off = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+    jen.save_shop("shop-key-2", with(shop("The Carinderia"), off)).await;
+    let cases: [(&str, &[(&str, &str)]); 2] = [
+        ("start-key-2", &[(BOX, "5,900")]),
+        ("start-key-3", &[(BOX, "5,910"), (DRAWER, "2,700")]),
+    ];
+    for (key, places) in cases {
+        let change = with(
+            jen.start_of_the_carinderia(shop_id).await?,
+            json!({ "places": jen.places(places).await? }),
+        );
+        jen.done("start.numbers", key, change, json!({})).await?;
+        assert_eq!(jen.balances([DRAWER]).await?, [2_700]);
+    }
+    assert_eq!(jen.balances([BOX]).await?, [6_480]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_debt_that_was_paid_and_written_again_stands(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let day = |day: &str, paid: &str| {
+        json!({
+            "shop": shop_id, "day": day, "drawer_now": "3,500",
+            "old_debts_paid": [{ "person": "Tess", "amount": paid }],
+        })
+    };
+    jen.done("day.close", "day-key-1", day("2027-01-18", "350"), json!({}))
+        .await?;
+    let second = with(day("2027-01-19", "100"), json!({ "drawer_now": "3,700" }));
+    let asked = jen.press("day.close", "day-key-2", second.clone(), json!({})).await?;
+    let yes = json!({ "owed_before": { asked["person"].as_str().expect("Tess"): true } });
+    jen.done("day.close", "day-key-2", second, yes).await?;
+    let change = with(
+        jen.start_of_the_carinderia(shop_id).await?,
+        json!({
+            "places": jen.places(&[(BOX, "5,900")]).await?,
+            "owed_to_us": [{ "person": "Tess", "amount": "350" }],
+        }),
     );
+    jen.done("start.numbers", "start-key-2", change, json!({})).await?;
+    assert_eq!(jen.balances([BOX, OWED_TO_US]).await?, [5_900, 445]);
+    Ok(())
+}
+
+/// Rule C in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn nothing_is_before_the_first_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    // Without first numbers a cost of any day is saved.
+    for (key, what, day, from) in [
+        ("cost-key-1", "Rice", "2027-01-12", BOX),
+        ("cost-key-2", "Ice", "2027-01-10", DRAWER),
+    ] {
+        let cost = json!({ "what": what, "day": day, "paid_from": jen.place(from).await? });
+        let cost = with(jen.ice(shop_id).await?, cost);
+        jen.done("cost.save", key, cost, json!({})).await?;
+    }
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    let ice = "Ice 90 on 2027-01-10 is before this first day. Pick an earlier first day, or take that back first.";
+    let rice = "Rice 90 on 2027-01-12 is before this first day. Pick an earlier first day, or take that back first.";
+    let bank = jen.places(&[(BANK, "45,571")]).await?;
+    let a_box = jen.places(&[(BOX, "")]).await?;
+    for (changes, why) in [
+        (json!({}), Some(ice)),
+        (json!({ "first_day": "2027-01-11" }), Some(ice)),
+        (json!({ "places": a_box }), Some(rice)),
+        (json!({ "places": bank }), None),
+        (json!({ "first_day": "2027-01-10" }), None),
+    ] {
+        let given = jen
+            .press(
+                "start.numbers",
+                &format!("start-{changes}").replace(['"', ' '], ""),
+                with(start.clone(), changes),
+                json!({}),
+            )
+            .await?;
+        assert_eq!(given.get("why").and_then(Value::as_str), why, "{given}");
+        assert_eq!(given["answer"], if why.is_some() { "refused" } else { "done" });
+    }
+
+    for (key, day, from, answer) in [
+        ("cost-key-3", "2027-01-09", DRAWER, "refused"),
+        ("cost-key-4", "2027-01-09", BANK, "refused"),
+        ("cost-key-5", "2027-01-10", BANK, "done"),
+    ] {
+        let cost = json!({ "what": "Gas", "day": day, "paid_from": jen.place(from).await? });
+        let cost = with(jen.ice(shop_id).await?, cost);
+        let given = jen.press("cost.save", key, cost, json!({})).await?;
+        assert_eq!(given["answer"], answer, "{given}");
+        if answer == "refused" {
+            assert_eq!(given["why"], "This is before the first day of the shop.");
+        }
+    }
+    Ok(())
+}
+
+/// Rule D in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn every_card_of_a_shop_has_the_same_today(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    let ice = jen.ice(shop_id).await?;
+    let evening = json!({ "shop": shop_id, "drawer_start": "2,700", "drawer_now": "2,700" });
+    // 00:40 on January 19 in Manila. The day of the shop ends at four.
+    app.travel_to("2027-01-18T16:40:00Z".parse::<Timestamp>()?);
+    for (action, blanks, name) in [
+        ("start.numbers", &start, "first_day"),
+        ("cost.save", &ice, "day"),
+        ("day.close", &evening, "day"),
+    ] {
+        let on = |day: &str| with(blanks.clone(), json!({ name: day }));
+        let refused = jen.press(action, "a-key-of-19", on("2027-01-19"), json!({})).await?;
+        assert_eq!(refused["why"], "This day is after today.", "{action}: {refused}");
+        jen.done(action, "a-key-of-18", on("2027-01-18"), json!({})).await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_first_number_of_0_is_the_only_one_too(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let start = async |shop_id: Uuid, places: &[(&str, &str)]| -> laravel::Result<Value> {
+        Ok(json!({ "shop": shop_id, "first_day": "2027-01-18", "places": jen.places(places).await? }))
+    };
+    let first = start(shop_id, &[(GCASH, "0")]).await?;
+    jen.done("start.numbers", "start-key-1", first, json!({})).await?;
+    let second = jen.save_shop("shop-key-2", shop("Party Trays")).await;
+    for (amount, answer) in [("500", "refused"), ("0", "refused"), ("", "done")] {
+        let other = start(second, &[(GCASH, amount)]).await?;
+        let given = jen.press("start.numbers", "start-key-2", other, json!({})).await?;
+        assert_eq!(given["answer"], answer, "{given}");
+        if answer == "refused" {
+            let why = "GCash has its first number already, with The Carinderia. Leave it out here.";
+            assert_eq!(given["why"], why);
+        }
+    }
+    let changed = start(shop_id, &[(GCASH, "0"), (BOX, "10")]).await?;
+    jen.done("start.numbers", "start-key-3", changed, json!({})).await?;
+    assert_eq!(jen.balances([BOX, GCASH]).await?, [10, 0]);
     Ok(())
 }

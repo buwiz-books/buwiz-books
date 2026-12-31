@@ -15,6 +15,7 @@ use super::kinds::{Who, name_key};
 use super::receipts::Receipt;
 use crate::accounting::CategoryMappingService;
 use crate::accounting::accounts_service::MappedAccount;
+use crate::accounting::date_in_timezone;
 use crate::lock_order::{lock_financial_account_scopes, lock_party_reference_creation, lock_workspace_no_key_update};
 use crate::models::{Shop, ShopDay, ShopPlace};
 
@@ -34,6 +35,43 @@ pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
         .statement()
         .await?;
     Ok(())
+}
+
+/// The day of a shop at this moment. Until `day_ends_at` it is still the day before.
+///
+/// Decided: every card of a shop takes "today" from here, so that a cost, the first numbers and the closing agree on it
+/// after midnight. The price is that the calendar is a day ahead until the day of the shop ends.
+pub(super) fn shop_today(timezone: &str, shop: &Shop) -> Date {
+    let now = laravel::now().timestamp();
+    let calendar_day = date_in_timezone(now, timezone);
+    // The same time zone as for the calendar day: UTC when the one of the business is unknown.
+    let local = now.in_tz(timezone.trim()).or_else(|_| now.in_tz("UTC"));
+    if local.is_ok_and(|local| local.time() < shop.day_ends_at) {
+        calendar_day.yesterday().unwrap_or(calendar_day)
+    } else {
+        calendar_day
+    }
+}
+
+/// Decided: a drawer moves only after the last saved day, because each saved day stands on what was in it before. The
+/// price is that a forgotten cost takes the days back first. Other places are not in that count.
+pub(super) async fn assert_drawer_is_open(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    day: Date,
+    day_is_saved: &'static str,
+) -> laravel::Result<()> {
+    let saved: Option<Option<Date>> = db::query!(
+        "SELECT MIN(day) FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {day}"
+    )
+    .scalar()
+    .await?;
+    match saved.flatten() {
+        None => Ok(()),
+        Some(saved) if saved == day => Err(laravel::Error::msg(day_is_saved)),
+        Some(_) => Err(laravel::Error::msg("A later day is saved. Take the days back first.")),
+    }
 }
 
 /// Whether this place is a drawer of this shop, so that the evening counts it.
@@ -143,6 +181,17 @@ pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) ->
     Ok(place)
 }
 
+/// A place that the standing first numbers name, also when the shop can not use it any more.
+pub(super) async fn standing_place(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<ShopPlace> {
+    db::query!(
+        "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND id = {place_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("A place of the first numbers is gone"))
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Person {
     pub id: Uuid,
@@ -169,20 +218,39 @@ impl Person {
 /// The people of a business, and those that this save would add.
 pub(super) struct People {
     all: Vec<Person>,
+    /// Those that nobody can choose any more.
+    inactive: Vec<Person>,
 }
 
 impl People {
     pub async fn of(workspace_id: Uuid) -> laravel::Result<Self> {
-        let known: Vec<(Uuid, String)> =
-            db::query!("SELECT id, name FROM parties WHERE workspace_id = {workspace_id} AND is_active")
+        let known: Vec<(Uuid, String, bool)> =
+            db::query!("SELECT id, name, is_active FROM parties WHERE workspace_id = {workspace_id}")
                 .select_as()
                 .await?;
-        let all = known.into_iter().map(|(id, name)| Person {
-            id,
-            name,
-            is_new: false,
-        });
-        Ok(Self { all: all.collect() })
+        let (active, inactive): (Vec<_>, Vec<_>) = known.into_iter().partition(|(.., is_active)| *is_active);
+        let people = |known: Vec<(Uuid, String, bool)>| {
+            let people = known.into_iter().map(|(id, name, _)| Person {
+                id,
+                name,
+                is_new: false,
+            });
+            people.collect()
+        };
+        Ok(Self {
+            all: people(active),
+            inactive: people(inactive),
+        })
+    }
+
+    /// A person whom the standing first numbers name, also when nobody can choose them any more.
+    pub fn standing(&mut self, who: &Who) -> laravel::Result<Person> {
+        if let Who::Known(id) = who
+            && let Some(person) = self.inactive.iter().find(|person| person.id == *id)
+        {
+            return Ok(person.clone());
+        }
+        self.find(who)
     }
 
     /// Decided: a typed name is the person whose name looks the same, by the rule of the door for names, and else a new

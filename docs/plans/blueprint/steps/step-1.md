@@ -306,7 +306,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **When two names are the same.** This is the rule of the door: two names that look the same are the same name. An import keeps its own rule: the same letters in any letter case, without the spaces at the ends. The key of a name: unseen signs left out, NFC, runs of whitespace (the no-break spaces too) to one space, trimmed, lower case, the apostrophes and quotes U+2018 U+2019 U+201A U+201B U+2032 to `'` and U+201C U+201D U+201E U+2033 to `"`, the dashes U+2010 to U+2015 and U+2212 to `-`, and nothing else.
 
-**cost.save blanks.** Shop, day, what, amount, paid from, who got it. The last one may stay empty. The rest waits for step 3, with the photo and the bank: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. Each of them brings its own column then.
+**cost.save blanks.** Shop, day, what, amount, paid from, who got it. The last one may stay empty. The rest waits for step 3, with the photo and the bank: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. Each of them brings its own column then. A cost is not after today, and today is the day of its shop: before day_ends_at it is still the day before.
 
 **Tests**
 
@@ -524,9 +524,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 - A shop has its first numbers once. Another save is a change: it takes the old entry back in full and posts a new one. The same numbers again post nothing.
 - An empty amount is "not known yet". It stays in the receipt, makes no row, no line and no person, and the card lists it. A 0 is a known amount of a place. For a person it is asked again, because nobody owes 0.
-- A place has one first number in the whole business. A place that two shops share stands with the first of them.
+- A place has one first number in the whole business, also when it is 0. A place that two shops share stands with the first of them.
 - All lines are one entry with the part "start", on the first day. Owner's Capital is what remains.
-- The first day of a shop is the first day of its last saved first numbers.
+- The first day of a shop is the first day of its last saved first numbers. The record of the receipt keeps all numbers that stand, also those that a change left out.
 
 **What start.numbers answers**
 
@@ -535,10 +535,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | The first one | done | refused, also with "write it today" |
 | A change | done | asks "write this change today?", and yes writes it today with its own tax day. Refused when the books are closed until today |
 | A day after today, or before the year 2000 | refused | refused |
-| A change after a day of the shop was saved: the first day is after that day | refused | refused |
-| The same: the drawer does not lead to the morning number of the first saved day | refused | refused |
-| The same: a person would have paid more than they owed, or their old debt was written with a day | refused | refused |
-| The same: anything else, such as the box, GCash or a bill | as a change | as a change |
+| A change after a day of the shop was saved | by rule A below | by rule A, and then as a change |
+| The first one after a day of the shop was saved: the first day is after that day, or it has a number for a drawer that was counted already | refused | refused |
+| Something moved in one of its places before the first day | refused, by rule C | refused |
 
 An empty drawer_start takes the number that is known. An empty place is the drawer. stays_for_tomorrow is what stays in the drawer, and the rest goes to the box at home. Empty means that everything stays.
 
@@ -552,17 +551,42 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
 - A shop with a sales account for VAT is refused until sales with VAT are built.
 
-**What a saved day still allows**
+**What a saved day locks**
+
+| Rule | What comes | The answer |
+|---|---|---|
+| A. The first numbers under saved days | another amount of the box, GCash or the bank, or one that is not known | as a change |
+| A | a line that is sent as it stands, or left out | it is carried over, also when the shop has no drawer now |
+| A | another first day, another number of a drawer, another or a new line of a person | "Days are saved with these numbers. Take the days back first, last one first." |
+| B. A drawer moves only after the last saved day | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
+| B | its Undo | "This cost is counted in a saved day. Take the day back first." |
+| B | such a cost, or its Undo, on an open day with a saved day after it | "A later day is saved. Take the days back first." |
+| B | a cost from the box, GCash or the bank, or its Undo | done, as before |
+| C. Nothing before the first day | a cost of the shop before its first day | "This is before the first day of the shop." |
+| C | a cost of a shop without first numbers | done, as before |
+| C | first numbers for a place where something moved before their first day | "Ice 90 on 2027-01-10 is before this first day. Pick an earlier first day, or take that back first." It names the earliest one |
+| D. One today for a shop | a closing, first numbers or a cost after the day of the shop, which ends at day_ends_at | "This day is after today." |
+| E. The number of a place | the place is the drawer, or wallet_in has it | old debts and other money are taken off its number |
+| E | any other place | such money is only its entry. A sale that was paid into it is added to Sold as the part "paid_into" |
+
+**Undo of a day and of the first numbers**
 
 | What comes later | The answer |
 |---|---|
-| A cost of that day from the drawer, or its Undo | refused. Nothing is written |
-| A cost of that day from the box, GCash or the bank, or its Undo | done, as before |
 | Undo of the day | done. All its entries are taken back, the day is open again, and a cost that was saved earlier that day stays |
 | Undo of the day while a later day of the shop is saved | refused: the last day goes first |
 | Undo of the day when somebody has paid a debt of that day, or a debt that it wrote down | refused: that payment goes first |
 | Undo of the day in a closed month | asks "write this today?", as for a cost |
 | Undo of the first numbers | refused while any day of the shop is saved, or when somebody has paid one of these debts. It takes all of them back, also when the receipt was a change |
+
+**Two people at the same moment**
+
+| Who is first | The other one |
+|---|---|
+| A closing | a second closing is refused, with the receipt of the saved day |
+| A closing | a cost from the drawer, or its Undo, is refused by rule B |
+| A closing | a change of the first numbers is answered by rule A: another drawer is refused |
+| A cost from the drawer, its Undo, or a change of the first numbers | the closing asks to look again |
 
 **What day.close answers.** Every answer except done writes nothing. The first row that fits counts.
 
@@ -581,6 +605,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | A place would have sold less than 0, or more stays than was counted | "Check the numbers" |
 | A later day is saved, and it did not begin with what stays | "Check the numbers", with the amount that fits |
 | A gap of 100 or more without an answer | "What happened?" |
+| An old debt from before begins in a closed month | asks "write this today?", as an Undo. The card shows the date of that entry |
 | Anything else | done |
 
 **An old debt that is paid**
@@ -593,7 +618,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | nothing | yes, and the shop has a first day | the debt is written on the first day, and then it is paid |
 | nothing | yes, and the shop has no first day | refused: the first numbers come first |
 | nothing | no, and the place is the drawer or has a number in wallet_in | it is a sale. The money is in the number of that place already |
-| nothing | no, and the place has no number | it is a sale. Its amount is what that place sold |
+| nothing | no, and the place has no number | it is a sale, and all of it is added to Sold |
 
 **Tests of the sum**
 

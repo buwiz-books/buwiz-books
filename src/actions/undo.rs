@@ -10,7 +10,7 @@ use super::books::{self, Record, TakeBackLine};
 use super::cost_save::{self, StandingCost};
 use super::cost_words::CostAccount;
 use super::day_close::{self, StandingDay};
-use super::door::{Plan, Save, Work, Written};
+use super::door::{Plan, Save, Work, Written, write_this_today};
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, Receipt};
 use super::start_numbers::{self, StandingStart};
@@ -165,11 +165,7 @@ impl Plan for UndoPlan {
     fn closed_month(&self) -> Option<String> {
         let closed = self.closed_through?;
         let (moved, _) = self.lines.iter().find(|(line, _)| line.entry_date != line.old_date)?;
-        Some(format!(
-            "The books are closed until {closed}. Write this today, {}? It still counts for tax on {}.",
-            moved.entry_date,
-            moved.tax_day.unwrap_or(moved.entry_date),
-        ))
+        Some(write_this_today(closed, moved.entry_date, moved.tax_day))
     }
 
     async fn write(self, save: &Save) -> laravel::Result<Written> {

@@ -605,6 +605,7 @@ async fn close_again(jen: &Business, mut closing: Value, asked: &Value) -> larav
 }
 
 const DAY_IS_SAVED: &str = "This day is saved. Take the day back, add the cost, and close it again.";
+const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
 const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Take the day back first.";
 
 #[laravel::test]
@@ -726,7 +727,10 @@ async fn first_numbers_and_closing_at_the_same_moment(_app: Application) -> lara
             } else {
                 let (saved, refused) = one_after_the_other(&jen, &mut third, closing, change).await?;
                 assert_eq!(saved["answer"], "done", "{saved}");
-                assert_eq!(refused["answer"], "refused", "{refused}");
+                assert_eq!(
+                    (&refused["answer"], &refused["why"]),
+                    (&json!("refused"), &json!(DAYS_ARE_SAVED))
+                );
                 assert_eq!(jen.balance("40100").await?, Decimal::from(-3_760));
             }
             Ok(())

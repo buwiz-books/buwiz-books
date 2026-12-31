@@ -14,7 +14,7 @@ use super::evening;
 use super::kinds::{Blanks, NeedsBlank, name_key};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
-use crate::accounting::date_in_timezone;
+use super::start_numbers::Start;
 use crate::accounting::journal::DoorLine;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
@@ -63,19 +63,12 @@ impl Work for CostSave {
         lock_financial_account_scope(workspace_id, self.place_id).await
     }
 
-    /// Decided: a saved day takes no more costs from its drawer, because the count of the drawer has them already. The
-    /// price is that a forgotten cost takes the day back first. A cost from another place is not in that count.
     async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
-        if evening::is_drawer_of(workspace_id, self.place_id, self.shop_id).await?
-            && evening::saved_day(workspace_id, self.shop_id, self.day)
-                .await?
-                .is_some()
-        {
-            return Err(laravel::Error::msg(
-                "This day is saved. Take the day back, add the cost, and close it again.",
-            ));
+        if !evening::is_drawer_of(workspace_id, self.place_id, self.shop_id).await? {
+            return Ok(());
         }
-        Ok(())
+        let day_is_saved = "This day is saved. Take the day back, add the cost, and close it again.";
+        evening::assert_drawer_is_open(workspace_id, self.shop_id, self.day, day_is_saved).await
     }
 
     /// Decided: the same shop, day, words and amount make the same cost, whatever place or person it names, because a
@@ -109,9 +102,10 @@ impl Work for CostSave {
                 .select_one_as()
                 .await?;
         let (currency, timezone) = business.ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
-        // Decided: a cost is on a day that has come, by the clock of the business, because a day ahead is a typing
-        // mistake that no closed month catches. The price is that a cost paid ahead is saved on the day it was paid.
-        if self.day > date_in_timezone(laravel::now().timestamp(), &timezone) {
+        let shop = open_shop(workspace_id, self.shop_id).await?;
+        // Decided: a cost is on a day of the shop that has come, because a day ahead is a typing mistake that no closed
+        // month catches. The price is that a cost paid ahead is saved on the day it was paid.
+        if self.day > evening::shop_today(&timezone, &shop) {
             return Err(laravel::Error::msg("This day is after today."));
         }
         // Decided: a day before the year 2000 is a typing mistake in the year. The price is that a cost from before then is
@@ -119,7 +113,14 @@ impl Work for CostSave {
         if self.day < FIRST_DAY {
             return Err(laravel::Error::msg("This day is too long ago. Check the year."));
         }
-        let shop = open_shop(workspace_id, self.shop_id).await?;
+        // Decided: nothing is written before the first day of a shop, because the first numbers have it already. The price
+        // is that an older cost needs an earlier first day. A shop without first numbers takes it.
+        if Start::of(workspace_id, shop.id)
+            .await?
+            .is_some_and(|start| self.day < start.first_day)
+        {
+            return Err(laravel::Error::msg("This is before the first day of the shop."));
+        }
         let place_id = self.place_id;
         let place: ShopPlace = db::query!(
             "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
@@ -338,12 +339,9 @@ impl StandingCost {
                 "Something newer changed this cost. Take that back first.",
             ));
         }
-        if let Some((shop_id, day)) = day_of_the_drawer(workspace_id, id).await?
-            && evening::saved_day(workspace_id, shop_id, day).await?.is_some()
-        {
-            return Err(laravel::Error::msg(
-                "This cost is counted in a saved day. Take the day back first.",
-            ));
+        if let Some((shop_id, day)) = day_of_the_drawer(workspace_id, id).await? {
+            let day_is_saved = "This cost is counted in a saved day. Take the day back first.";
+            evening::assert_drawer_is_open(workspace_id, shop_id, day, day_is_saved).await?;
         }
         Ok(cost)
     }

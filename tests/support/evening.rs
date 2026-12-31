@@ -79,7 +79,8 @@ impl Business {
     /// - the money lines of a place, the open debts of a person, the bills, the sales and the costs that count are the
     ///   same as in the books;
     /// - a saved day has one total and a day that is not saved has none;
-    /// - a counted drawer ends with what was counted, or with what stays.
+    /// - a counted drawer ends with what was counted, or with what stays;
+    /// - the account of a drawer holds what the last saved day says stays, or else the first number, and what moved since.
     pub async fn assert_the_evenings_fit(&self) -> laravel::Result<()> {
         assert_eq!(misfits().await?, []);
         let id = self.id;
@@ -161,6 +162,55 @@ impl Business {
             if state == "saved" {
                 assert_eq!(moved_to, ends_with, "the drawer of {day}");
             }
+        }
+        self.assert_the_drawers_hold_what_stays().await
+    }
+
+    /// A drawer that has no first number begins with what was typed on its first saved day. That amount is not in the books,
+    /// so it is taken off.
+    async fn assert_the_drawers_hold_what_stays(&self) -> laravel::Result<()> {
+        let id = self.id;
+        let drawers: Vec<(String, Decimal, Decimal)> = db::query!(
+            "WITH moved AS (
+                 SELECT place_id, day, why, CASE direction WHEN 'in' THEN amount ELSE -amount END AS amount
+                 FROM money_lines WHERE workspace_id = {id} AND state = 'counted'
+             ),
+             counted AS (
+                 SELECT p.id, p.name, p.account_id, last.day AS last_day, last.stays, first.day AS first_day,
+                        first.start_amount
+                 FROM financial_accounts p
+                 LEFT JOIN LATERAL (
+                     SELECT day, COALESCE(stays_for_tomorrow, counted_amount) AS stays FROM shop_days
+                     WHERE shop_id = p.shop_id AND state = 'saved' AND counted_amount IS NOT NULL
+                     ORDER BY day DESC LIMIT 1
+                 ) last ON TRUE
+                 LEFT JOIN LATERAL (
+                     SELECT day, start_amount FROM shop_days
+                     WHERE shop_id = p.shop_id AND state = 'saved' AND counted_amount IS NOT NULL
+                     ORDER BY day LIMIT 1
+                 ) first ON TRUE
+                 WHERE p.workspace_id = {id} AND p.shop_id IS NOT NULL
+             )
+             SELECT c.name,
+                    (SELECT COALESCE(SUM(l.debit - l.credit), 0) FROM journal_lines l
+                     JOIN journal_headers h ON h.id = l.journal_header_id AND h.status = 'posted'
+                     WHERE l.account_id = c.account_id),
+                    CASE WHEN c.last_day IS NULL
+                    THEN (SELECT COALESCE(SUM(amount), 0) FROM moved WHERE place_id = c.id)
+                    ELSE c.stays
+                         + (SELECT COALESCE(SUM(amount), 0) FROM moved
+                            WHERE place_id = c.id AND why <> 'start' AND day > c.last_day)
+                         - CASE WHEN EXISTS (SELECT 1 FROM moved WHERE place_id = c.id AND why = 'start') THEN 0
+                           ELSE c.start_amount - (
+                               SELECT COALESCE(SUM(amount), 0) FROM moved WHERE place_id = c.id AND day < c.first_day
+                           ) END
+                    END
+             FROM counted c"
+        )
+        .select_as()
+        .await?;
+        for (name, in_the_books, stays) in drawers {
+            assert_eq!(in_the_books, stays, "{name} in the books and by the days");
         }
         Ok(())
     }

@@ -257,6 +257,14 @@ pub(crate) fn closed_month(closed: Date) -> String {
     format!("The books are closed until {closed}. Choose a later day, or ask the person who closed them.")
 }
 
+/// The question for an entry whose own day is in a closed month.
+pub(crate) fn write_this_today(closed: Date, today: Date, tax_day: Option<Date>) -> String {
+    format!(
+        "The books are closed until {closed}. Write this today, {today}? It still counts for tax on {}.",
+        tax_day.unwrap_or(today),
+    )
+}
+
 async fn open<W: Work>(
     workspace_id: Uuid,
     actor_user_id: i64,

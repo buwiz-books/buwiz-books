@@ -738,9 +738,9 @@ async fn a_day_after_today_is_refused(app: Application) -> laravel::Result<()> {
     db::query!("UPDATE workspaces SET timezone = 'Asia/Manila' WHERE id = {id}")
         .update()
         .await?;
-    // It is January 21 in Manila already.
+    // It is one o'clock on January 21 in Manila, and the day of the shop ends at four.
     app.travel_to("2027-01-20T17:00:00Z".parse::<Timestamp>()?);
-    for day in ["2028-01-18", "2027-01-22"] {
+    for day in ["2028-01-18", "2027-01-21"] {
         let ahead = with(jen.ice(shop_id).await?, json!({ "day": day }));
         let mut body = jen.seen("cost.save", "ice-key-1", ahead).await;
         for save in [false, true] {
@@ -751,7 +751,10 @@ async fn a_day_after_today_is_refused(app: Application) -> laravel::Result<()> {
         }
     }
     assert_eq!(jen.rows().await?, NOTHING);
-    let today = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-21" }));
+    let today = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-20" }));
     assert_eq!(jen.act("cost.save", "ice-key-1", today).await["answer"], "done");
+    app.travel_to("2027-01-20T20:00:00Z".parse::<Timestamp>()?);
+    let next = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-21" }));
+    assert_eq!(jen.act("cost.save", "ice-key-2", next).await["answer"], "done");
     Ok(())
 }

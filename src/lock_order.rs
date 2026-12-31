@@ -102,10 +102,12 @@
 //! action-key token of its receipt, whose ID is its repeat key. An Undo of a cost takes then the row of the shop day,
 //! as above, the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5 workspace row `FOR
 //! SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes the token of its
-//! own key and only reads, so it does not wait for the Undo. No other writer takes the row of a cost that is saved. A
-//! look at the door writes nothing and takes no lock on the workspace row, no token and no exclusive lock. A look of a
-//! cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then the row
-//! of its income account `FOR SHARE`.
+//! own key and only reads, so it does not wait for the Undo. An Undo of a day marks the costs that were saved with that
+//! day, and a change or an Undo of the first numbers marks the old bills, while they hold the row of the shop. Such a
+//! cost has no receipt of its own, so no Undo of a cost waits for it. No other writer takes the row of a cost that is
+//! saved. A look at the door writes nothing and takes no lock on the workspace row, no token and no exclusive lock. A
+//! look of a cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then
+//! the row of its income account `FOR SHARE`.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`
 //! right after the level-0 guard, before it looks for a read to reuse and inserts a new one. Three

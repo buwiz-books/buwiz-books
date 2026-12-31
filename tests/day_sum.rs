@@ -207,6 +207,33 @@ fn an_old_debt_paid_into_the_bank_is_no_sale() {
 }
 
 #[test]
+fn a_sale_paid_into_a_place_without_a_number_counts_in_full() {
+    // Ana pays what she owed, and Ben owed nothing.
+    for ben in [500, 100] {
+        let mut evening = Evening {
+            old_debts: old_debt("Ana", BANK, 300),
+            paid_into: said(BANK, ben),
+            ..the_evening_of_the_software()
+        };
+        let sum = evening.sum().expect("a sum");
+        assert_eq!(sum.sold, pesos(5_000 + ben));
+        assert_eq!(sum.sold_at, said(GCASH, 5_000));
+        assert_eq!(names(&sum), ["sales", "paid_into", "old_debts"]);
+        assert_eq!(lines(&sum, "sales"), [(place(GCASH), 5_000), (Role::Sales, -5_000)]);
+        assert_eq!(lines(&sum, "paid_into"), [(place(BANK), ben), (Role::Sales, -ben)]);
+        assert_eq!(lines(&sum, "old_debts"), [(place(BANK), 300), (owes("Ana"), -300)]);
+
+        // It is a part of the money that a sheet is compared with.
+        evening.said_total = Some(pesos(5_000 + ben + 40));
+        let sum = evening.sum().expect("a sum");
+        assert_eq!((sum.sold, sum.gap), (pesos(5_040 + ben), Some(pesos(40))));
+        let sales = sum.parts.iter().flat_map(|part| &part.lines);
+        let sales = sales.filter(|line| line.role == Role::Sales).map(|line| &line.amount);
+        assert_eq!(sales.sum::<Decimal>(), pesos(-5_040 - ben));
+    }
+}
+
+#[test]
 fn a_cost_paid_from_the_box_is_not_added_back() {
     let evening = Evening {
         drawer: drawer(2_700, 4_770),

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
-use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
@@ -14,7 +13,7 @@ use super::cost_words::{CostAccount, account_for};
 use super::day_sum::{
     BOX_AT_HOME, CanNotBe, DRAWER, Drawer, Evening, MoneyIn, NotPaid, OldDebt, OtherIn, PaidOut, Role, Said, Sum,
 };
-use super::door::{Answer, Answers, Plan, Question, Save, Work, Written};
+use super::door::{Answer, Answers, Plan, Question, Save, Work, Written, write_this_today};
 use super::evening::{
     self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, debt_moves,
     least_owed_from, moved_in_place, saved_record,
@@ -23,8 +22,8 @@ use super::kinds::{Blanks, Filled, Kind, NeedsBlank, Who, name_key};
 use super::receipts::{self, Receipt};
 use super::shop_save::open_shop;
 use super::start_numbers::Start;
+use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
-use crate::accounting::date_in_timezone;
 use crate::accounting::journal::DoorLine;
 use crate::models::{Account, Shop, ShopPlace};
 
@@ -92,18 +91,6 @@ impl WhyIn {
             Self::OwnerPut => None,
             Self::Deposit(who) | Self::Borrowed(who) => Some(who),
         }
-    }
-}
-
-/// The day of a shop at this moment. Until `day_ends_at` it is still the day before.
-fn shop_day(now: Timestamp, timezone: &str, shop: &Shop) -> Date {
-    let calendar_day = date_in_timezone(now, timezone);
-    // The same time zone as for the calendar day: UTC when the one of the business is unknown.
-    let local = now.in_tz(timezone.trim()).or_else(|_| now.in_tz("UTC"));
-    if local.is_ok_and(|local| local.time() < shop.day_ends_at) {
-        calendar_day.yesterday().unwrap_or(calendar_day)
-    } else {
-        calendar_day
     }
 }
 
@@ -274,7 +261,7 @@ impl Work for DayClose {
     async fn plan(self, workspace_id: Uuid) -> laravel::Result<DayPlan> {
         let (currency, timezone) = evening::business(workspace_id).await?;
         let shop = open_shop(workspace_id, self.shop_id).await?;
-        if self.day > shop_day(laravel::now().timestamp(), &timezone, &shop) {
+        if self.day > evening::shop_today(&timezone, &shop) {
             return Err(laravel::Error::msg("This day is after today."));
         }
         if self.day < FIRST_DAY {
@@ -345,8 +332,8 @@ impl Work for DayClose {
                 place: places.key_or_drawer("old_debts_paid", *place).await?,
             });
         }
-        let owed_from_before = self
-            .owed_from_before(workspace_id, start.as_ref(), &mut old_debts, &mut said)
+        let (owed_from_before, paid_into) = self
+            .owed_from_before(workspace_id, start.as_ref(), &mut old_debts, &said)
             .await?;
 
         let evening = Evening {
@@ -355,6 +342,7 @@ impl Work for DayClose {
             paid_out: costs.iter().map(PlannedCost::for_the_sum).collect(),
             i_took: self.i_took.clone().unwrap_or_default(),
             said,
+            paid_into: paid_into.clone(),
             not_paid: not_paid
                 .iter()
                 .map(|(person, amount)| NotPaid {
@@ -402,10 +390,17 @@ impl Work for DayClose {
                     account,
                     person,
                     amount: line.amount.clone(),
+                    on_another_day: None,
                 });
             }
         }
-        for (person, _, amount) in &owed_from_before {
+        let closed_through = PeriodCloseService::closed_through(workspace_id).await?;
+        let mut closed_month = None;
+        for (person, first_day, amount) in &owed_from_before {
+            let (entry_date, tax_day) = books::written_on(workspace_id, *first_day).await?;
+            if let Some(closed) = closed_through.filter(|closed| first_day <= closed) {
+                closed_month = Some(write_this_today(closed, entry_date, tax_day));
+            }
             for (source_key, person, amount) in [
                 ("accounts_receivable", Some(person.clone()), amount.clone()),
                 ("owner_equity", None, -amount),
@@ -415,6 +410,7 @@ impl Work for DayClose {
                     account: LineAccount::mapped(workspace_id, source_key).await?,
                     person,
                     amount,
+                    on_another_day: (entry_date != self.day).then_some((entry_date, tax_day)),
                 });
             }
         }
@@ -435,8 +431,10 @@ impl Work for DayClose {
             old_debts,
             owed_from_before,
             other_in,
+            paid_into,
             sum,
             gap_answer,
+            closed_month,
             lines,
         })
     }
@@ -704,14 +702,15 @@ impl DayClose {
 
     /// Looks at every person who paid an old debt, by the table "An old debt that is paid" in
     /// docs/plans/blueprint/steps/step-1.md. It gives the debts that begin on the first day of the shop. A line that is no
-    /// old debt is taken out of `old_debts`, and its money becomes a sale of the place.
+    /// old debt is taken out of `old_debts`. Its money is in the number of its place already, or else it is given back as
+    /// a sale that was paid into that place.
     async fn owed_from_before(
         &self,
         workspace_id: Uuid,
         start: Option<&Start>,
         old_debts: &mut Vec<PlannedDebt>,
-        said: &mut Vec<Said>,
-    ) -> laravel::Result<Vec<(Person, Date, Decimal)>> {
+        said: &[Said],
+    ) -> laravel::Result<(Vec<(Person, Date, Decimal)>, Vec<Said>)> {
         let mut paid: Vec<(Person, Decimal)> = Vec::new();
         for debt in old_debts.iter() {
             match paid.iter_mut().find(|(person, _)| person.id == debt.person.id) {
@@ -751,23 +750,18 @@ impl DayClose {
                 }
             }
         }
-        let counted: BTreeSet<String> = said
-            .iter()
-            .map(|said| said.place.clone())
-            .chain([DRAWER.into()])
+        let no_debts: Vec<PlannedDebt> = old_debts
+            .extract_if(.., |debt| no_debts.contains(&debt.person.id))
             .collect();
-        for debt in old_debts.extract_if(.., |debt| no_debts.contains(&debt.person.id)) {
-            if !counted.contains(&debt.place) {
-                match said.iter_mut().find(|said| said.place == debt.place) {
-                    Some(said) => said.amount += &debt.amount,
-                    None => said.push(Said {
-                        place: debt.place,
-                        amount: debt.amount,
-                    }),
-                }
-            }
-        }
-        Ok(from_before)
+        let has_its_own_number = |place: &str| place == DRAWER || said.iter().any(|said| said.place == place);
+        let paid_into = no_debts
+            .into_iter()
+            .filter(|debt| !has_its_own_number(&debt.place))
+            .map(|debt| Said {
+                place: debt.place,
+                amount: debt.amount,
+            });
+        Ok((from_before, paid_into.collect()))
     }
 
     /// Decided: the answer to the gap is a few words, which stay with the day, because a yes alone would explain nothing
@@ -863,6 +857,19 @@ struct DayLine {
     account: LineAccount,
     person: Option<Person>,
     amount: Decimal,
+    /// The date and the tax day of its entry, when that is not written on the day that is closed.
+    on_another_day: Option<(Date, Option<Date>)>,
+}
+
+impl DayLine {
+    fn shown(&self) -> Value {
+        let mut shown = self.account.shown(self.part, self.person.as_ref(), &self.amount);
+        if let Some((day, tax_day)) = self.on_another_day {
+            shown["day"] = json!(day);
+            shown["tax_day"] = json!(tax_day);
+        }
+        shown
+    }
 }
 
 pub(crate) struct DayPlan {
@@ -881,8 +888,10 @@ pub(crate) struct DayPlan {
     other_in: Vec<PlannedMoneyIn>,
     i_took: Decimal,
     said_total: Option<Decimal>,
+    paid_into: Vec<Said>,
     sum: Sum,
     gap_answer: Option<String>,
+    closed_month: Option<String>,
     open_days_before: Vec<Date>,
     lines: Vec<DayLine>,
 }
@@ -1113,7 +1122,7 @@ impl DayPlan {
     }
 
     async fn write_money(&self, save: &Save, day: &DayRow, total_id: Uuid) -> laravel::Result<()> {
-        for sold in &self.sum.sold_at {
+        for sold in self.sum.sold_at.iter().chain(&self.paid_into) {
             let sale = Moved {
                 sale_id: Some(total_id),
                 ..Moved::into(&sold.place, &sold.amount, "sale")
@@ -1174,11 +1183,7 @@ impl DayPlan {
 
 impl Plan for DayPlan {
     fn shown(&self) -> Value {
-        let lines: Vec<Value> = self
-            .lines
-            .iter()
-            .map(|line| line.account.shown(line.part, line.person.as_ref(), &line.amount))
-            .collect();
+        let lines: Vec<Value> = self.lines.iter().map(DayLine::shown).collect();
         let saved_earlier: Vec<Value> = self
             .saved_earlier
             .iter()
@@ -1199,8 +1204,10 @@ impl Plan for DayPlan {
         })
     }
 
+    /// Decided: a debt from before is asked like an Undo when its first day is in a closed month, because the day that is
+    /// closed is not in it. The price is that the month of today shows the old debt.
     fn closed_month(&self) -> Option<String> {
-        None
+        self.closed_month.clone()
     }
 
     async fn write(self, save: &Save) -> laravel::Result<Written> {
