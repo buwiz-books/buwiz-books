@@ -152,6 +152,57 @@ pub struct AmendJournalResult {
     pub replacement: Option<JournalWithLines>,
 }
 
+/// One line of an entry that the app books for a card, at one place. A debit is above zero, a credit below.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DoorLine {
+    pub account_id: Uuid,
+    pub party_id: Option<Uuid>,
+    pub tax_code_id: Option<Uuid>,
+    pub location_id: Option<Uuid>,
+    pub amount: Decimal,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct DoorEntryInput {
+    pub entry_date: Date,
+    /// The day that counts for tax, when it is not the entry date.
+    pub tax_day: Option<Date>,
+    pub description: String,
+    /// The entry that this one is posted instead of.
+    pub replaces: Option<Uuid>,
+    pub lines: Vec<DoorLine>,
+}
+
+/// What an entry has from its first moment besides its input.
+struct EntryOrigin {
+    source: &'static str,
+    tax_day: Option<Date>,
+    reverses: Option<Uuid>,
+    replaces: Option<Uuid>,
+}
+
+impl EntryOrigin {
+    fn of(source: &'static str) -> Self {
+        Self {
+            source,
+            tax_day: None,
+            reverses: None,
+            replaces: None,
+        }
+    }
+}
+
+/// The header of an entry whose values are checked.
+struct NewEntry {
+    entry_date: Date,
+    kind: TransactionKind,
+    description: String,
+    reference: Option<String>,
+    currency: String,
+    party_id: Option<Uuid>,
+    idempotency_key: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 struct ResolvedLine {
     account_id: Uuid,
@@ -165,6 +216,7 @@ struct ResolvedLine {
     party_id: Option<Uuid>,
     tax_code_id: Option<Uuid>,
     dimension_id: Option<Uuid>,
+    location_dimension_id: Option<Uuid>,
 }
 
 #[derive(laravel::db::FromRow)]
@@ -355,7 +407,8 @@ impl JournalService {
             actor_user_id,
             input,
             post_immediately,
-            "manual",
+            EntryOrigin::of("manual"),
+            &[],
         )
         .await
     }
@@ -402,7 +455,8 @@ impl JournalService {
             actor_user_id,
             input,
             post_immediately,
-            "import",
+            EntryOrigin::of("import"),
+            &[],
         )
         .await
     }
@@ -424,9 +478,168 @@ impl JournalService {
             actor_user_id,
             input,
             post_immediately,
-            "import",
+            EntryOrigin::of("import"),
+            &[],
         )
         .await
+    }
+
+    /// Posts one entry for a card, in the currency of the business. Once it is posted, only the entry that takes it
+    /// back can still be named on it, by [`Self::take_back_door_entry`]. As in an amendment, it takes over the bank
+    /// matches of the entry that it replaces. The caller has locked that entry and taken it back.
+    /// Must be called inside `with_workspace_context`.
+    pub(crate) async fn create_door_entry(
+        workspace_id: Uuid,
+        functional_currency: &str,
+        actor_user_id: i64,
+        input: DoorEntryInput,
+    ) -> laravel::Result<JournalWithLines> {
+        assert_operational_write_allowed(workspace_id).await?;
+        let locations: Vec<Option<Uuid>> = input.lines.iter().map(|line| line.location_id).collect();
+        for location_id in locations.iter().flatten().collect::<HashSet<_>>() {
+            let exists: Option<i64> = db::query!(
+                "SELECT 1::BIGINT FROM dimensions
+                 WHERE workspace_id = {workspace_id} AND id = {location_id} AND dimension_type = 'location'"
+            )
+            .scalar()
+            .await?;
+            if exists.is_none() {
+                return Err(laravel::Error::msg("A place of this entry is not in this business"));
+            }
+        }
+
+        let zero = Decimal::from(0_i64);
+        let lines = input
+            .lines
+            .into_iter()
+            .map(|line| {
+                let (debit, credit) = if line.amount > zero {
+                    (line.amount, zero.clone())
+                } else {
+                    (zero.clone(), line.amount.abs())
+                };
+                JournalLineInput {
+                    account_id: line.account_id,
+                    description: None,
+                    debit,
+                    credit,
+                    party_id: line.party_id,
+                    tax_code_id: line.tax_code_id,
+                    dimension_id: None,
+                }
+            })
+            .collect();
+        let entry = Self::create_journal_with_source(
+            workspace_id,
+            functional_currency,
+            actor_user_id,
+            CreateJournalInput {
+                entry_date: input.entry_date,
+                transaction_type: TransactionKind::Journal,
+                description: input.description,
+                reference: None,
+                currency_code: functional_currency.to_string(),
+                exchange_rate: None,
+                party_id: None,
+                idempotency_key: None,
+                lines,
+            },
+            true,
+            EntryOrigin {
+                source: "system",
+                tax_day: input.tax_day,
+                reverses: None,
+                replaces: input.replaces,
+            },
+            &locations,
+        )
+        .await?;
+        if let Some(original_id) = input.replaces {
+            let original_lines = Self::fetch_lines(original_id).await?;
+            ReconciliationService::move_matches_to_replacement(workspace_id, actor_user_id, &original_lines, &entry)
+                .await?;
+        }
+        Ok(entry)
+    }
+
+    /// Posts the exact opposite of an entry of a card, and names each on the other. The accounts of its lines may be
+    /// inactive by now.
+    /// Must be called inside `with_workspace_context`.
+    pub(crate) async fn take_back_door_entry(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        journal_id: Uuid,
+        entry_date: Date,
+        tax_day: Option<Date>,
+    ) -> laravel::Result<JournalWithLines> {
+        assert_operational_write_allowed(workspace_id).await?;
+        PeriodCloseService::assert_date_open(workspace_id, entry_date).await?;
+        Self::assert_not_in_finalized_reconciliation(journal_id).await?;
+        let original = Self::get_journal(workspace_id, journal_id).await?;
+        let locations = Self::load_line_locations(workspace_id, journal_id).await?;
+        let lines: Vec<ResolvedLine> = original
+            .lines
+            .into_iter()
+            .map(|line| ResolvedLine {
+                account_id: line.account_id,
+                description: line.description,
+                debit: line.credit,
+                credit: line.debit,
+                currency_code: line.currency_code,
+                exchange_rate: line.exchange_rate,
+                foreign_debit: line.foreign_credit,
+                foreign_credit: line.foreign_debit,
+                party_id: line.party_id,
+                tax_code_id: line.tax_code_id,
+                dimension_id: line.dimension_id,
+                location_dimension_id: locations.get(&line.id).copied().flatten(),
+            })
+            .collect();
+        let header = original.header;
+        let entry = NewEntry {
+            entry_date,
+            kind: header.transaction_type.parse().map_err(laravel::Error::msg)?,
+            description: header.description,
+            reference: header.reference,
+            currency: header.currency_code,
+            party_id: header.party_id,
+            idempotency_key: None,
+        };
+        let origin = EntryOrigin {
+            source: "system",
+            tax_day,
+            reverses: Some(journal_id),
+            replaces: None,
+        };
+        let taken_back = Self::write_entry(workspace_id, actor_user_id, entry, &lines, true, origin).await?;
+        Self::link_take_back(workspace_id, journal_id, taken_back.header.id).await?;
+        Ok(taken_back)
+    }
+
+    /// Names `taken_back_by`, which is posted already, on the entry of a card that it takes back.
+    async fn link_take_back(workspace_id: Uuid, journal_id: Uuid, taken_back_by: Uuid) -> laravel::Result<()> {
+        let linked = db::query!(
+            "UPDATE journal_headers
+             SET reversed_by_journal_id = {taken_back_by}, updated_at = now()
+             WHERE id = {journal_id} AND workspace_id = {workspace_id}
+               AND source = 'system' AND status = 'posted' AND reversed_by_journal_id IS NULL"
+        )
+        .update()
+        .await?;
+        if linked != 1 {
+            return Err(laravel::Error::msg("This entry was taken back already"));
+        }
+        Ok(())
+    }
+
+    /// Whether a card saved the entry, so that only a card can change it.
+    pub(crate) async fn is_door_entry(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<bool> {
+        let is_door_entry = db::query!(
+            "SELECT source = 'system' FROM journal_headers WHERE id = {journal_id} AND workspace_id = {workspace_id}"
+        )
+        .scalar::<bool>()
+        .await?;
+        Ok(is_door_entry.unwrap_or(false))
     }
 
     async fn create_journal_with_source(
@@ -435,7 +648,8 @@ impl JournalService {
         actor_user_id: i64,
         input: CreateJournalInput,
         post_immediately: bool,
-        source: &str,
+        origin: EntryOrigin,
+        locations: &[Option<Uuid>],
     ) -> laravel::Result<JournalWithLines> {
         let req_hash = compute_request_hash(&input, post_immediately)?;
         if let Some(ref key) = input.idempotency_key
@@ -456,7 +670,7 @@ impl JournalService {
                 .await?
                 .unwrap_or_else(|| functional_currency.to_string());
 
-        let resolved_lines = Self::validate_and_resolve_lines(
+        let mut resolved_lines = Self::validate_and_resolve_lines(
             workspace_id,
             &live_functional_currency,
             input.transaction_type,
@@ -467,28 +681,77 @@ impl JournalService {
             post_immediately,
         )
         .await?;
+        for (line, location_id) in resolved_lines.iter_mut().zip(locations) {
+            line.location_dimension_id = *location_id;
+        }
 
-        let sequence = input.transaction_type.sequence_key_and_prefix();
-        let currency = normalize_currency(&input.currency_code)?;
-        let header_id = str::uuid();
-        let tx_type = input.transaction_type.as_str().to_string();
         let description = input.description.trim().to_string();
         if description.is_empty() {
             return Err(laravel::Error::msg("Journal description cannot be empty"));
         }
+        let entry = NewEntry {
+            entry_date: input.entry_date,
+            kind: input.transaction_type,
+            description,
+            reference: input.reference,
+            currency: normalize_currency(&input.currency_code)?,
+            party_id: input.party_id,
+            idempotency_key: input.idempotency_key.clone(),
+        };
+        let result = Self::write_entry(
+            workspace_id,
+            actor_user_id,
+            entry,
+            &resolved_lines,
+            post_immediately,
+            origin,
+        )
+        .await?;
 
-        let entry_date = input.entry_date;
-        let reference = input.reference;
-        let party_id = input.party_id;
-        let idem_key = input.idempotency_key.clone();
+        if let Some(ref key) = input.idempotency_key {
+            Self::record_idempotency(workspace_id, "journal.create", key, &req_hash, result.header.id).await?;
+        }
+
+        Ok(result)
+    }
+
+    /// Writes a checked entry as a draft, and posts it when `post_immediately` is set.
+    async fn write_entry(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        entry: NewEntry,
+        lines: &[ResolvedLine],
+        post_immediately: bool,
+        origin: EntryOrigin,
+    ) -> laravel::Result<JournalWithLines> {
+        let NewEntry {
+            entry_date,
+            kind,
+            description,
+            reference,
+            currency,
+            party_id,
+            idempotency_key: idem_key,
+        } = entry;
+        let sequence = kind.sequence_key_and_prefix();
+        let header_id = str::uuid();
+        let tx_type = kind.as_str();
+        let EntryOrigin {
+            source,
+            tax_day,
+            reverses,
+            replaces,
+        } = origin;
         let header: JournalHeader = db::query!(
             "INSERT INTO journal_headers (
                  id, workspace_id, entry_date, transaction_type, status,
-                 description, reference, currency_code, party_id, idempotency_key, created_by, source
+                 description, reference, currency_code, party_id, idempotency_key, created_by, source,
+                 tax_day, reverses_journal_id, replaces_journal_id
              )
              VALUES (
                  {header_id}, {workspace_id}, {entry_date}, {tx_type}, 'draft',
-                 {description}, {reference}, {currency}, {party_id}, {idem_key}, {actor_user_id}, {source}
+                 {description}, {reference}, {currency}, {party_id}, {idem_key}, {actor_user_id}, {source},
+                 {tax_day}, {reverses}, {replaces}
              )
              RETURNING id, workspace_id, entry_number, entry_date, transaction_type, status,
                        description, reference, currency_code, party_id,
@@ -501,7 +764,7 @@ impl JournalService {
         .await?
         .ok_or_else(|| laravel::Error::msg("Failed to create journal header"))?;
 
-        let lines = Self::insert_lines(workspace_id, header.id, &resolved_lines).await?;
+        let lines = Self::insert_lines(workspace_id, header.id, lines).await?;
 
         let final_header = if post_immediately {
             Self::transition_draft_to_posted(workspace_id, header.id, actor_user_id, sequence).await?
@@ -510,16 +773,10 @@ impl JournalService {
             header
         };
 
-        let result = JournalWithLines {
+        Ok(JournalWithLines {
             header: final_header,
             lines,
-        };
-
-        if let Some(ref key) = input.idempotency_key {
-            Self::record_idempotency(workspace_id, "journal.create", key, &req_hash, result.header.id).await?;
-        }
-
-        Ok(result)
+        })
     }
 
     pub async fn update_draft(
@@ -1272,6 +1529,7 @@ impl JournalService {
                 party_id: l.party_id,
                 tax_code_id: l.tax_code_id,
                 dimension_id: l.dimension_id,
+                location_dimension_id: None,
             })
             .collect();
 
@@ -1365,28 +1623,15 @@ impl JournalService {
             None
         };
 
-        Self::log_activity(
+        Self::announce_amendment(
             workspace_id,
             actor_user_id,
-            "journal.amended",
             original_id,
-            json!({
-                "original_entry_number": original_number,
-                "reversal_id": rev_header.id,
-                "replacement_id": replacement.as_ref().map(|r| r.header.id),
-                "reason": reason,
-            }),
+            &original_number,
+            rev_header.id,
+            replacement.as_ref().map(|entry| entry.header.id),
+            Some(&reason),
         )
-        .await?;
-
-        crate::events::JournalAmended {
-            workspace_id,
-            original_journal_id: original_id,
-            reversal_journal_id: rev_header.id,
-            replacement_journal_id: replacement.as_ref().map(|r| r.header.id),
-            occurred_at: crate::events::now_iso8601(),
-        }
-        .dispatch()
         .await?;
 
         Ok(AmendJournalResult {
@@ -1397,6 +1642,42 @@ impl JournalService {
             },
             replacement,
         })
+    }
+
+    /// Writes to the activity log, and tells the listeners, that an entry was reversed and what replaces it.
+    pub(crate) async fn announce_amendment(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        original_id: Uuid,
+        original_number: &str,
+        reversal_id: Uuid,
+        replacement_id: Option<Uuid>,
+        reason: Option<&str>,
+    ) -> laravel::Result<()> {
+        Self::log_activity(
+            workspace_id,
+            actor_user_id,
+            "journal.amended",
+            original_id,
+            json!({
+                "original_entry_number": original_number,
+                "reversal_id": reversal_id,
+                "replacement_id": replacement_id,
+                "reason": reason,
+            }),
+        )
+        .await?;
+
+        crate::events::JournalAmended {
+            workspace_id,
+            original_journal_id: original_id,
+            reversal_journal_id: reversal_id,
+            replacement_journal_id: replacement_id,
+            occurred_at: crate::events::now_iso8601(),
+        }
+        .dispatch()
+        .await?;
+        Ok(())
     }
 
     pub async fn get_journal(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<JournalWithLines> {
@@ -1524,6 +1805,7 @@ impl JournalService {
                 party_id: line.party_id,
                 tax_code_id: line.tax_code_id,
                 dimension_id: line.dimension_id,
+                location_dimension_id: None,
             });
         }
 
@@ -1575,16 +1857,17 @@ impl JournalService {
             let party_id = l.party_id;
             let tax_code_id = l.tax_code_id;
             let dimension_id = l.dimension_id;
+            let location_dimension_id = l.location_dimension_id;
             let row: JournalLine = db::query!(
                 "INSERT INTO journal_lines (
                      id, workspace_id, journal_header_id, line_number, account_id, description,
                      debit, credit, currency_code, exchange_rate, foreign_debit, foreign_credit,
-                     party_id, tax_code_id, dimension_id
+                     party_id, tax_code_id, dimension_id, location_dimension_id
                  )
                  VALUES (
                      {line_id}, {workspace_id}, {header_id}, {line_number}, {account_id}, {description},
                      {debit}, {credit}, {currency_code}, {exchange_rate}, {foreign_debit}, {foreign_credit},
-                     {party_id}, {tax_code_id}, {dimension_id}
+                     {party_id}, {tax_code_id}, {dimension_id}, {location_dimension_id}
                  )
                  RETURNING id, workspace_id, journal_header_id, line_number, account_id, description,
                            debit, credit, currency_code, exchange_rate, foreign_debit, foreign_credit,
@@ -1695,8 +1978,14 @@ impl JournalService {
         )
         .select_one_as()
         .await?;
+        let header = header.ok_or_else(|| laravel::Error::msg("Journal entry not found"))?;
 
-        header.ok_or_else(|| laravel::Error::msg("Journal entry not found"))
+        if Self::is_door_entry(workspace_id, journal_id).await? {
+            return Err(laravel::Error::msg(
+                "This entry was saved with a card. Take it back there.",
+            ));
+        }
+        Ok(header)
     }
 
     async fn fetch_header(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<JournalHeader> {

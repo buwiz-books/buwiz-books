@@ -1398,8 +1398,8 @@ impl TaxExportService {
              INNER JOIN accounts a ON a.id = jl.account_id
              WHERE jl.workspace_id = {workspace_id}
                AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
+               AND COALESCE(jh.tax_day, jh.entry_date) >= {from}
+               AND COALESCE(jh.tax_day, jh.entry_date) <= {to}
                AND a.account_type IN ('revenue', 'other_income')
              GROUP BY a.id
              ORDER BY a.bir_income_category NULLS LAST, a.vat_classification NULLS LAST, a.account_number"
@@ -1499,8 +1499,8 @@ impl TaxExportService {
              LEFT JOIN parties p ON p.id = COALESCE(jl.party_id, jh.party_id)
              WHERE jl.workspace_id = {workspace_id}
                AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
+               AND COALESCE(jh.tax_day, jh.entry_date) >= {from}
+               AND COALESCE(jh.tax_day, jh.entry_date) <= {to}
              GROUP BY tc.id, a.id, p.tax_id
              ORDER BY tc.tax_type ASC, tc.code ASC, p.tax_id NULLS LAST, a.account_type ASC, a.account_number ASC"
         )
@@ -1579,8 +1579,8 @@ impl TaxExportService {
              WHERE jl.workspace_id = {workspace_id}
                AND jl.tax_code_id IS NULL
                AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
+               AND COALESCE(jh.tax_day, jh.entry_date) >= {from}
+               AND COALESCE(jh.tax_day, jh.entry_date) <= {to}
                AND a.account_type IN ('asset', 'liability')
                AND EXISTS (
                    SELECT 1 FROM category_mappings cm
@@ -1623,8 +1623,8 @@ impl TaxExportService {
                  INNER JOIN journal_lines jl ON jl.journal_header_id = jh.id
                  WHERE jh.workspace_id = {workspace_id}
                    AND jh.status = 'posted'
-                   AND jh.entry_date >= {from}
-                   AND jh.entry_date <= {to}
+                   AND COALESCE(jh.tax_day, jh.entry_date) >= {from}
+                   AND COALESCE(jh.tax_day, jh.entry_date) <= {to}
                  GROUP BY jl.account_id
              ) period ON period.account_id = a.id
              WHERE cm.workspace_id = {workspace_id}
@@ -1685,8 +1685,8 @@ impl TaxExportService {
                  FROM journal_headers
                  WHERE workspace_id = {workspace_id}
                    AND status = 'posted'
-                   AND entry_date >= {from}
-                   AND entry_date <= {to}
+                   AND COALESCE(tax_day, entry_date) >= {from}
+                   AND COALESCE(tax_day, entry_date) <= {to}
                    AND reverses_journal_id IS NOT NULL
                  UNION ALL
                  SELECT chain.id, earlier.reverses_journal_id, chain.steps + 1
@@ -1724,8 +1724,8 @@ impl TaxExportService {
              INNER JOIN accounts a ON a.id = jl.account_id
              WHERE jl.workspace_id = {workspace_id}
                AND jh.status = 'posted'
-               AND jh.entry_date >= {from}
-               AND jh.entry_date <= {to}
+               AND COALESCE(jh.tax_day, jh.entry_date) >= {from}
+               AND COALESCE(jh.tax_day, jh.entry_date) <= {to}
                AND a.account_type = 'asset'
                AND (a.subtype = {subtype}
                     OR ({subtype}::text = 'cwt_asset'
