@@ -8,12 +8,16 @@ backup=$(cd "${1:?usage: restore.sh FOLDER}" && pwd)
 for file in database.dump files.tar.gz live.env; do
     [[ -f $backup/$file ]] || { echo "$backup/$file is missing." >&2; exit 1; }
 done
+grep -Eq "^APP_KEY=[\"']?[^\"'[:space:]]" "$backup/live.env" || {
+    echo "$backup/live.env has no APP_KEY, so nobody could read the encrypted columns of this backup." >&2
+    exit 1
+}
 sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
 exec 9> /run/books-release-live.lock
-flock -n 9 || { echo "A release or a backup is running. Try again when it is done." >&2; exit 1; }
+flock -n 9 || { echo "A release, a backup, a check or a setup is running. Try again when it is done." >&2; exit 1; }
 systemctl stop books-release@live.timer books-backup.timer
 trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
 

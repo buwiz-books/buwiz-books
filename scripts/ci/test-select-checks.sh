@@ -164,4 +164,11 @@ totals=$(git rev-parse HEAD)
 assert_selection rust "$deploy_guide" "$totals" '' true true
 assert_selection frontend "$deploy_guide" "$totals" '' false false
 
+echo 'BACKUP_BUCKET=' > deploy/server.conf.example
+git add deploy/server.conf.example
+git commit -qm server-settings
+settings=$(git rev-parse HEAD)
+
+assert_selection rust "$totals" "$settings" '' true true
+
 echo 'select-checks scenarios passed'

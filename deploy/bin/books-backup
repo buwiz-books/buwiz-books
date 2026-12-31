@@ -2,7 +2,7 @@
 # Copies the live database, the uploaded files and the settings to the backup bucket: books-backup [--locked]
 # Exit code 10 means that the backup is stored without its totals and the founders got an email about it, and 11 that
 # this email could not be sent. Every other code is a failed backup. The shell never ends with 10 or 11 by itself.
-# --locked is for a release, which already holds the lock that keeps a backup, a release and a restore apart.
+# --locked is for a release, which already holds the lock that only one of them can have.
 set -euo pipefail
 trap 'exit 1' ERR
 # shellcheck source=/dev/null
@@ -13,7 +13,7 @@ umask 077
 if [[ ${1:-} != --locked ]]; then
     exec 9> /run/books-release-live.lock
     flock -n 9 || {
-        echo "Waiting until a release or a restore is done."
+        echo "Waiting until the release, backup, restore, check or setup that runs now is done."
         flock -w 7200 9 || { echo "It was not done after two hours, so there is no backup." >&2; exit 1; }
     }
 fi
@@ -37,7 +37,8 @@ for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env}; do
 done
 shopt -s nullglob
 for file in "$copy"/totals.*; do
-    aws s3 cp --only-show-errors "$file" "$target/${file##*/}" 2>> "$work/problem" || complete=false
+    aws s3 cp --only-show-errors "$file" "$target/${file##*/}" 2> "$work/upload" || complete=false
+    tee -a "$work/problem" < "$work/upload" >&2
 done
 echo "Backed up to $target"
 if ! $complete; then

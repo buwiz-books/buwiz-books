@@ -76,8 +76,8 @@ if ! $unfinished; then
     echo "$previous" > "$root/previous"
 fi
 
+backed_up=0
 if [[ $copy == live && -n $previous ]] && ! $unfinished; then
-    backed_up=0
     books-backup --locked || backed_up=$?
     [[ $backed_up == 0 || $backed_up == 10 || $backed_up == 11 ]] || give_up "the backup failed"
     [[ $backed_up == 0 ]] || echo "The backup is stored without its totals. $build goes on."
@@ -120,3 +120,9 @@ find "$root/releases" -mindepth 1 -maxdepth 1 -printf '%T@ %p\n' | sort -rn | ta
     while read -r old; do
         [[ $old == "$(readlink -f "$root/current")" ]] || rm -rf "$old"
     done
+
+# The failure of this unit makes systemd try to email the founders again.
+if [[ $backed_up == 11 ]]; then
+    echo "$build is installed, but no email told the founders that its backup has no totals." >&2
+    exit 1
+fi

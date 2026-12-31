@@ -9,13 +9,26 @@ done
 # On the server root works as postgres. Anybody else uses their own PostgreSQL login.
 as_postgres() { if [[ $EUID == 0 ]]; then runuser -u postgres -- "$@"; else "$@"; fi; }
 sql() { as_postgres psql -X -v ON_ERROR_STOP=1 -q "$@"; }
+if [[ $EUID == 0 ]]; then
+    # A backup, a release, a restore, a check and a setup never run at the same time on the server.
+    exec 9> /run/books-release-live.lock
+    flock -n 9 || {
+        echo "Waiting until the release, backup, restore, check or setup that runs now is done."
+        flock 9
+    }
+fi
 database=books_check_$(date -u +%Y%m%d%H%M%S)_$$
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # This fails when the database exists, so the check never touches one that it didn't make.
 sql -d postgres -c "CREATE DATABASE $database TEMPLATE template0"
-trap 'rm -rf "$work"; sql -d postgres -c "DROP DATABASE IF EXISTS $database WITH (FORCE)"' EXIT
+clean_up() {
+    rm -rf "$work"
+    sql -d postgres -c "DROP DATABASE IF EXISTS $database WITH (FORCE)" ||
+        echo "The database $database is left. Remove it by hand." >&2
+}
+trap clean_up EXIT
 sql -d postgres -c "REVOKE CONNECT ON DATABASE $database FROM PUBLIC"
 
 as_postgres pg_restore --exit-on-error --dbname "$database" < "$backup/database.dump"

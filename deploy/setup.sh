@@ -11,6 +11,15 @@ config=/etc/books/server.conf
 source "$config"
 : "${LIVE_DOMAIN:?}" "${TEST_DOMAIN:?}" "${FOUNDERS:?}" "${MAIL_FROM:?}" "${MAIL_REGION:?}" "${BACKUP_BUCKET:?}" "${RELEASES_URL:?}"
 
+# PostgreSQL, the scripts and the units never change under a release, a backup, a restore or a check that still runs.
+exec 8> /run/books-release-test.lock 9> /run/books-release-live.lock
+for lock in 8 9; do
+    flock -n "$lock" || {
+        echo "Waiting until the release, backup, restore, check or setup that runs now is done."
+        flock "$lock"
+    }
+done
+
 export DEBIAN_FRONTEND=noninteractive
 install -d /usr/share/postgresql-common/pgdg
 curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
@@ -35,15 +44,6 @@ if [[ ! -f /swapfile && -z $(swapon --show) ]]; then
     swapon /swapfile
     echo '/swapfile none swap sw 0 0' >> /etc/fstab
 fi
-
-# The scripts, the units and PostgreSQL never change under a release, a backup or a restore that still runs.
-exec 8> /run/books-release-test.lock 9> /run/books-release-live.lock
-for lock in 8 9; do
-    flock -n "$lock" || {
-        echo "Waiting until the release, backup or restore that runs now is done."
-        flock "$lock"
-    }
-done
 
 # Both copies keep a pool of connections in each of their five processes.
 echo "max_connections = 300" > /etc/postgresql/18/main/conf.d/books.conf
