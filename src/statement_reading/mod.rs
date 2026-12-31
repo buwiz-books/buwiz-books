@@ -24,7 +24,7 @@ use self::extraction::{
 };
 use self::pdf::{PdfText, normalized_bbox, read_text_layer};
 use crate::accounting::reconciliation::FinancialAccountService;
-use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, model_labels};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName};
 use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
@@ -334,12 +334,6 @@ impl StatementReading {
             hex::encode(hasher.finalize())
         };
 
-        let models = with_admin_context(async move || {
-            model_labels(workspace_id, STATEMENT_EXTRACTION.name, STATEMENT_EXTRACTION.capability).await
-        })
-        .await?
-        .unwrap_or_default();
-
         let id = str::uuid();
         let filename = filename.to_string();
         let content_type = content_type.to_string();
@@ -389,7 +383,6 @@ impl StatementReading {
             for (index, page) in (0..).zip(pages) {
                 Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
-            Self::copy_paid_pages(workspace_id, id, &file_sha256, models, force_re_read).await?;
             Ok(None)
         })
         .await?;
@@ -410,64 +403,6 @@ impl StatementReading {
             extraction_id: id,
             reused: false,
         }))
-    }
-
-    /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
-    /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
-    /// from reads that started after the last finished one: somebody wants that result read again.
-    /// An import needs all pages from one model, so the pages are those of the model of `models`, the chain of the
-    /// new read, that finished pages last, and most of them when that read has pages of more than one model. The
-    /// new read asks only that model. A page that this model can never give whole stays failed. The label is
-    /// compared as in `Ai::chain`, so pages under the old name of a model stay behind.
-    async fn copy_paid_pages(
-        workspace_id: Uuid,
-        extraction_id: Uuid,
-        file_sha256: &str,
-        models: Vec<String>,
-        force_re_read: bool,
-    ) -> laravel::Result<()> {
-        let prompt_version = PROMPT_VERSION;
-        let (day_limits, models) = (Json(AiError::DAY_LIMITS), Json(models));
-        db::query!(
-            "WITH earlier_pages AS (
-                 SELECT earlier.page_index, earlier.status, earlier.result, earlier.model, stopped.created_at AS started_at,
-                        COUNT(*) FILTER (WHERE earlier.status = 'completed')
-                            OVER (PARTITION BY stopped.id, earlier.model) AS finished
-                 FROM statement_extraction_pages earlier
-                 INNER JOIN statement_extractions stopped
-                     ON stopped.workspace_id = earlier.workspace_id AND stopped.id = earlier.extraction_id
-                 WHERE stopped.workspace_id = {workspace_id} AND stopped.file_sha256 = {file_sha256}
-                   AND stopped.prompt_version = {prompt_version}
-                   AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
-                   AND stopped.expires_at > now()
-                   AND (earlier.status = 'completed' OR (earlier.status = 'failed' AND earlier.model IS NOT NULL))
-                   AND NOT ({force_re_read} AND EXISTS (
-                       SELECT 1 FROM statement_extractions finished
-                       WHERE finished.workspace_id = {workspace_id} AND finished.file_sha256 = {file_sha256}
-                         AND finished.status IN ('completed', 'rejected')
-                         AND finished.created_at >= stopped.created_at
-                   ))
-             ), chosen AS (
-                 SELECT chain.model
-                 FROM jsonb_array_elements_text({models}::jsonb) WITH ORDINALITY AS chain (model, place)
-                 LEFT JOIN earlier_pages ON earlier_pages.model = chain.model AND earlier_pages.status = 'completed'
-                 ORDER BY earlier_pages.started_at DESC NULLS LAST, earlier_pages.finished DESC, chain.place
-                 LIMIT 1
-             )
-             UPDATE statement_extraction_pages page
-             SET status = paid.status, result = paid.result, model = paid.model, updated_at = now()
-             FROM (
-                 SELECT DISTINCT ON (earlier_pages.page_index) earlier_pages.*
-                 FROM earlier_pages
-                 INNER JOIN chosen ON chosen.model = earlier_pages.model
-                 ORDER BY earlier_pages.page_index, earlier_pages.status, earlier_pages.started_at DESC
-             ) paid
-             WHERE page.workspace_id = {workspace_id} AND page.extraction_id = {extraction_id}
-               AND page.page_index = paid.page_index"
-        )
-        .update()
-        .await?;
-        Ok(())
     }
 
     /// A finished read whose statement was removed gets its pictures again from the new upload.
@@ -543,43 +478,22 @@ impl StatementReading {
         {
             return Ok(result);
         }
+        let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
-        let mut model_so_far = pages
-            .iter()
-            .find(|page| page.status == "completed")
-            .and_then(|page| page.model.clone());
-        let mut stopped_by: Option<AiError> = None;
 
         let already_rejected = first_page_rejected(&pages);
-        // Decided: see "When a statement read stops at a limit" in the README.
-        // Why the model of the finished pages cannot go on, until the first page of the next model replaces them.
-        let mut starts_again: Option<AiError> = None;
-        let mut started_again = false;
-        let mut next = 0;
-        while !already_rejected && next < pages.len() {
-            let page = &mut pages[next];
-            next += 1;
-            if page.status != "pending" {
-                continue;
-            }
+        for page in pages
+            .iter_mut()
+            .filter(|page| !already_rejected && page.status == "pending")
+        {
             let image = NormalizedImage {
                 png: page.png.clone().unwrap_or_default(),
                 width: page.width as u32,
                 height: page.height as u32,
             };
             let request = page_request(&image, page.page_index, extraction.page_count);
-            let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).staying_with(model_so_far.clone());
-            let answer = ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await?;
-            let answer = answer.map_err(|error| match ai.open_limit() {
-                Some(limit) if !retryable_provider_error(&error) => limit.clone(),
-                _ => error,
-            });
-            match answer {
+            match ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await? {
                 Ok(outcome) => {
-                    if starts_again.take().is_some() {
-                        Self::replace_with_unread_pages(workspace_id, extraction_id).await?;
-                        stopped_by = None;
-                    }
                     let outcome_model = outcome.model_label;
                     let not_statement = !outcome.value.is_statement;
                     Self::store_page(
@@ -593,71 +507,41 @@ impl StatementReading {
                     .await?;
                     page.status = "completed".to_string();
                     page.result = Some(Json(outcome.value));
-                    model_so_far.get_or_insert_with(|| outcome_model.clone());
                     page.model = Some(outcome_model);
                     if page.page_index == 0 && not_statement {
                         break;
                     }
                 }
-                Err(error) if retryable_provider_error(&error) => {
-                    return Err(laravel::Error::new(500, TransientProviderError(error)));
-                }
-                Err(
-                    error @ (AiError::OverDailyLimit
-                    | AiError::OverServerLimit
-                    | AiError::Budget
-                    | AiError::Unconfigured(_)
-                    | AiError::Auth
-                    | AiError::KeyUnreadable),
-                ) if model_so_far.is_some() && !started_again => {
-                    model_so_far = None;
-                    starts_again = Some(error);
-                    started_again = true;
-                    next = 0;
-                    for page in &mut pages {
-                        page.status = "pending".to_string();
-                        page.result = None;
-                        page.model = None;
-                    }
-                }
-                Err(error) if error.is_day_limit() => {
-                    stopped_by.get_or_insert(error);
-                    if starts_again.is_some() {
-                        break;
-                    }
-                }
-                Err(_) if let Some(error) = starts_again.take() => {
-                    stopped_by.get_or_insert(error);
-                    break;
-                }
+                // Decided: a statement read that a money limit refuses ends as failed with that limit's reason and
+                // sentence, at whichever request the limit refused: the first request of a page, the repair of an
+                // unusable reply, or the larger request after a cut-off reply. Such a read never ends as completed.
+                // The next upload of the file reads it again from the first page, as after any other failed read.
+                // Price: pages that were already read are paid again; keeping them across days is a later change.
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
                     | AiError::Budget
                     | AiError::RequestCap
+                    | AiError::DailyLimit
+                    | AiError::ServerLimit
+                    | AiError::OverDailyLimit
+                    | AiError::OverServerLimit
                     | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),
                 ) => {
-                    if stopped_by.is_some() {
-                        break;
-                    }
                     let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
                     Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
                     return Ok(failed);
                 }
+                Err(error) if retryable_provider_error(&error) => {
+                    return Err(laravel::Error::new(500, TransientProviderError(error)));
+                }
                 Err(error) => {
-                    let cut_off_by = ai.cut_off_model().filter(|_| error == AiError::Truncated);
-                    Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, cut_off_by).await?;
+                    Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, None).await?;
                     page.status = format!("failed:{}", error.class());
                 }
             }
-        }
-
-        if let Some(error) = stopped_by {
-            let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
-            Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
-            return Ok(failed);
         }
 
         let completed_page_model = consistent_completed_page_model(&pages);
@@ -711,32 +595,9 @@ impl StatementReading {
     /// committed or fully bridged rows remain for metadata provenance while their heavyweight
     /// bytes are removed only after no unresolved bridge needs them. Impossible completed rows
     /// with unsupported content keep metadata but lose heavyweight bytes because they can never
-    /// enter the supported bridge recovery lane. A read that a limit for one day stopped is kept longer for its
-    /// page results, but its file and pictures go after 24 hours.
+    /// enter the supported bridge recovery lane.
     pub async fn purge_expired() -> laravel::Result<()> {
         with_admin_context(|| async {
-            let day_limits = Json(AiError::DAY_LIMITS);
-            db::query!(
-                "UPDATE statement_extraction_pages page
-                 SET png = NULL, updated_at = now()
-                 FROM statement_extractions stopped
-                 WHERE stopped.workspace_id = page.workspace_id AND stopped.id = page.extraction_id
-                   AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
-                   AND stopped.created_at <= now() - interval '24 hours'
-                   AND page.png IS NOT NULL"
-            )
-            .update()
-            .await?;
-            let day_limits = Json(AiError::DAY_LIMITS);
-            db::query!(
-                "UPDATE statement_extractions
-                 SET file_data = NULL, updated_at = now()
-                 WHERE status = 'failed' AND {day_limits}::jsonb @> to_jsonb(error)
-                   AND created_at <= now() - interval '24 hours'
-                   AND file_data IS NOT NULL"
-            )
-            .update()
-            .await?;
             db::query!(
                 "DELETE FROM statement_extraction_pages
                  WHERE (workspace_id, extraction_id) IN (
@@ -911,31 +772,6 @@ impl StatementReading {
         .await
     }
 
-    /// Puts unread pages with the same pictures in the place of the pages of a read. The model of a saved page never
-    /// changes, so the pages are new ones.
-    async fn replace_with_unread_pages(workspace_id: Uuid, extraction_id: Uuid) -> laravel::Result<()> {
-        with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
-            let pages: Vec<PageRow> = db::query!(
-                "DELETE FROM statement_extraction_pages
-                 WHERE workspace_id = {workspace_id} AND extraction_id = {extraction_id}
-                 RETURNING page_index, png, width, height, status, result, model"
-            )
-            .select_as()
-            .await?;
-            for page in pages {
-                let picture = NormalizedImage {
-                    png: page.png.unwrap_or_default(),
-                    width: page.width as u32,
-                    height: page.height as u32,
-                };
-                Self::insert_page(workspace_id, extraction_id, page.page_index, picture, "pending").await?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// The model of a failed page is the one that cut off its reply.
     async fn store_page(
         workspace_id: Uuid,
         extraction_id: Uuid,
@@ -968,15 +804,12 @@ impl StatementReading {
     ) -> laravel::Result<()> {
         let status = result.status.as_str().to_string();
         let model = result.model.clone();
-        // The pages of a read that a limit for one day stopped wait for the next upload of the file.
-        let goes_on_later = error.is_some_and(|error| AiError::DAY_LIMITS.contains(&error));
         let error = error.map(str::to_string);
         let stored = Json(result.clone());
         with_workspace_context(workspace_id, None, WorkspaceRole::Owner, async move |_ctx| {
             db::query!(
                 "UPDATE statement_extractions
-                 SET status = {status}, model = {model}, result = {stored}, error = {error}, updated_at = now(),
-                     expires_at = CASE WHEN {goes_on_later} THEN now() + interval '7 days' ELSE expires_at END
+                 SET status = {status}, model = {model}, result = {stored}, error = {error}, updated_at = now()
                  WHERE workspace_id = {workspace_id} AND id = {extraction_id}"
             )
             .update()

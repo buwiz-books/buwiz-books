@@ -10,7 +10,6 @@ pub mod request;
 pub mod switches;
 pub mod usage;
 
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use laravel::db::{self, Json};
@@ -174,31 +173,44 @@ struct CandidateRow {
 }
 
 // Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the
-// month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked, so a
-// cheaper or free model still helps. The price: the answer can come from a model lower in the list. The monthly cap
-// on requests counts requests, not money, and stops at once.
-/// The models of a chain that were not asked, because a money limit has no room for their estimate.
+// month) is skipped and the next model is asked. The refusal is the answer only when no model could be asked for
+// that request, so a cheaper or free model still helps. The price: the answer can come from a model lower in the
+// list. The monthly cap on requests counts requests, not money, and stops at once.
+/// Why models of a chain were not asked.
 #[derive(Default)]
 struct Skipped {
+    /// The money limit that refused a model, and after which no model was asked.
     limit: Option<AiError>,
-    /// Whether one of the models could be asked.
-    fits: bool,
+    /// Whether a model lost its price after the chain was read.
+    unpriced: bool,
+    asked: bool,
 }
 
 impl Skipped {
-    /// Keeps the limit that ends with the day before one that needs a cheaper model.
-    fn add(&mut self, limit: AiError) {
-        if matches!(
+    /// Skips a model. Keeps the limit that ends with the day before one that needs a cheaper model.
+    fn add(&mut self, refusal: AiError) {
+        if refusal == AiError::NoPrice {
+            self.unpriced = true;
+        } else if matches!(
             self.limit,
             None | Some(AiError::OverDailyLimit | AiError::OverServerLimit)
         ) {
-            self.limit = Some(limit);
+            self.limit = Some(refusal);
         }
     }
 
-    /// The limit when no model fits, else how the last model that was asked failed.
+    fn asks(&mut self) {
+        self.limit = None;
+        self.asked = true;
+    }
+
+    /// The limit that refused the last request, else how the last model that was asked failed.
     fn or(self, last_error: AiError) -> AiError {
-        self.limit.filter(|_| !self.fits).unwrap_or(last_error)
+        match self.limit {
+            Some(limit) => limit,
+            None if self.unpriced && !self.asked => AiError::NoPrice,
+            None => last_error,
+        }
     }
 }
 
@@ -275,9 +287,6 @@ pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
-    only_model: Option<String>,
-    open_limit: OnceLock<AiError>,
-    cut_off_model: OnceLock<String>,
 }
 
 impl Ai {
@@ -286,28 +295,7 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
-            only_model: None,
-            open_limit: OnceLock::new(),
-            cut_off_model: OnceLock::new(),
         }
-    }
-
-    /// Asks only the model with this label. A chain without it counts as not set up.
-    pub fn staying_with(mut self, model_label: Option<String>) -> Self {
-        self.only_model = model_label;
-        self
-    }
-
-    /// The money limit that refused a request of `json`, `text` or `complete` which fits when that limit has room
-    /// again: the first one to any model, one that is sent again, or the larger one after a cut-off reply.
-    pub fn open_limit(&self) -> Option<&AiError> {
-        self.open_limit.get()
-    }
-
-    /// The first model of `json`, `text` or `complete` that cannot give the whole answer: its larger request was cut
-    /// off too, or one day cannot pay for both requests.
-    pub fn cut_off_model(&self) -> Option<&str> {
-        self.cut_off_model.get().map(String::as_str)
     }
 
     /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
@@ -430,7 +418,7 @@ impl Ai {
                 .unwrap_or(Ok(Err(AiError::Timeout)))?;
                 let slot = match reserved {
                     Ok(Some(slot)) => {
-                        skipped.fits = true;
+                        skipped.asks();
                         slot
                     }
                     Ok(None) => {
@@ -439,7 +427,7 @@ impl Ai {
                         }
                         break;
                     }
-                    Err(error) if error.is_money_limit() => {
+                    Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
                         skipped.add(error);
                         break;
                     }
@@ -587,8 +575,8 @@ impl Ai {
                 }
             };
             let mut attempt_request = request.clone();
-            let mut cut_off: Option<Uuid> = None;
-            for attempt in 0..2 {
+            let mut cut_off = false;
+            for _ in 0..2 {
                 if self.out_of_time() {
                     return Ok(Err(AiError::Timeout));
                 }
@@ -603,25 +591,11 @@ impl Ai {
                     .await?;
                 let slot = match reserved {
                     Ok(Some(slot)) => {
-                        skipped.fits = true;
+                        skipped.asks();
                         slot
                     }
                     Ok(None) => break,
-                    Err(error) if error.is_money_limit() && attempt > 0 => {
-                        if let Some(first_call) = cut_off {
-                            let larger = candidate.estimate(&attempt_request);
-                            if usage::fits_one_day_with(self.workspace_id, first_call, larger).await? {
-                                self.open_limit.get_or_init(|| error);
-                            } else {
-                                self.cut_off_model.get_or_init(|| candidate.label());
-                            }
-                        }
-                        break;
-                    }
-                    Err(error) if error.is_money_limit() => {
-                        if !skipped.fits && matches!(error, AiError::DailyLimit | AiError::ServerLimit) {
-                            self.open_limit.get_or_init(|| error.clone());
-                        }
+                    Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
                         skipped.add(error);
                         break;
                     }
@@ -654,10 +628,7 @@ impl Ai {
                         self.finalize_invocation(&slot, Some(&error), reply.tokens_in, reply.tokens_out, elapsed)
                             .await?;
                         last_error = error;
-                        if cut_off.is_some() && reply.truncated {
-                            self.cut_off_model.get_or_init(|| candidate.label());
-                        }
-                        cut_off = reply.truncated.then_some(slot.invocation_id);
+                        cut_off = reply.truncated;
                         match candidate.second_request(request, reply) {
                             Some(second) => attempt_request = second,
                             None => break,
@@ -671,10 +642,7 @@ impl Ai {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
                         let falls_back = error.falls_back();
-                        if error.is_day_limit() {
-                            self.open_limit.get_or_init(|| error.clone());
-                        }
-                        last_error = after_cut_off(cut_off.is_some(), error);
+                        last_error = after_cut_off(cut_off, error);
                         if !falls_back {
                             return Ok(Err(last_error));
                         }
@@ -724,11 +692,11 @@ impl Ai {
                 .await?;
             let slot = match reserved {
                 Ok(Some(slot)) => {
-                    skipped.fits = true;
+                    skipped.asks();
                     slot
                 }
                 Ok(None) => continue,
-                Err(error) if error.is_money_limit() => {
+                Err(error) if error.is_money_limit() || error == AiError::NoPrice => {
                     skipped.add(error);
                     continue;
                 }
@@ -841,29 +809,13 @@ impl Ai {
     ) -> laravel::Result<Result<Vec<CandidateRow>, AiError>> {
         let workspace_id = self.workspace_id;
         let capabilities = capabilities.to_vec();
-        let chain = with_admin_context(async move || {
+        with_admin_context(async move || {
             if !task.name.switch().is_on(workspace_id).await? {
                 return Ok(Err(AiError::TurnedOff));
             }
             candidates(workspace_id, task.name, &capabilities).await
         })
-        .await?;
-        let mut candidates = match chain {
-            Ok(candidates) => candidates,
-            Err(error) => return Ok(Err(error)),
-        };
-        let Some(only) = &self.only_model else {
-            return Ok(Ok(candidates));
-        };
-        // Decided: a read knows its model by the same label that the import check compares (connection and model
-        // name). Renaming a model while a read is stopped makes that read start again from the first page. The
-        // price: its finished pages are paid again; a rename is rare and done on purpose, and a second identity
-        // beside the label would let the two disagree.
-        candidates.retain(|candidate| candidate.label() == *only);
-        if candidates.is_empty() {
-            return Ok(Err(AiError::Unconfigured(task.capability.as_str())));
-        }
-        Ok(Ok(candidates))
+        .await
     }
 
     /// Reserves a call to `candidate`, or returns `None` when an admin has deleted the model since the
@@ -1057,10 +1009,10 @@ fn unusable_reply_error(reply: &ProviderReply) -> AiError {
     }
 }
 
-/// A cut-off reply stays the reason when the larger request after it takes too long, asks for more than the
-/// model can write, or reaches a limit for one day.
+/// A cut-off reply stays the reason when the larger request after it takes too long or asks for more
+/// than the model can write.
 fn after_cut_off(cut_off: bool, error: AiError) -> AiError {
-    if cut_off && (error.is_day_limit() || matches!(error, AiError::Timeout | AiError::Unsupported)) {
+    if cut_off && matches!(error, AiError::Timeout | AiError::Unsupported) {
         AiError::Truncated
     } else {
         error

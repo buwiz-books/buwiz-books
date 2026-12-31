@@ -82,16 +82,12 @@ impl AiError {
         }
     }
 
-    /// The classes of the errors that a limit for one day gives.
-    pub const DAY_LIMITS: [&str; 4] = ["daily_limit", "server_limit", "over_daily_limit", "over_server_limit"];
-
-    pub fn is_day_limit(&self) -> bool {
-        Self::DAY_LIMITS.contains(&self.class())
-    }
-
     /// Whether a limit on money refused the call. A cheaper model may still fit.
     pub fn is_money_limit(&self) -> bool {
-        self.is_day_limit() || *self == Self::Budget
+        matches!(
+            self,
+            Self::Budget | Self::DailyLimit | Self::ServerLimit | Self::OverDailyLimit | Self::OverServerLimit
+        )
     }
 
     /// Whether the next model in the fallback chain is worth trying.

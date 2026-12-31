@@ -485,7 +485,7 @@ async fn a_refusal_inside_a_reply_costs_what_its_status_costs(app: Application) 
 }
 
 #[laravel::test]
-async fn a_cut_off_reply_stays_the_reason_when_the_larger_request_is_over_the_day(
+async fn the_limit_is_the_reason_when_it_refuses_the_larger_request_after_a_cut_off_reply(
     app: Application,
 ) -> laravel::Result<()> {
     let shop = Shop::open(&app, &make_user("day-cut-off").await?, "day-cut-off").await?;
@@ -502,7 +502,7 @@ async fn a_cut_off_reply_stays_the_reason_when_the_larger_request_is_over_the_da
     let answer = Ai::for_workspace(shop.ws_id, None)
         .json_strict_bounded::<Value>(CHAT, &request, &budget)
         .await?;
-    assert_eq!(answer.map(|outcome| outcome.value), Err(AiError::Truncated));
+    assert_eq!(answer.map(|outcome| outcome.value), Err(AiError::DailyLimit));
     http.assert_sent_count(1);
     Ok(())
 }

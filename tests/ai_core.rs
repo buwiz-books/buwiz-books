@@ -2126,6 +2126,67 @@ async fn a_model_that_is_deleted_during_a_call_is_passed_over(app: Application) 
 }
 
 #[laravel::test]
+async fn a_model_that_loses_its_price_during_a_call_is_passed_over(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "ai-model-unpriced").await?;
+    let openai = connection(ws_id, "openai", None, true).await?;
+    let first = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    let unpriced = model(ws_id, openai, "gpt-unpriced", json!(["text"])).await?;
+    let third = model(ws_id, openai, "gpt-4.1", json!(["text"])).await?;
+    with_admin_context(async || {
+        db::query!(
+            "CREATE FUNCTION a_call_ends() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 UPDATE ai_models SET input_price_per_mtok = NULL WHERE model_id = 'gpt-unpriced';
+                 RETURN NEW;
+             END $$"
+        )
+        .statement()
+        .await?;
+        watch_the_end_of_calls().await
+    })
+    .await?;
+    let ai = Ai::for_workspace(ws_id, None);
+
+    for bounded in [false, true] {
+        for (chain, sent, answer) in [
+            (vec![first, unpriced, third], 2, Ok("Fees".to_string())),
+            (vec![first, unpriced], 1, Err(AiError::Refused)),
+        ] {
+            set_default(ws_id, "text", &chain).await?;
+            with_admin_context(async move || {
+                db::query!("UPDATE ai_models SET input_price_per_mtok = 1 WHERE id = {unpriced}")
+                    .update()
+                    .await
+            })
+            .await?;
+            let mut declined = openai_reply("");
+            declined["choices"][0]["message"]["refusal"] = json!("No");
+            let http = client::fake()
+                .with(
+                    "api.openai.com/*",
+                    client::sequence()
+                        .push(declined)
+                        .push(openai_reply("{\"category\": \"Fees\"}")),
+                )
+                .prevent_stray_requests();
+            let request = suggestion_request();
+            let result = if bounded {
+                let budget = RequestBudget::new(3, Duration::from_secs(10));
+                ai.json_strict_bounded::<Suggestion>(CATEGORIZE, &request, &budget)
+                    .await?
+                    .map(|outcome| outcome.value.category)
+            } else {
+                ai.json::<Suggestion>(CATEGORIZE, &request)
+                    .await?
+                    .map(|outcome| outcome.value.category)
+            };
+            assert_eq!(result, answer, "bounded: {bounded}");
+            http.assert_sent_count(sent);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_reservation_left_open_for_an_hour_is_closed_and_still_counts(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-abandoned").await?;
     with_admin_context(async move || {

@@ -358,33 +358,6 @@ pub(crate) async fn reserve_resend(workspace_id: Uuid, invocation_id: Uuid) -> l
     }
 }
 
-/// Whether one whole day of the workspace can pay for a call that ended and for a second request with this
-/// `estimate` to the same model.
-pub(crate) async fn fits_one_day_with(
-    workspace_id: Uuid,
-    invocation_id: Uuid,
-    estimate: TokenEstimate,
-) -> laravel::Result<bool> {
-    let TokenEstimate { tokens_in, tokens_out } = estimate;
-    let business_max = laravel::config().section::<AiLimits>().for_business();
-    with_admin_context(async move || {
-        let fits: Option<bool> = db::query!(
-            "SELECT call.day_cost_usd
-                    + ({tokens_in}::numeric * m.input_price_per_mtok
-                       + {tokens_out}::numeric * m.output_price_per_mtok) / 1000000
-                    <= LEAST(w.ai_daily_budget_usd, {business_max}::numeric)
-             FROM ai_invocations call
-             INNER JOIN workspaces w ON w.id = call.workspace_id
-             INNER JOIN ai_models m ON m.workspace_id = call.workspace_id AND m.id = call.model_id
-             WHERE call.id = {invocation_id} AND call.workspace_id = {workspace_id}"
-        )
-        .scalar()
-        .await?;
-        Ok(fits.unwrap_or(false))
-    })
-    .await
-}
-
 /// The final outcome of one reserved call.
 #[derive(Clone, Copy)]
 pub struct Finalization<'a> {
