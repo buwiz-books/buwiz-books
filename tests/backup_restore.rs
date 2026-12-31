@@ -461,6 +461,24 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
         .arg(server.0.join("bucket/database.dump")));
     assert!(readable, "{text}");
 
+    // Totals that can't be uploaded are missing too, and everything else is uploaded before them...
+    fs::write(installed.0.join("share/books/totals.sql"), "SELECT 'rows', 1;\n")?;
+    let uploads = server.0.join("uploads");
+    stand_in(
+        &tools,
+        "aws",
+        &format!(
+            "echo \"${{4##*/}}\" >> '{}'\n[[ $4 != */totals.* ]] || exit 1\n",
+            uploads.display()
+        ),
+    )?;
+    let (code, text) = backup();
+    assert_eq!(code, Some(2), "{text}");
+    assert_eq!(
+        fs::read_to_string(uploads)?.lines().collect::<Vec<_>>(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.sql", "totals.txt"]
+    );
+
     // A backup that is not stored never ends with the same code, also when a command of it does...
     stand_in(&tools, "aws", "exit 2\n")?;
     let (code, text) = backup();
@@ -495,6 +513,8 @@ fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, P
     assert!(packed, "{text}");
 
     stand_in(&tools, "books-backup", &format!("exit {code}\n"))?;
+    // An email that can't be sent doesn't stop a release...
+    stand_in(&tools, "books-alert", "echo \"alert: $*\"\nexit 1\n")?;
     stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
     for quiet in ["flock", "psql", "systemctl", "sha256sum", "find"] {
         stand_in(&tools, quiet, "")?;
@@ -538,6 +558,10 @@ async fn a_release_goes_on_without_totals_but_not_without_a_backup() -> laravel:
     assert!(released, "{text}");
     assert!(
         text.contains("The backup is stored without its totals. build-2 goes on."),
+        "{text}"
+    );
+    assert!(
+        text.contains("alert: books-release@live Storing the totals of a backup"),
         "{text}"
     );
     assert_eq!(running, Path::new("releases/build-2"));

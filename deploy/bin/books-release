@@ -80,7 +80,10 @@ if [[ $copy == live && -n $previous ]] && ! $unfinished; then
     backed_up=0
     books-backup || backed_up=$?
     [[ $backed_up == 0 || $backed_up == 2 ]] || give_up "the backup failed"
-    [[ $backed_up == 0 ]] || echo "The backup is stored without its totals. $build goes on."
+    if [[ $backed_up == 2 ]]; then
+        echo "The backup is stored without its totals. $build goes on."
+        books-alert "books-release@$copy" "Storing the totals of a backup" || echo "The founders got no email about it." >&2
+    fi
 fi
 
 (

@@ -22,9 +22,12 @@ tar -czf "$work/files.tar.gz" -C /var/lib/books/live app
 # Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
 cp /etc/books/live.env "$work/live.env"
 
-shopt -s nullglob
-for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env} "$copy"/totals.*; do
+for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env}; do
     aws s3 cp --only-show-errors "$file" "$target/${file##*/}"
+done
+shopt -s nullglob
+for file in "$copy"/totals.*; do
+    aws s3 cp --only-show-errors "$file" "$target/${file##*/}" || complete=false
 done
 echo "Backed up to $target"
 $complete || { echo "This backup has no totals." >&2; exit 2; }

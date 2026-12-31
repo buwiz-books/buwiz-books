@@ -157,6 +157,7 @@ systemctl start books-release@test
 systemctl start books-release@live
 runs live build-5
 [[ ! -e /srv/books/live/failed/build-5 ]] || fail "missing totals marked the release as failed"
+grep -q 'Storing the totals of a backup failed' "$bucket/emails" || fail "the founders got no alert about the backup of the release"
 install -m 0644 "$here/share/books/totals.sql" /usr/local/share/books/totals.sql
 backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
 for file in database.dump files.tar.gz live.env; do

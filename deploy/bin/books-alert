@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Emails the founders that a systemd unit failed.
+# Emails the founders that a systemd unit failed, or only a part of its work: books-alert UNIT [PART]
 set -euo pipefail
-unit=${1:?usage: books-alert UNIT}
+unit=${1:?usage: books-alert UNIT [PART]}
+failed=${2:-$unit}
 # shellcheck source=/dev/null
 source /etc/books/server.conf
 PATH=$PATH:/snap/bin
 # shellcheck disable=SC2153
 IFS=, read -ra founders <<< "$FOUNDERS"
 aws ses send-email --region "$MAIL_REGION" --from "$MAIL_FROM" --to "${founders[@]}" \
-    --subject "Books server: $unit failed" \
-    --text "$unit failed on the Books server. To see why, run: journalctl -u $unit -n 50"
+    --subject "Books server: $failed failed" \
+    --text "$failed failed on the Books server. To see why, run: journalctl -u $unit -n 50"
