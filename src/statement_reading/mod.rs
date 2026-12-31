@@ -513,11 +513,11 @@ impl StatementReading {
                 let (code, reason) = match limit {
                     AiError::OverDailyLimit => (
                         TOO_MANY_PAGES,
-                        "This statement has too many pages for what the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                        "This file has too many pages for what the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes".to_string(),
                     ),
                     AiError::OverServerLimit => (
                         TOO_MANY_PAGES,
-                        "This statement has too many pages for what the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                        "This file has too many pages for what the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes".to_string(),
                     ),
                     other => (other.class(), other.to_string()),
                 };

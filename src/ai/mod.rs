@@ -295,8 +295,8 @@ pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
-    /// Models that the calls of this gateway do not ask while the chain has another one.
-    left_out: Vec<Uuid>,
+    /// Models that the calls of this gateway ask after the others.
+    moved_to_the_end: Vec<Uuid>,
 }
 
 impl Ai {
@@ -305,7 +305,7 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
-            left_out: Vec::new(),
+            moved_to_the_end: Vec::new(),
         }
     }
 
@@ -838,23 +838,24 @@ impl Ai {
         })
         .await
         .map(|chain| {
-            chain.map(|candidates| {
-                let is_left_out = |candidate: &CandidateRow| self.left_out.contains(&candidate.model_row_id);
-                // The models that stayed can be gone by now, and a call always has a model to ask.
-                if candidates.iter().all(is_left_out) {
-                    return candidates;
-                }
+            chain.map(|mut candidates| {
+                candidates.sort_by_key(|row| {
+                    (
+                        row.status == "invalid",
+                        self.moved_to_the_end.contains(&row.model_row_id),
+                    )
+                });
                 candidates
-                    .into_iter()
-                    .filter(|candidate| !is_left_out(candidate))
-                    .collect()
             })
         })
     }
 
-    /// This gateway without the models that come before the first one that has room for all `requests` together, or
-    /// the money limit when no model has. A limit that ends with the day is named before one that needs a cheaper
-    /// model or a higher limit. Only looks: each call still reserves its own money, for its longest answer.
+    // Decided: the models that cannot pay for all requests move to the end of the chain, in their old order, so a
+    // model that fits is asked first and a call always has a next model. The price: when the models that fit fail, a
+    // dear model can use the money that the check counted on.
+    /// This gateway with the models that have room for all `requests` together first, or the money limit when no
+    /// model has. A limit that ends with the day is named before one that needs a cheaper model or a higher limit.
+    /// Only looks: each call still reserves its own money, for its longest answer.
     pub async fn for_all(
         &self,
         task: AiTask,
@@ -873,7 +874,8 @@ impl Ai {
             return Ok(Ok(self.clone()));
         };
         let mut limit = None;
-        for (index, candidate) in candidates.iter().enumerate() {
+        let mut fitting = Vec::new();
+        for candidate in &candidates {
             // A connection whose key was refused cannot be counted on.
             if candidate.status == "invalid" || candidate.api_key().is_err() {
                 continue;
@@ -900,18 +902,21 @@ impl Ai {
                 usage::ReservationOutcome::Rejected(AiError::Budget)
                 | usage::ReservationOutcome::Unpriced
                 | usage::ReservationOutcome::ModelGone => {}
-                usage::ReservationOutcome::Reserved { .. } => {
-                    let mut ai = self.clone();
-                    ai.left_out
-                        .extend(candidates[..index].iter().map(|candidate| candidate.model_row_id));
-                    return Ok(Ok(ai));
-                }
+                usage::ReservationOutcome::Reserved { .. } => fitting.push(candidate.model_row_id),
                 usage::ReservationOutcome::Rejected(_) | usage::ReservationOutcome::Busy => {
-                    return Ok(Ok(self.clone()));
+                    if fitting.is_empty() {
+                        return Ok(Ok(self.clone()));
+                    }
                 }
             }
         }
-        Ok(limit.map_or_else(|| Ok(self.clone()), Err))
+        if fitting.is_empty() {
+            return Ok(limit.map_or_else(|| Ok(self.clone()), Err));
+        }
+        let mut ai = self.clone();
+        let models = candidates.iter().map(|candidate| candidate.model_row_id);
+        ai.moved_to_the_end = models.filter(|model| !fitting.contains(model)).collect();
+        Ok(Ok(ai))
     }
 
     async fn can_ask_one_of(

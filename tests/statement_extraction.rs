@@ -1432,9 +1432,8 @@ async fn calls_of_reads(ws_id: Uuid) -> laravel::Result<Option<i64>> {
 
 #[laravel::test]
 async fn a_file_that_costs_more_than_a_whole_day_is_not_read(app: Application) -> laravel::Result<()> {
-    let server = "This statement has too many pages for what the AI may cost in one day on this server.";
-    let own =
-        "This statement has too many pages for what the AI may cost in one day here. An admin can raise the limit";
+    let server = "This file has too many pages for what the AI may cost in one day on this server.";
+    let own = "This file has too many pages for what the AI may cost in one day here. An admin can raise the limit";
     for (name, limit, used, pages, reason) in [
         ("server", "1", "0", 10, server),
         ("server-used", "1", "0.9", 10, server),
@@ -1611,7 +1610,7 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
     let busy = || client::response().status(429);
     for (name, pages, stops, asked) in [
         ("cheaper", 10, false, vec![("gpt-4.1-nano", 10)]),
-        ("again", 10, true, vec![("gpt-4.1-nano", 11)]),
+        ("again", 10, true, vec![("gpt-4.1", 1), ("gpt-4.1-nano", 11)]),
         ("dearer", 2, false, vec![("gpt-4.1", 2)]),
         ("one-page", 1, false, vec![("gpt-4.1", 1)]),
     ] {
@@ -1630,7 +1629,10 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
         let _queue = queue::fake();
         let mut replies = client::sequence().push(page.clone());
         if stops {
-            replies = replies.push(busy()).push(busy()).push(busy());
+            // Both models are busy at the second page.
+            for _ in 0..6 {
+                replies = replies.push(busy());
+            }
         }
         for _ in 1..pages {
             replies = replies.push(page.clone());
@@ -1649,7 +1651,7 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
             "{name}: {:?}",
             result.reasons
         );
-        http.assert_sent_count(pages as usize + if stops { 3 } else { 0 });
+        http.assert_sent_count(pages as usize + if stops { 6 } else { 0 });
         let calls = calls_by_model(ws_id).await?;
         let calls: Vec<_> = calls.iter().map(|(model, count)| (model.as_str(), *count)).collect();
         assert_eq!(calls, asked, "{name}");
@@ -1658,11 +1660,22 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
 }
 
 #[laravel::test]
-async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Application) -> laravel::Result<()> {
-    for way in ["deleted", "switched-off", "out-of-the-chain", "no-price"] {
+async fn a_read_goes_on_with_the_models_that_were_moved_back_when_its_model_is_gone(
+    app: Application,
+) -> laravel::Result<()> {
+    let page = openai_reply(&november_page().to_string());
+    for (way, stop, dear_pages, cheap_calls) in [
+        ("deleted", None, 4, 2),
+        ("switched-off", None, 4, 2),
+        ("out-of-the-chain", None, 4, 2),
+        ("no-price", None, 4, 2),
+        ("refused-key", Some((401, 1)), 4, 3),
+        ("busy", Some((429, 3)), 1, 6),
+    ] {
         let (ws_id, owner) = configured_reader(&app, &format!("statement-gone-{way}")).await?;
         let conn = connection(ws_id, "openai", None, true).await?;
         let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+        let conn = connection(ws_id, "openai", None, true).await?;
         let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
         set_default(ws_id, "vision", &[dear, cheap]).await?;
         // A page costs about 0.19 on the first model, as expected, so six pages fit only the second one.
@@ -1688,7 +1701,7 @@ async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Applica
                      ELSIF way = 'no-price' THEN
                          UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL
                          WHERE id = NEW.model_id;
-                     ELSE
+                     ELSIF way = 'out-of-the-chain' THEN
                          UPDATE ai_capability_defaults SET model_ids = model_ids - NEW.model_id::text
                          WHERE workspace_id = NEW.workspace_id;
                      END IF;
@@ -1707,11 +1720,16 @@ async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Applica
         })
         .await?;
         let _queue = queue::fake();
+        let mut replies = client::sequence().push(page.clone()).push(page.clone());
+        let (status, failures) = stop.unwrap_or_default();
+        for _ in 0..failures {
+            replies = replies.push(status);
+        }
+        for _ in 2..6 {
+            replies = replies.push(page.clone());
+        }
         let http = client::fake()
-            .with(
-                "api.openai.com/v1/chat/completions",
-                openai_reply(&november_page().to_string()),
-            )
+            .with("api.openai.com/v1/chat/completions", replies)
             .prevent_stray_requests();
         let id = start_pages(ws_id, owner, 6).await?;
         let result = StatementReading::run(ws_id, id).await?;
@@ -1721,10 +1739,13 @@ async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Applica
             "{way}: {:?}",
             result.reasons
         );
-        http.assert_sent_count(6);
+        http.assert_sent_count(6 + failures);
         assert_eq!(
             calls_by_model(ws_id).await?,
-            [("gpt-4.1".to_string(), 4), ("gpt-4.1-nano".to_string(), 2)],
+            [
+                ("gpt-4.1".to_string(), dear_pages),
+                ("gpt-4.1-nano".to_string(), cheap_calls)
+            ],
             "{way}"
         );
         with_admin_context(async || {
@@ -1802,35 +1823,43 @@ async fn a_model_whose_key_was_refused_is_not_counted_on_for_a_whole_file(app: A
 
 #[laravel::test]
 async fn a_later_model_stays_the_fallback_of_the_first_one_that_fits(app: Application) -> laravel::Result<()> {
-    let (ws_id, owner) = configured_reader(&app, "statement-fit-fallback").await?;
-    let conn = connection(ws_id, "openai", None, true).await?;
-    let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
-    let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
-    let last = model(ws_id, conn, "gpt-4o", json!(["vision"])).await?;
-    set_default(ws_id, "vision", &[dear, cheap, last]).await?;
-    with_admin_context(async move || {
-        db::query!("UPDATE ai_models SET input_price_per_mtok = 5000 WHERE id = {dear}")
-            .update()
-            .await
-    })
-    .await?;
-    let page = openai_reply(&november_page().to_string());
-    let mut declined = openai_reply("");
-    declined["choices"][0]["message"]["refusal"] = json!("No");
-    let _queue = queue::fake();
-    let _http = client::fake()
-        .with(
-            "api.openai.com/v1/chat/completions",
-            client::sequence().push(declined).push(page.clone()).push(page),
-        )
-        .prevent_stray_requests();
-    let id = start_two_pages(ws_id, owner).await?;
-    let result = StatementReading::run(ws_id, id).await?;
-    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
-    assert_eq!(
-        calls_by_model(ws_id).await?,
-        [("gpt-4.1-nano".to_string(), 2), ("gpt-4o".to_string(), 1)]
-    );
+    for dear_first in [true, false] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-fit-fallback-{dear_first}")).await?;
+        let conn = connection(ws_id, "openai", None, true).await?;
+        let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+        let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+        let last = model(ws_id, conn, "gpt-4o", json!(["vision"])).await?;
+        // The model that cannot pay for the file is asked last, wherever it stands.
+        let chain = if dear_first {
+            [dear, cheap, last]
+        } else {
+            [cheap, dear, last]
+        };
+        set_default(ws_id, "vision", &chain).await?;
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET input_price_per_mtok = 5000 WHERE id = {dear}")
+                .update()
+                .await
+        })
+        .await?;
+        let page = openai_reply(&november_page().to_string());
+        let mut declined = openai_reply("");
+        declined["choices"][0]["message"]["refusal"] = json!("No");
+        let _queue = queue::fake();
+        let _http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                client::sequence().push(declined).push(page.clone()).push(page),
+            )
+            .prevent_stray_requests();
+        let id = start_two_pages(ws_id, owner).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+        assert_eq!(
+            calls_by_model(ws_id).await?,
+            [("gpt-4.1-nano".to_string(), 2), ("gpt-4o".to_string(), 1)]
+        );
+    }
     Ok(())
 }
 
