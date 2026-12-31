@@ -17,11 +17,6 @@ if [[ ${1:-} != --locked ]]; then
         # A bit longer than systemd lets a release run.
         flock -w 11700 9 || { echo "It was not done after 3 hours and 15 minutes, so there is no backup." >&2; exit 1; }
     }
-    # The time limit starts here, so a long wait takes nothing from it.
-    code=0
-    timeout -k 1m 3h "$0" --locked || code=$?
-    [[ $code != 124 && $code != 137 ]] || echo "The backup was not done after 3 hours, so it was stopped." >&2
-    exit "$code"
 fi
 
 work=$(mktemp -d -p /var/tmp)
@@ -41,18 +36,20 @@ tar -czf "$work/files.tar.gz" -C /var/lib/books/live app || packed=$?
 # Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
 cp /etc/books/live.env "$work/live.env"
 
+# What goes over the network can outlive this script, so it doesn't get the lock.
+upload() { aws s3 cp --only-show-errors "$1" "$target/${1##*/}" 9>&-; }
 for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env}; do
-    aws s3 cp --only-show-errors "$file" "$target/${file##*/}"
+    upload "$file" || exit 1
 done
 shopt -s nullglob
 for file in "$copy"/totals.*; do
-    aws s3 cp --only-show-errors "$file" "$target/${file##*/}" 2> "$work/upload" || complete=false
+    upload "$file" 2> "$work/upload" || complete=false
     tee -a "$work/problem" < "$work/upload" >&2
 done
 echo "Backed up to $target"
 if ! $complete; then
     echo "This backup has no totals." >&2
-    books-alert "Storing the totals of a backup" "The backup itself is stored. The error was: $(tail -n 20 "$work/problem")" || {
+    books-alert "Storing the totals of a backup" "The backup itself is stored. The error was: $(tail -n 20 "$work/problem")" 9>&- || {
         echo "The founders got no email about it." >&2
         exit 11
     }

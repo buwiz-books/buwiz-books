@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -81,6 +81,11 @@ fn run(command: &mut Command) -> (bool, String) {
     let output = command.output().unwrap();
     let text = [output.stdout, output.stderr].concat();
     (output.status.success(), String::from_utf8_lossy(&text).into_owned())
+}
+
+/// Sends a signal to a process, or to a process group with a minus before its number. Returns whether it exists.
+fn signal(signal: &str, target: &str) -> bool {
+    run(Command::new("kill").args([signal, "--", target])).0
 }
 
 /// A database that is removed when the test ends, also when it fails.
@@ -534,6 +539,24 @@ if [[ $1 == ses ]]; then echo \"email: $*\" >> '{root}/emails'; exit; fi
         )
     }
 
+    /// Starts a backup in its own process group and returns once a stand-in says that it is held open.
+    fn start_backup_until_held(&self) -> laravel::Result<std::process::Child> {
+        let mut backup = self
+            .command("books-backup")
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()?;
+        let output = BufReader::new(backup.stdout.take().unwrap());
+        let held = output.lines().any(|line| line.unwrap() == "held");
+        assert!(held, "the backup was not held open");
+        Ok(backup)
+    }
+
+    fn lock_is_free(&self) -> laravel::Result<bool> {
+        let lock = fs::File::open(self.path("run/books-release-live.lock"))?;
+        Ok(lock.try_lock().is_ok())
+    }
+
     fn stored(&self) -> Vec<String> {
         let mut stored: Vec<_> = fs::read_dir(self.path("bucket"))
             .unwrap()
@@ -759,23 +782,40 @@ async fn a_backup_waits_until_the_lock_is_free() -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn a_backup_that_works_too_long_is_a_failure() -> laravel::Result<()> {
+async fn a_person_can_stop_a_backup() -> laravel::Result<()> {
     let books = books().await?;
     let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
-    let backup = server.tools.0.join("books-backup");
-    let text = fs::read_to_string(&backup)?;
-    assert!(text.contains("timeout -k 1m 3h "));
-    fs::write(&backup, text.replace("timeout -k 1m 3h ", "timeout -k 1m 3s "))?;
-    server.on_upload("sleep 60\n")?;
+    server.on_upload("echo held\nexec sleep 60\n")?;
+    let mut backup = server.start_backup_until_held()?;
 
-    let (code, text) = server.back_up();
-    assert_eq!(code, Some(124), "{text}");
-    assert!(
-        text.contains("The backup was not done after 3 hours, so it was stopped."),
-        "{text}"
-    );
-    let lock = fs::File::open(server.path("run/books-release-live.lock"))?;
-    assert!(lock.try_lock().is_ok(), "the lock is still held");
+    // Ctrl-C reaches the process group that the terminal started...
+    signal("-INT", &format!("-{}", backup.id()));
+    assert_eq!(backup.wait()?.signal(), Some(2), "Ctrl-C did not end it");
+    assert!(server.lock_is_free()?, "the lock is still held");
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_upload_or_an_email_that_outlives_the_backup_does_not_hold_the_lock() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 1 / 0;\n")?;
+    for call in ["s3", "ses"] {
+        stand_in(
+            &server.tools,
+            "aws",
+            &format!("[[ $1 == {call} ]] || exit 0\necho held\nexec sleep 60\n"),
+        )?;
+        let mut backup = server.start_backup_until_held()?;
+        let group = format!("-{}", backup.id());
+        backup.kill()?;
+        backup.wait()?;
+
+        let alive = signal("-0", &group);
+        let free = server.lock_is_free()?;
+        signal("-KILL", &group);
+        assert!(alive, "{call}: nothing outlived the backup");
+        assert!(free, "{call}: the lock is still held");
+    }
     Ok(())
 }
 
@@ -1230,7 +1270,7 @@ esac
         assert!(held, "the release was not held open");
         // The script hears it first, and then everything that it started...
         for target in [release.id().to_string(), format!("-{}", release.id())] {
-            run(Command::new("kill").args(["-TERM", "--", &target]));
+            signal("-TERM", &target);
         }
         assert!(!release.wait()?.success());
         Ok(())
