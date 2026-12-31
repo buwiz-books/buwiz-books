@@ -1599,6 +1599,87 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
 }
 
 #[laravel::test]
+async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Application) -> laravel::Result<()> {
+    for way in ["deleted", "switched-off", "out-of-the-chain", "no-price"] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-gone-{way}")).await?;
+        let conn = connection(ws_id, "openai", None, true).await?;
+        let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+        let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+        set_default(ws_id, "vision", &[dear, cheap]).await?;
+        // A page costs about 0.20 on the first model, as estimated, so six pages fit only the second one.
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {dear}")
+                .update()
+                .await?;
+            db::query!("SELECT set_config('books.way', {way}, true)")
+                .statement()
+                .await?;
+            db::query!(
+                "CREATE FUNCTION the_second_page_ends() RETURNS trigger LANGUAGE plpgsql AS $$
+                 DECLARE way text := current_setting('books.way');
+                 BEGIN
+                     IF (SELECT COUNT(*) FROM ai_invocations
+                         WHERE workspace_id = NEW.workspace_id AND status = 'ok') <> 2 THEN
+                         RETURN NEW;
+                     END IF;
+                     IF way = 'deleted' THEN
+                         DELETE FROM ai_models WHERE id = NEW.model_id;
+                     ELSIF way = 'switched-off' THEN
+                         UPDATE ai_models SET enabled = false WHERE id = NEW.model_id;
+                     ELSIF way = 'no-price' THEN
+                         UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL
+                         WHERE id = NEW.model_id;
+                     ELSE
+                         UPDATE ai_capability_defaults SET model_ids = model_ids - NEW.model_id::text
+                         WHERE workspace_id = NEW.workspace_id;
+                     END IF;
+                     RETURN NEW;
+                 END $$"
+            )
+            .statement()
+            .await?;
+            db::query!(
+                "CREATE TRIGGER the_second_page_ends AFTER UPDATE OF status ON ai_invocations
+                 FOR EACH ROW EXECUTE FUNCTION the_second_page_ends()"
+            )
+            .statement()
+            .await?;
+            Ok(())
+        })
+        .await?;
+        let _queue = queue::fake();
+        let http = client::fake()
+            .with(
+                "api.openai.com/v1/chat/completions",
+                openai_reply(&november_page().to_string()),
+            )
+            .prevent_stray_requests();
+        let id = start_pages(ws_id, owner, 6).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(
+            result.status,
+            ExtractionStatus::Completed,
+            "{way}: {:?}",
+            result.reasons
+        );
+        http.assert_sent_count(6);
+        assert_eq!(
+            calls_by_model(ws_id).await?,
+            [("gpt-4.1".to_string(), 4), ("gpt-4.1-nano".to_string(), 2)],
+            "{way}"
+        );
+        with_admin_context(async || {
+            db::query!("DROP FUNCTION the_second_page_ends() CASCADE")
+                .statement()
+                .await?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_model_whose_key_was_refused_is_not_counted_on_for_a_whole_file(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = configured_reader(&app, "statement-invalid-key").await?;
     let paid = connection(ws_id, "openai", None, true).await?;

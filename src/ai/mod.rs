@@ -292,7 +292,7 @@ pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
-    /// Models that the calls of this gateway do not ask.
+    /// Models that the calls of this gateway do not ask while the chain has another one.
     left_out: Vec<Uuid>,
 }
 
@@ -835,9 +835,16 @@ impl Ai {
         })
         .await
         .map(|chain| {
-            chain.map(|mut candidates| {
-                candidates.retain(|candidate| !self.left_out.contains(&candidate.model_row_id));
+            chain.map(|candidates| {
+                let is_left_out = |candidate: &CandidateRow| self.left_out.contains(&candidate.model_row_id);
+                // The models that stayed can be gone by now, and a call always has a model to ask.
+                if candidates.iter().all(is_left_out) {
+                    return candidates;
+                }
                 candidates
+                    .into_iter()
+                    .filter(|candidate| !is_left_out(candidate))
+                    .collect()
             })
         })
     }
