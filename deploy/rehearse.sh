@@ -41,6 +41,7 @@ rm -f /usr/local/bin/aws
 cat > /usr/local/bin/aws << AWS
 #!/bin/bash
 if [[ \$1 == s3 ]]; then
+    while [[ -e "$bucket/hold" ]]; do touch "$bucket/held"; sleep 1; done
     target="$bucket/\${5#s3://}"
     mkdir -p "\$(dirname "\$target")"
     cp "\$4" "\$target"
@@ -132,6 +133,7 @@ step "A backup restores"
 backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
 [[ -f $backup/live.env ]] || fail "the backup has no settings"
 tar -xzOf "$backup/files.tar.gz" app/receipt.txt | grep -q 'a receipt' || fail "the backup has no files"
+"$here/restore-check.sh" "$backup" || fail "the backup doesn't come back the same"
 "$here/restore.sh" "$backup"
 kept=$(runuser -u postgres -- psql -Atd books_live -c "SELECT count(*) FROM users WHERE email = 'kept@example.com'")
 [[ $kept == 1 ]] || fail "the restored database lost a person"
@@ -143,10 +145,54 @@ psql "$login" -qc 'SELECT count(*) FROM users' > /dev/null || fail "the app can'
 kept=$(runuser -u postgres -- psql -Atc "SELECT count(*) FROM pg_database WHERE datname LIKE 'books_live_before_%'")
 [[ $kept == 2 ]] || fail "a second restore removed the first replaced database"
 
-step "A release that was interrupted finishes"
-rm /srv/books/live/passed/build-4
+step "A backup, a release and a restore never run at the same time"
+stored() { find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | wc -l; }
+earlier=$(stored)
+exec 8> /run/books-release-live.lock
+flock 8
+touch "$bucket/hold"
+systemctl start --no-block books-backup
+sleep 3
+[[ $(systemctl is-active books-backup) == activating && ! -e $bucket/held ]] || fail "the backup did not wait for the lock"
+exec 8>&-
+for _ in {1..30}; do
+    [[ ! -e $bucket/held ]] || break
+    sleep 1
+done
+[[ -e $bucket/held ]] || fail "the backup did not run after the lock was free"
+! "$here/restore.sh" "$backup" || fail "a restore ran during a backup"
+rm "$bucket/hold"
+systemctl start books-backup || fail "the backup that waited failed"
+(($(stored) > earlier)) || fail "the backup that waited stored nothing"
+
+step "A backup without totals is still a backup, and lets a release go on"
+totals_alerts() { grep -c 'Storing the totals of a backup failed.*The backup itself is stored' "$bucket/emails" || true; }
+echo 'SELECT 1 / 0;' > /usr/local/share/books/totals.sql
+systemctl start books-backup || fail "a backup without totals counts as a failed one"
+[[ $(systemctl show --property ExecMainStatus --value books-backup) == 10 ]] || fail "a backup without totals didn't end with 10"
+sleep 3
+[[ $(totals_alerts) == 1 ]] || fail "the founders got no alert about the totals"
+grep -q 'division by zero' "$bucket/emails" || fail "the alert doesn't say why the totals failed"
+! grep -q 'books-backup.service failed' "$bucket/emails" || fail "the founders got a second alert"
+publish build-5 "$bundle"
+point test build-5
+point live build-5
+systemctl start books-release@test
 systemctl start books-release@live
-[[ -e /srv/books/live/passed/build-4 ]] || fail "the interrupted release did not finish"
-runs live build-4
+runs live build-5
+[[ ! -e /srv/books/live/failed/build-5 ]] || fail "missing totals marked the release as failed"
+[[ $(totals_alerts) == 2 ]] || fail "the founders got no alert about the backup of the release"
+install -m 0644 "$here/share/books/totals.sql" /usr/local/share/books/totals.sql
+backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
+for file in database.dump files.tar.gz live.env; do
+    [[ -s $backup/$file ]] || fail "the backup without totals has no $file"
+done
+[[ ! -e $backup/totals.txt ]] || fail "the failed totals were kept"
+
+step "A release that was interrupted finishes"
+rm /srv/books/live/passed/build-5
+systemctl start books-release@live
+[[ -e /srv/books/live/passed/build-5 ]] || fail "the interrupted release did not finish"
+runs live build-5
 
 step "Everything works"

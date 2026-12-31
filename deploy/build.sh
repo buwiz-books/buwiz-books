@@ -14,5 +14,6 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/resources" "$out"
 cp "${CARGO_TARGET_DIR:-target}/release/books" "$work/books"
 cp -R public "$work/public"
+cp -R lang "$work/lang"
 cp -R resources/views "$work/resources/views"
 tar -czf "$out/books.tar.gz" -C "$work" .

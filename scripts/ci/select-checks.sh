@@ -35,7 +35,7 @@ reason="no relevant files changed"
 case "$area" in
     rust)
         rust_impacted=false
-        if matches_any '^(resources/js/components/assistant/contract\.json|Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|src/|database/|tests/|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
+        if matches_any '^(resources/js/components/assistant/contract\.json|Cargo\.(toml|lock)|build\.rs|rustfmt\.toml|rust-toolchain(\.toml)?|\.cargo/|lang/|src/|database/|tests/|deploy/(bin/books-(alert|backup|copy|release)|(restore(-check)?|setup)\.sh|server\.conf\.example|share/|systemd/books-(backup|release@)\.service)|\.agents/skills/impeccable-rust/(cli/|impeccable-rust)|\.github/workflows/ci\.yml|scripts/ci/)'; then
             rust_impacted=true
         fi
         if matches_any '^\.agents/skills/impeccable-rust/(cli/|impeccable-rust)'; then
@@ -54,7 +54,8 @@ case "$area" in
 
         high_risk=false
         # tests/assistant_page_contract.rs compares contract.json with the replies of the server...
-        if matches_any '^(database/|tests/|src/|resources/js/components/assistant/contract\.json)'; then
+        # tests/backup_restore.rs runs the scripts that copy and check a database...
+        if matches_any '^(database/|tests/|src/|deploy/(bin/books-(alert|backup|copy|release)|(restore(-check)?|setup)\.sh|server\.conf\.example|share/|systemd/books-(backup|release@)\.service)|scripts/ci/install-postgres-client\.sh|resources/js/components/assistant/contract\.json)'; then
             high_risk=true
         fi
 
@@ -64,17 +65,19 @@ case "$area" in
             fi
         fi
 
-        # tests/frontend_routes.rs compares the addresses in resources/js with the routes...
-        if [[ "$tests" == false ]] && matches_any '^resources/js/'; then
+        # tests/frontend_routes.rs compares the addresses in resources/js with the routes, tests/language.rs its texts
+        # with lang/, and both tests/language.rs and tests/home_screen.rs read the page from resources/views. The icons
+        # and the service worker are in public/...
+        if [[ "$tests" == false ]] && matches_any '^(resources/(js|views)|lang|public)/'; then
             routes=true
             if [[ "$run" == false ]]; then
-                reason="only the front-end route test is needed"
+                reason="only the tests that read the front end are needed"
             fi
         fi
         ;;
     frontend)
         frontend_impacted=false
-        if matches_any '^(package(-lock)?\.json|tsconfig.*\.json|vite\.config\.|vitest\.config\.|resources/|public/|\.github/workflows/ci\.yml|scripts/ci/)'; then
+        if matches_any '^(package(-lock)?\.json|tsconfig.*\.json|vite\.config\.|vitest\.config\.|lang/|resources/|public/|\.github/workflows/ci\.yml|scripts/ci/)'; then
             frontend_impacted=true
         fi
         if [[ "$frontend_impacted" == true ]] || has_label "ci: full"; then

@@ -5,6 +5,7 @@
 @source not '../../src';
 @source not '../../storage';
 @source not '../../target';
+@source not '../../public';
 
 @custom-variant dark (&:where(.dark, .dark *));
 

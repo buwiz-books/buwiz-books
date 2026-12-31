@@ -46,6 +46,7 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
     const otpVerifyForm = useForm({
         email: otpEmail,
         code: '',
+        remember: true,
     });
 
     useEffect(() => {
@@ -347,6 +348,16 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                 </span>
                             </div>
 
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+                                <input
+                                    type="checkbox"
+                                    checked={otpVerifyForm.data.remember}
+                                    onChange={(e) => otpVerifyForm.setData('remember', e.target.checked)}
+                                    className="h-4 w-4 rounded border-slate-300 text-[#2a9d8f] focus:ring-[#2a9d8f]"
+                                />
+                                Keep me signed in on this device
+                            </label>
+
                             <CodeInput
                                 key={codeInputKey}
                                 error={failure ? undefined : otpVerifyForm.errors.code}
@@ -374,6 +385,11 @@ export default function Login({ status, otpSent = false, otpEmail = '', initialT
                                     >
                                         {otpRequestForm.processing ? 'Sending code...' : 'Resend verification code'}
                                     </button>
+                                )}
+                                {otpRequestForm.errors.email && (
+                                    <p role="alert" className="mt-1 text-red-600 dark:text-red-400">
+                                        {otpRequestForm.errors.email}
+                                    </p>
                                 )}
                             </div>
                         </form>

@@ -7,7 +7,8 @@ copy=${1:?usage: books-release live|test}
 source /etc/books/server.conf
 root=/srv/books/$copy
 exec 9> "/run/books-release-$copy.lock"
-flock -n 9 || exit 0
+flock -n 9 || { echo "A release, a backup, a restore, a check or a setup is running. This run does nothing."; exit 0; }
+rm -f "$root/installing"
 
 pointer=$(curl -fsSL --max-time 30 "$RELEASES_URL/channels/$copy" 2> /dev/null) || exit 0
 read -r build sha256 _ <<< "$pointer"
@@ -58,10 +59,13 @@ is_healthy() {
 give_up() {
     trap - ERR
     touch "$root/failed/$build"
+    rm -f "$root/installing"
     echo "$build was not installed on the $copy copy: $1" >&2
     exit 1
 }
 trap 'give_up "line $LINENO failed"' ERR
+# A release that is stopped leaves this file, and books-release-ended reads it.
+echo "$build" > "$root/installing"
 
 release=$root/releases/$build
 if ! $unfinished; then
@@ -76,8 +80,11 @@ if ! $unfinished; then
     echo "$previous" > "$root/previous"
 fi
 
+backed_up=0
 if [[ $copy == live && -n $previous ]] && ! $unfinished; then
-    books-backup
+    books-backup --locked || backed_up=$?
+    [[ $backed_up == 0 || $backed_up == 10 || $backed_up == 11 ]] || give_up "the backup failed"
+    [[ $backed_up == 0 ]] || echo "The backup is stored without its totals. $build goes on."
 fi
 
 (
@@ -110,10 +117,18 @@ systemctl enable -q "books-web@$copy" "books-reverb@$copy" "books-worker-webhook
     "books-worker-default@$copy" "books-worker-ai@$copy"
 systemctl enable -q --now "books-schedule@$copy.timer"
 touch "$root/passed/$build"
+trap - ERR
+rm -f "$root/installing"
 echo "$build runs on the $copy copy."
 
 # Workers can still be finishing a job on an older version, so a few stay.
 find "$root/releases" -mindepth 1 -maxdepth 1 -printf '%T@ %p\n' | sort -rn | tail -n +6 | cut -d' ' -f2- |
     while read -r old; do
         [[ $old == "$(readlink -f "$root/current")" ]] || rm -rf "$old"
-    done
+    done || echo "Not every old release could be removed." >&2
+
+# The failure of this unit makes systemd try to email the founders again.
+if [[ $backed_up == 11 ]]; then
+    echo "$build is installed, but no email told the founders that its backup has no totals." >&2
+    exit 1
+fi

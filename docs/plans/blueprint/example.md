@@ -81,7 +81,7 @@ Four entries: 6,390.00 on each side. With the fifth: 6,960.00. The drawer: 2,700
 
 First numbers: 67,990 + 795 = 68,785 = 1,150 + 67,635. After: 69,340 + 905 = 70,245 = 1,150 + 67,635 - 300 + 1,760. The 1,760 is 3,850 - 2,090. The page never calls it profit. With a deposit of 1,000 that is not ours yet, Owner's Capital starts at 66,635.
 
-"The market was 1,400": Sales Revenue 100.00 left, Cash on Hand 100.00 right. Cash on Hand 100.00 left, Cost of Goods Sold 100.00 right. Sold is then 3,750. All places stay 69,340.
+"The market was 1,400": entries 1 and 2 are taken back in full. The new entry 1 has Cash on Hand 2,710.00, GCash 780.00 and Accounts Receivable, Dodong 260.00 left, and Sales Revenue 3,750.00 right. The new entry 2 has Cost of Goods Sold 1,400.00, Helpers' Pay 500.00 and Operating Expenses 90.00 left, and Cash on Hand 1,990.00 right. Sold is then 3,750. All places stay 69,340.
 
 ### The Carwash (Luz, no VAT, normal tax and the 3% tax)
 

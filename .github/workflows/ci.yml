@@ -75,6 +75,10 @@ jobs:
               if: steps.select.outputs.run == 'true' && steps.select.outputs.tests == 'true'
               run: scripts/ci/install-poppler.sh
 
+            - name: Install the PostgreSQL client
+              if: steps.select.outputs.run == 'true' && steps.select.outputs.tests == 'true'
+              run: scripts/ci/install-postgres-client.sh
+
             - name: Check formatting
               if: steps.select.outputs.run == 'true'
               run: cargo fmt --check
@@ -109,9 +113,9 @@ jobs:
               if: steps.select.outputs.tests == 'true'
               run: cargo test
 
-            - name: Test front-end routes
+            - name: Test front-end routes, texts and home screen
               if: steps.select.outputs.routes == 'true'
-              run: cargo test --test frontend_routes
+              run: cargo test --test frontend_routes --test language --test home_screen
 
     frontend:
         name: Frontend

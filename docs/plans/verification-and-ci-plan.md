@@ -61,13 +61,13 @@ CI keeps the existing required check names `Rust` and `Frontend`, but each job f
 |---|---|---|
 | Docs, README, plans, or skill Markdown only | Skips Rust checks quickly and reports success | Skips frontend checks quickly and reports success |
 | Rust-only low-risk build/config/tooling change | `cargo fmt --check` + Clippy | Skips |
-| Rust high-risk change (production `src/`, `database/`, or `tests/`) | Format + Clippy + `cargo test` | Skips unless frontend files also changed |
+| Rust high-risk change (production `src/`, `database/`, `tests/`, or the backup scripts in `deploy/`) | Format + Clippy + `cargo test` | Skips unless frontend files also changed |
 | Vendored `/impeccable-rust` CLI change | Root Rust checks plus vendored CLI format + Clippy; vendored CLI tests when full tests are selected | Skips |
 | Frontend-only change | Skips Rust checks, except the route test for `resources/js/` | Typecheck + lint/format + unit tests + build |
 | Mixed backend/frontend change | Rust rules above | Full frontend checks |
 | Push to `main` | Full Rust test suite when Rust-affected | Full frontend checks when frontend-affected |
 
-A change in `resources/js/` always runs the test that every workspace address in the front end has a route. It is part of `cargo test`; when the diff does not select the full suite, the Rust job runs it alone with `cargo test --test frontend_routes`. A change of `resources/js/components/assistant/contract.json` selects the full suite, because `tests/assistant_page_contract.rs` compares it with the replies of the server.
+A change in `resources/js/` always runs the test that every workspace address in the front end has a route. It is part of `cargo test`; when the diff does not select the full suite, the Rust job runs it alone with `cargo test --test frontend_routes`. A change of `resources/js/components/assistant/contract.json` selects the full suite, because `tests/assistant_page_contract.rs` compares it with the replies of the server. So does a change of `deploy/share/`, `deploy/restore.sh`, `deploy/restore-check.sh`, `deploy/setup.sh`, `deploy/server.conf.example`, `books-backup.service` or `books-release@.service` in `deploy/systemd/`, or `books-alert`, `books-backup`, `books-copy`, `books-release` or `books-release-ended` in `deploy/bin/`, because `tests/backup_restore.rs` runs these scripts with these settings. A change of `scripts/ci/install-postgres-client.sh` does too, because that test uses the client it installs.
 
 ### Labels
 

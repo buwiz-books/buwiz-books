@@ -1,21 +1,26 @@
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use laravel::auth::{Auth, Authenticated};
+use laravel::cache;
 use laravel::db;
 use laravel::errors::Errors;
 use laravel::hash::{self, Password};
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
 use laravel::inertia::{self, Inertia, props};
 use laravel::model::create;
-use laravel::prelude::Query;
+use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
-use laravel::validation::{InvalidInput, ValidRequest, Validate, invalid};
+use laravel::task;
+use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
-use crate::http::json::is_inertia;
+use crate::http::json::{is_inertia, saved};
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
 use crate::sign_up;
@@ -28,17 +33,48 @@ pub struct AuthPageQuery {
 }
 
 #[derive(Deserialize, Validate)]
-#[validate(anyone)]
+#[validate(anyone, rules = Self::rules)]
 pub struct RegisterInput {
-    #[validate(required, max_length(120))]
+    #[validate(required, max_length(120), not_regex(r"\p{Cc}"))]
     pub name: String,
     #[transform(lowercase)]
-    #[validate(required, email, unique(User::email))]
+    #[validate(required, email)]
     pub email: String,
     #[validate(required, min_length(8), confirmed)]
     pub password: Password,
     #[serde(default)]
     pub redirect: Option<String>,
+    /// Decided once by `rules`, for the rules and the handler.
+    #[serde(skip)]
+    may_open_account: OnceLock<bool>,
+}
+
+#[derive(Validate)]
+struct Address {
+    #[validate(required, email)]
+    email: String,
+}
+
+impl RegisterInput {
+    /// While only invited people come in, an address that can't open an account gets one answer from `register`,
+    /// whether it is known or not.
+    async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let address = Address {
+            email: self.email.clone(),
+        };
+        // The rules of the field refuse such an address, and only a valid one is looked up.
+        if address.validate().await.is_err() {
+            return Ok(rules);
+        }
+        if sign_up::is_open() {
+            let _ = self.may_open_account.set(true);
+            return Ok(rules.field("email", [Rule::unique(User::email)]));
+        }
+        let has_account = sign_up::has_account(&self.email).await?;
+        let may_open_account = sign_up::may_open_account(&self.email).await?;
+        let _ = self.may_open_account.set(may_open_account && !has_account);
+        Ok(rules)
+    }
 }
 
 #[derive(Deserialize, Validate)]
@@ -72,7 +108,10 @@ pub struct OtpVerifyInput {
     #[validate(required, min_length(6), max_length(6))]
     pub code: String,
     #[serde(default)]
+    #[validate(max_length(120), not_regex(r"\p{Cc}"))]
     pub name: Option<String>,
+    #[serde(default)]
+    pub remember: bool,
     #[serde(default)]
     pub redirect: Option<String>,
 }
@@ -205,7 +244,7 @@ pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<R
 }
 
 async fn start_page(user_id: i64) -> laravel::Result<String> {
-    Ok(match first_workspace(user_id).await? {
+    Ok(match workspace_to_open(user_id).await? {
         Some(slug) => format!("/w/{slug}"),
         None => "/workspaces/create".to_string(),
     })
@@ -215,14 +254,16 @@ pub(crate) fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
-async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
+/// The business that the person opened last, or the oldest one when there is none or the person left it.
+async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
     with_admin_context(async move || {
         db::query!(
             "SELECT w.slug
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
+             INNER JOIN users u ON u.id = wm.user_id
              WHERE wm.user_id = {user_id}
-             ORDER BY w.created_at ASC
+             ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC, wm.created_at ASC, wm.id ASC
              LIMIT 1"
         )
         .scalar()
@@ -233,15 +274,27 @@ async fn first_workspace(user_id: i64) -> laravel::Result<Option<String>> {
 
 pub async fn register(auth: Auth<User>, input: ValidRequest<RegisterInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
-    if !sign_up::may_open_account(&input.email).await? {
-        invalid!(email => sign_up::INVITATION_NEEDED);
+    if input.may_open_account.get() != Some(&true) {
+        invalid!(email => sign_up::SIGN_UP_REFUSED);
     }
-    let user = create!(User {
+    let created = create!(User {
         name: &input.name,
         email: &input.email,
         password: &input.password,
     })
-    .await?;
+    .await;
+    let user = match created {
+        // Somebody else can take the address between the rules and here.
+        Err(error) if db::is_unique_violation(&error) => {
+            let refusal = if sign_up::is_open() {
+                "The email has already been taken."
+            } else {
+                sign_up::SIGN_UP_REFUSED
+            };
+            invalid!(email => refusal);
+        }
+        created => created?,
+    };
 
     auth.login(&user).await?;
 
@@ -340,21 +393,32 @@ pub async fn me(auth: Auth<User>) -> laravel::Result<Json<Value>> {
     })))
 }
 
+const RESTARTING: &str = "Books is restarting. Try again in a moment.";
+
 pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Result<Response> {
     let is_inertia = input.request().headers().contains_key("x-inertia");
     let email = input.email.trim().to_lowercase();
     AccountLimit::count(AccountAction::SendCode, &email, input.request()).await?;
-    EmailOtpCode::send(&email, |code| EmailOtpMailable {
-        code,
-        expires_in_minutes: EmailOtpCode::LIFETIME_MINUTES,
-    })
-    .await?;
+    let status = if sign_up::is_open() {
+        EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
+        format!("We sent a 6-digit code to {email}.")
+    } else {
+        let address = email.clone();
+        // In the background, where who the address is gets looked up, so the request does the same work for everybody.
+        // Only a server that is stopping refuses it.
+        if task::background(async move { send_sign_in_code(&address, EmailOtpCode::MAIL_LIMIT).await }).is_err() {
+            return Ok(saved(
+                is_inertia,
+                Redirect::back().with_errors(InvalidInput::new().with("email", RESTARTING)),
+                (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "message": RESTARTING }))),
+            ));
+        }
+        format!("If {email} can sign in here, we've sent a 6-digit code to it.")
+    };
 
     if is_inertia {
         input.request().session()?.put("auth.code_email", &email);
-        return Ok(Redirect::to("/login/otp")
-            .with("status", format!("We sent a 6-digit code to {email}."))
-            .into_response());
+        return Ok(Redirect::to("/login/otp").with("status", status).into_response());
     }
 
     Ok(Json(json!({
@@ -362,6 +426,22 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
+}
+
+/// Emails a sign-in code to an address that may get one. While a code is on its way there, that one is enough.
+pub async fn send_sign_in_code(email: &str, mail_limit: Duration) -> laravel::Result<()> {
+    if !sign_up::may_get_code(email).await? {
+        return Ok(());
+    }
+    let sending = cache::lock(&format!("sign-in-code:{email}"), EmailOtpCode::SEND_LOCK)?;
+    if !sending.acquire().await? {
+        return Ok(());
+    }
+    let sent = EmailOtpCode::send_within(mail_limit, email, EmailOtpMailable::new).await;
+    let released = sending.release().await;
+    sent?;
+    released?;
+    Ok(())
 }
 
 pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -> laravel::Result<Response> {
@@ -375,37 +455,10 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
         return Err(InvalidInput::new().with("code", EmailOtpCode::REFUSED).into());
     }
 
-    let user: Option<User> = db::query!(
-        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at
-         FROM users
-         WHERE email = {email}"
-    )
-    .select_one_as()
-    .await?;
-
-    let user = if let Some(existing) = user {
-        let existing_id = existing.id as i64;
-        if existing.email_verified_at.is_none() {
-            // Invalidate any password or remember token set before mailbox ownership was proved. The session
-            // is tied to the stored password, so sign in with the updated user.
-            let rotated_pw = hash::make(str::random(32)).await?;
-            db::query!(
-                "UPDATE users
-                 SET email_verified_at = now(),
-                     password = {rotated_pw},
-                     remember_token = NULL,
-                     updated_at = now()
-                 WHERE id = {existing_id}
-                 RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
-            )
-            .update_returning_as::<User>()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))?
-        } else {
-            existing
-        }
+    let user = if let Some(existing) = user_by_email(&email).await? {
+        existing
     } else {
-        // Only here, and not when the code is requested: that answer would tell anyone who has an account.
+        // An invitation can end between the request for a code and its use.
         if !sign_up::may_open_account(&email).await? {
             if is_inertia {
                 input.request().session()?.put("auth.code_email", &email);
@@ -420,19 +473,59 @@ pub async fn verify_otp(auth: Auth<User>, input: ValidRequest<OtpVerifyInput>) -
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| email.split('@').next().unwrap_or("User").to_string());
         let random_pw = hash::make(str::random(32)).await?;
-        db::query!(
+        let created = db::query!(
             "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
              VALUES ({display_name}, {email}, now(), {random_pw}, now(), now())
-             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, created_at, updated_at"
+             ON CONFLICT (email) DO NOTHING
+             RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at"
         )
         .insert_returning_as::<User>()
-        .await?
-        .ok_or_else(|| laravel::Error::msg("Failed to create user via OTP"))?
+        .await?;
+        match created {
+            Some(created) => created,
+            // The address was registered at the same moment, and the code opens that account.
+            None => user_by_email(&email)
+                .await?
+                .ok_or_else(|| laravel::Error::msg("Failed to create user via OTP"))?,
+        }
     };
+    let user = with_confirmed_email(user).await?;
 
     stash_redirect(input.request(), input.redirect.as_deref());
-    auth.login(&user).with_two_factor().await?;
+    auth.login(&user).with_two_factor().remember(input.remember).await?;
     signed_in(&user, input.request(), input.redirect.as_deref()).await
+}
+
+async fn user_by_email(email: &str) -> laravel::Result<Option<User>> {
+    db::query!(
+        "SELECT id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at
+         FROM users
+         WHERE email = {email}"
+    )
+    .select_one_as()
+    .await
+}
+
+/// The user after a code proved that the mailbox is theirs.
+async fn with_confirmed_email(user: User) -> laravel::Result<User> {
+    if user.email_verified_at.is_some() {
+        return Ok(user);
+    }
+    // Invalidate any password or remember token set before mailbox ownership was proved. The session
+    // is tied to the stored password, so sign in with the updated user.
+    let (id, rotated_pw) = (user.id as i64, hash::make(str::random(32)).await?);
+    db::query!(
+        "UPDATE users
+         SET email_verified_at = now(),
+             password = {rotated_pw},
+             remember_token = NULL,
+             updated_at = now()
+         WHERE id = {id}
+         RETURNING id, name, email, email_verified_at, password, remember_token, two_factor, locale, last_workspace_id, created_at, updated_at"
+    )
+    .update_returning_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("Failed to verify user via OTP"))
 }
 
 pub fn sha256_hex(input: &str) -> String {
