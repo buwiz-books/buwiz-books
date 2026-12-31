@@ -1,6 +1,7 @@
 pub mod accounting;
 pub mod ai;
 pub mod business_rule;
+pub mod day;
 pub mod ingestion;
 pub mod otp;
 pub mod proposal;
@@ -21,6 +22,7 @@ pub use business_rule::{
     BusinessRuleVersionApproval, RuleEffectApplication, RuleEvaluation, RuleGenerationBatch, RuleProposalItem,
     RuleSimulation,
 };
+pub use day::{Cost, MoneyLine, Shop, ShopPlace};
 pub use ingestion::{IngestionArtifact, IngestionEnvelope, IngestionEvent, IngestionItem};
 pub use otp::EmailOtpCode;
 pub use proposal::{
