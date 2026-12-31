@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump, totals.txt and totals.sql.
+# Proves that a backup comes back: restore-check.sh FOLDER, with its database.dump and totals.txt.
 # It restores into a new database of its own, compares the totals, and removes that database again.
+# Exit code 3 means that another version of totals.sql counted this backup, and 1 that it isn't the same.
 set -euo pipefail
 backup=$(cd "${1:?usage: restore-check.sh FOLDER}" && pwd)
-for file in database.dump totals.txt totals.sql; do
+for file in database.dump totals.txt; do
     [[ -f $backup/$file ]] || { echo "This backup can't be checked: $backup/$file is missing." >&2; exit 1; }
 done
-# psql has commands that start programs. The totals only need \gexec, which runs SQL.
-[[ -z $(sed '/^\\gexec$/d' "$backup/totals.sql" | grep '[\]' || true) ]] || {
-    echo "This backup can't be checked: $backup/totals.sql holds a psql command other than \gexec." >&2
-    exit 1
-}
+# The totals.sql of the backup is only compared with this one, and never run.
+counting=$(dirname "$0")/share/books/totals.sql
+if [[ $EUID == 0 ]]; then counting=/usr/local/share/books/totals.sql; fi
+[[ -f $counting ]] || { echo "Run setup.sh on this server first: $counting is missing." >&2; exit 1; }
 # On the server root works as postgres. Anybody else uses their own PostgreSQL login.
 as_postgres() { if [[ $EUID == 0 ]]; then runuser -u postgres -- "$@"; else "$@"; fi; }
 sql() { as_postgres psql -X -v ON_ERROR_STOP=1 -q "$@"; }
@@ -63,14 +63,21 @@ trap clean_up EXIT
 sql -d postgres -c "REVOKE CONNECT ON DATABASE $database FROM PUBLIC"
 
 as_postgres pg_restore --exit-on-error --dbname "$database" < "$backup/database.dump"
-# Counted the way the backup was, also when a newer version counts differently.
-sql -At -d "$database" < "$backup/totals.sql" > "$work/totals.txt"
+other_version=false
+[[ ! -f $backup/totals.sql ]] || cmp -s "$backup/totals.sql" "$counting" || other_version=true
+sql -At -d "$database" < "$counting" > "$work/totals.txt"
 
 # The size is only for the free space: a database that comes back is packed tighter.
 sed '/^database size|/d' "$backup/totals.txt" > "$work/expected.txt"
-if ! diff "$work/expected.txt" "$work/totals.txt" > "$work/differences"; then
+same=true
+diff "$work/expected.txt" "$work/totals.txt" > "$work/differences" || same=false
+if ! $same; then
     echo "Not the same. < is the backup, > is what came back:"
     grep '^[<>]' "$work/differences"
-    exit 1
 fi
+if $other_version; then
+    echo "This backup was counted by another version of totals.sql, so differences may come from that."
+    exit 3
+fi
+$same || exit 1
 echo "Same"

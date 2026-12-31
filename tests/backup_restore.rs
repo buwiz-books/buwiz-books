@@ -131,6 +131,11 @@ fn copy_with_totals_of(earlier: &Folder, database: &Database) -> Folder {
     folder
 }
 
+/// How the scripts of this version count.
+fn counting() -> String {
+    fs::read_to_string(script("share/books/totals.sql")).unwrap()
+}
+
 fn restore_check(folder: &Folder) -> (bool, String) {
     run(command(script("restore-check.sh")).arg(&folder.0))
 }
@@ -460,6 +465,10 @@ impl Server {
                 .replace("/run/books", &format!("{root}/run/books"))
                 .replace("/srv/books", &format!("{root}/srv/books"))
                 .replace("/var/lib/books", &format!("{root}/var/lib/books"))
+                .replace(
+                    "/usr/local/share",
+                    &server.installed.0.join("share").display().to_string(),
+                )
                 .replace("books_check_", &server.checks)
                 .replace("books_live", &database.0);
             fs::write(&path, text)?;
@@ -860,7 +869,7 @@ async fn a_restore_is_refused_without_the_key_of_the_backup() -> laravel::Result
 #[laravel::test]
 async fn a_check_waits_until_the_lock_is_free() -> laravel::Result<()> {
     let books = books().await?;
-    let server = Server::new(&books.database, "")?;
+    let server = Server::new(&books.database, &counting())?;
     let folder = copy(&books.database);
     let backup = fs::File::create(server.path("run/books-release-live.lock"))?;
     backup.lock()?;
@@ -889,7 +898,7 @@ async fn a_check_waits_until_the_lock_is_free() -> laravel::Result<()> {
 #[laravel::test]
 async fn a_check_removes_what_a_stopped_check_left() -> laravel::Result<()> {
     let books = books().await?;
-    let server = Server::new(&books.database, "")?;
+    let server = Server::new(&books.database, &counting())?;
     let folder = copy(&books.database);
     let left = Database(format!("{}20270101000000_1", server.checks));
     admin_execute(format!("CREATE DATABASE {}", left.0)).await?;
@@ -910,7 +919,7 @@ async fn a_check_removes_what_a_stopped_check_left() -> laravel::Result<()> {
 #[laravel::test]
 async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
     let books = books().await?;
-    let server = Server::new(&books.database, "")?;
+    let server = Server::new(&books.database, &counting())?;
     let folder = copy(&books.database);
     let mut connection = raw::PgConnection::connect(&database_url("postgres")?).await?;
     let size: i64 = raw::query_scalar("SELECT pg_database_size($1::text::name) / 1024")
@@ -970,18 +979,24 @@ async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn a_check_starts_no_program_of_a_backup() -> laravel::Result<()> {
-    let folder = Folder::new();
-    let ran = folder.0.join("ran");
-    for file in ["database.dump", "totals.txt"] {
-        fs::write(folder.0.join(file), "")?;
-    }
-    for line in ["\\! touch", "SELECT 1 \\g | touch"] {
-        fs::write(folder.0.join("totals.sql"), format!("{line} '{}'\n", ran.display()))?;
-        let (same, text) = restore_check(&folder);
-        assert!(!same, "{text}");
-        assert!(text.contains("holds a psql command other than \\gexec."), "{text}");
-        assert!(!ran.exists(), "{line}");
+async fn a_check_never_runs_the_counting_file_of_a_backup() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, &counting())?;
+    let folder = copy(&books.database);
+    let ran = server.path("ran");
+    let ran_by = ran.display();
+    fs::write(
+        folder.0.join("totals.sql"),
+        format!("\\! touch '{ran_by}'\nCOPY (SELECT 1) TO PROGRAM 'touch ''{ran_by}''';\n"),
+    )?;
+    for mut check in [server.command("restore-check.sh"), command(script("restore-check.sh"))] {
+        let output = check.arg(&folder.0).output()?;
+        assert_eq!(output.status.code(), Some(3), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "This backup was counted by another version of totals.sql, so differences may come from that.\n"
+        );
+        assert!(!ran.exists(), "the check ran a file of the backup");
     }
     Ok(())
 }
@@ -1413,7 +1428,7 @@ async fn a_copy_is_made_without_the_file_that_counts() -> laravel::Result<()> {
 }
 
 #[laravel::test]
-async fn a_copy_is_checked_with_the_totals_that_it_was_made_with() -> laravel::Result<()> {
+async fn a_copy_is_checked_with_the_totals_that_are_installed() -> laravel::Result<()> {
     let books = books().await?;
     let installed = installed_with("SELECT 'people', count(*) FROM users;\n")?;
     let folder = Folder::new();
@@ -1426,13 +1441,28 @@ async fn a_copy_is_checked_with_the_totals_that_it_was_made_with() -> laravel::R
     assert_eq!(totals.lines().skip(1).collect::<Vec<_>>(), ["people|1"]);
 
     // The totals.sql of this version counts much more...
-    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+    let output = command(script("restore-check.sh")).arg(&folder.0).output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(text.contains("< people|1\n"), "{text}");
+    assert!(text.contains("> rows public.users|1\n"), "{text}");
+    assert!(
+        text.ends_with("counted by another version of totals.sql, so differences may come from that.\n"),
+        "{text}"
+    );
 
+    // Without it, nobody knows how the backup was counted...
     fs::remove_file(folder.0.join("totals.sql"))?;
-    let (same, text) = restore_check(&folder);
-    assert!(!same, "{text}");
-    assert!(text.contains("This backup can't be checked"), "{text}");
-    assert!(text.contains("totals.sql is missing"), "{text}");
+    let output = command(script("restore-check.sh")).arg(&folder.0).output()?;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("another version"),
+        "{output:?}"
+    );
+
+    let folder = copy(&books.database);
+    fs::remove_file(folder.0.join("totals.sql"))?;
+    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
     Ok(())
 }
 
@@ -1460,7 +1490,7 @@ async fn an_interrupted_check_leaves_no_database() -> laravel::Result<()> {
     // The check needs the roles that the migrations make...
     let _books = books().await?;
     let folder = Folder::new();
-    for file in ["database.dump", "totals.txt", "totals.sql"] {
+    for file in ["database.dump", "totals.txt"] {
         fs::write(folder.0.join(file), "")?;
     }
     let tools = Folder::new();

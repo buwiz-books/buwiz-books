@@ -57,9 +57,11 @@ sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 
 A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later. A release that isn't done after three hours, or a daily backup that works for more than three hours, is stopped and counts as failed. A release that is stopped in another way, like by a restart of the server, is tried again, and one that is stopped when its version already runs is finished by the next run. A restore, a check and a setup are run by a person at the keyboard, who can stop them. The restore also refuses a `live.env` without an `APP_KEY`, or with other text than keys in it. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
+A restore and a check load a backup with full rights in PostgreSQL, so only use backups from your own bucket.
+
 ### Check that a backup comes back
 
-Do this once a month. Put `database.dump`, `totals.txt` and `totals.sql` of one backup in a folder on the server, and run:
+Do this once a month. Put `database.dump` and `totals.txt` of one backup in a folder on the server, and run:
 
 ```bash
 sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
@@ -78,7 +80,7 @@ It restores the copy into a new database, counts again and removes that database
 
 Nothing else is compared: not what is in the rows, not the text of a row rule or a trigger, and not `files.tar.gz` or `live.env`. When a line differs, the check shows it and ends with exit code 1.
 
-`totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted, so the check counts the same way later. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get one email that says why. A new version that makes such a backup is still installed. Remove the folder afterwards.
+`totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted. The check always counts with the `totals.sql` that is installed on the server. When you put the one of the backup in the folder too and it is another version, the check says so and ends with exit code 3, because lines can then differ for that reason. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get one email that says why. A new version that makes such a backup is still installed. Remove the folder afterwards.
 
 ## Check changes
 
