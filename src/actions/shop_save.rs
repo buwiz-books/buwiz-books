@@ -8,9 +8,8 @@ use serde_json::{Value, json};
 
 use super::cost_words::CostAccount;
 use super::door::{Plan, Save, Work, Written};
-use super::kinds::{Blanks, NeedsBlank};
+use super::kinds::{Blanks, NeedsBlank, name_key};
 use crate::accounting::accounts_service::MappedAccount;
-use crate::accounting::ledger_transfer::name_key;
 use crate::accounting::{
     AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService, UpdateAccountInput,
 };

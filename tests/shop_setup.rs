@@ -1327,7 +1327,7 @@ async fn a_stored_name_that_looks_the_same_is_the_same_name(app: Application) ->
         (theirs, "CL".into(), "Caf\u{E9} Luz".into())
     );
     assert_eq!(jen.setup().await?[3], locations);
-    assert_eq!(import_errors(&jen, "Cafe\u{301} luz").await?, json!([]));
+    assert_eq!(import_errors(&jen, "caf\u{E9} luz").await?, json!([]));
     assert_eq!(mapped(&jen, "gcash").await?.as_deref(), Some("10900"));
     assert_eq!(mapped(&jen, "box_at_home").await?.as_deref(), Some("10901"));
 

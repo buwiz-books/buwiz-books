@@ -9,11 +9,10 @@ use serde_json::{Value, json};
 use super::books::{self, Part, Record};
 use super::cost_words::{CostAccount, account_for};
 use super::door::{Plan, Save, Work, Written};
-use super::kinds::{Blanks, NeedsBlank};
+use super::kinds::{Blanks, NeedsBlank, name_key};
 use super::shop_save::open_shop;
 use crate::accounting::date_in_timezone;
 use crate::accounting::journal::DoorLine;
-use crate::accounting::ledger_transfer::name_key;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
 

@@ -137,7 +137,7 @@ fn day(text: &str) -> Option<Date> {
 /// An accent that was typed as a sign of its own becomes one letter with the letter before it. The price is that an emoji
 /// that is joined from several is shown as its parts, and that a heart can be shown in black. The Arabic, Syriac and
 /// Kaithi number signs are format characters too, but they are seen, so they stay.
-pub(crate) fn without_unseen_signs(text: &str) -> String {
+fn without_unseen_signs(text: &str) -> String {
     let is_unseen = |sign: char| {
         matches!(
             sign,
@@ -150,6 +150,27 @@ pub(crate) fn without_unseen_signs(text: &str) -> String {
         )
     };
     text.chars().filter(|sign| !is_unseen(*sign)).nfc().collect()
+}
+
+/// The key that every comparison of two names in the door uses on both sides.
+///
+/// Decided: two names that look the same are the same name. The key of a name: unseen signs left out, NFC, runs of
+/// whitespace (the no-break spaces too) to one space, trimmed, lower case, the apostrophes and quotes U+2018 U+2019
+/// U+201A U+201B U+2032 to ' and U+201C U+201D U+201E U+2033 to ", the dashes U+2010 to U+2015 and U+2212 to -. Nothing
+/// else is folded: letters of another script that look alike, full-width forms and ligatures stay different.
+///
+/// The import keeps the name rule it has on main, because its replay key is built from the records it finds. A wider
+/// rule there would change the key of rows already imported. The price is that an import can miss a name that the door
+/// would find. It then says so, as on main.
+pub(crate) fn name_key(name: &str) -> String {
+    let seen = without_unseen_signs(name);
+    let words: Vec<&str> = seen.split_whitespace().collect();
+    words
+        .join(" ")
+        .replace(['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}', '\u{2032}'], "'")
+        .replace(['\u{201C}', '\u{201D}', '\u{201E}', '\u{2033}'], "\"")
+        .replace(|sign| matches!(sign, '\u{2010}'..='\u{2015}' | '\u{2212}'), "-")
+        .to_lowercase()
 }
 
 fn words(text: &str, longest: usize) -> Result<String, String> {
@@ -251,6 +272,36 @@ impl Blanks {
         match self.0.get(name)? {
             Filled::YesNo(yes) => Some(*yes),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::name_key;
+
+    #[test]
+    fn the_key_of_a_name() {
+        for (name, key) in [
+            ("  Jen Santos\t", "jen santos"),
+            ("JOS\u{C9}", "jos\u{E9}"),
+            ("Jose\u{301}", "jos\u{E9}"),
+            ("G\u{200B}Cash\u{FEFF}", "gcash"),
+            ("Box  at \u{A0} Home", "box at home"),
+            ("Box\u{A0}at\u{202F}Home", "box at home"),
+            ("a\u{2018}b\u{2019}c\u{201A}d\u{201B}e\u{2032}f", "a'b'c'd'e'f"),
+            ("a\u{201C}b\u{201D}c\u{201E}d\u{2033}e", "a\"b\"c\"d\"e"),
+            (
+                "a\u{2010}b\u{2011}c\u{2012}d\u{2013}e\u{2014}f\u{2015}g\u{2212}h",
+                "a-b-c-d-e-f-g-h",
+            ),
+        ] {
+            assert_eq!(name_key(name), key, "{name:?}");
+        }
+        // A Cyrillic letter, a full-width letter and a ligature stay what they are.
+        for (name, other) in [("\u{430}na", "ana"), ("\u{FF41}na", "ana"), ("\u{FB01}sh", "fish")] {
+            assert_eq!(name_key(name), name);
+            assert_ne!(name_key(name), name_key(other), "{name:?}");
         }
     }
 }

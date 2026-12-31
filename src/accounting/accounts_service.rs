@@ -4,9 +4,9 @@ use laravel::db::{self, DatabaseError};
 use laravel::str::{self, Uuid};
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::ledger_transfer::name_key;
 use crate::accounting::money::normalize_currency;
 use crate::accounting::{CategoryResolver, PeriodCloseService, is_cash_account};
+use crate::actions::kinds::name_key;
 use crate::batch_item::SAVED_AT_THE_SAME_TIME;
 use crate::events::{AccountUpdated, CategoryMappingUpdated, now_iso8601};
 use crate::lock_order::lock_workspace_no_key_update;

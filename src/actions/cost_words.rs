@@ -3,8 +3,8 @@
 use laravel::db;
 use laravel::str::Uuid;
 
+use super::kinds::name_key;
 use crate::accounting::CategoryMappingService;
-use crate::accounting::ledger_transfer::name_key;
 use crate::models::Account;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
