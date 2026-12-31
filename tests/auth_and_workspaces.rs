@@ -1143,6 +1143,75 @@ async fn a_business_that_the_person_left_gives_way_to_the_oldest(app: Applicatio
 }
 
 #[laravel::test]
+async fn businesses_of_the_same_moment_keep_the_order_of_joining(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let [person, colleague] = [User::factory().create().await?, User::factory().create().await?];
+    for (owner, slug) in [(&person, "first"), (&colleague, "second")] {
+        app.post("/workspaces")
+            .acting_as(owner)
+            .json(json!({ "name": slug, "slug": slug }))
+            .await
+            .assert_status(201);
+    }
+    app.post("/w/second/invitations")
+        .acting_as(&colleague)
+        .json(json!({ "email": person.email, "role": "viewer" }))
+        .await
+        .assert_status(201);
+    let token = mail.sent::<WorkspaceInvitationMailable>()[0].mailable().token.clone();
+    app.post(format!("/invitations/{token}/accept"))
+        .acting_as(&person)
+        .await
+        .assert_ok();
+    let person_id = person.id as i64;
+    let joined: Vec<String> = db::query!(
+        "SELECT w.slug || ' ' || (wm.user_id = {person_id})::text
+         FROM workspace_members wm INNER JOIN workspaces w ON w.id = wm.workspace_id
+         ORDER BY wm.created_at"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(joined, ["first true", "second false", "second true"]);
+    let moments: Option<i64> = db::query!("SELECT count(DISTINCT created_at) FROM workspace_members")
+        .scalar()
+        .await?;
+    assert_eq!(moments, Some(3));
+
+    db::query!("UPDATE workspaces SET created_at = now()").update().await?;
+    for order in [["first", "second"], ["second", "first"]] {
+        for (joined_at, slug) in (1..).zip(order) {
+            db::query!(
+                "UPDATE workspace_members SET created_at = to_timestamp({joined_at}::int)
+                 WHERE user_id = {person_id} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await?;
+        }
+        app.get("/home")
+            .acting_as(&person)
+            .await
+            .assert_redirect_to(format!("/w/{}", order[0]));
+        let list = app
+            .get("/workspaces")
+            .acting_as(&person)
+            .header("Accept", "application/json")
+            .await
+            .json();
+        let page = app
+            .get("/account")
+            .acting_as(&person)
+            .header("X-Inertia", "true")
+            .await
+            .json();
+        for workspaces in [&list["workspaces"], &page["props"]["workspaces"]] {
+            let slugs: Vec<_> = workspaces.as_array().unwrap().iter().map(|w| &w["slug"]).collect();
+            assert_eq!(slugs, order);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_deleted_business_is_no_longer_the_last_one(app: Application) -> laravel::Result<()> {
     let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
     db::query!("DELETE FROM workspaces WHERE slug = 'carwash'")

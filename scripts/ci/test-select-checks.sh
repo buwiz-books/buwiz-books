@@ -175,4 +175,37 @@ contract=$(git rev-parse HEAD)
 assert_selection rust "$large" "$contract" '' true true
 assert_selection frontend "$large" "$contract" '' true false
 
+mkdir -p deploy/share/books
+echo 'a guide' > deploy/README.md
+git add deploy/README.md
+git commit -qm deploy-guide
+deploy_guide=$(git rev-parse HEAD)
+
+assert_selection rust "$contract" "$deploy_guide" '' false false
+
+echo 'SELECT 1;' > deploy/share/books/totals.sql
+git add deploy/share/books/totals.sql
+git commit -qm backup-totals
+totals=$(git rev-parse HEAD)
+
+# The backup test runs these scripts, so they select the full suite...
+assert_selection rust "$deploy_guide" "$totals" '' true true
+assert_selection frontend "$deploy_guide" "$totals" '' false false
+
+echo 'BACKUP_BUCKET=' > deploy/server.conf.example
+git add deploy/server.conf.example
+git commit -qm server-settings
+settings=$(git rev-parse HEAD)
+
+assert_selection rust "$totals" "$settings" '' true true
+
+mkdir -p scripts/ci
+echo 'version=18' > scripts/ci/install-postgres-client.sh
+git add scripts/ci/install-postgres-client.sh
+git commit -qm postgres-client
+client=$(git rev-parse HEAD)
+
+# These are the PostgreSQL commands of the backup test...
+assert_selection rust "$settings" "$client" '' true true
+
 echo 'select-checks scenarios passed'

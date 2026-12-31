@@ -8,14 +8,24 @@ backup=$(cd "${1:?usage: restore.sh FOLDER}" && pwd)
 for file in database.dump files.tar.gz live.env; do
     [[ -f $backup/$file ]] || { echo "$backup/$file is missing." >&2; exit 1; }
 done
+grep -Eq "^APP_KEY=[\"']?[^\"'[:space:]]" "$backup/live.env" || {
+    echo "$backup/live.env has no APP_KEY, so nobody could read the encrypted columns of this backup." >&2
+    exit 1
+}
+# The scripts read these lines with the shell once they are in the settings of the server.
+key='[A-Za-z0-9+/=:,_-]*'
+[[ -z $(grep -E '^APP_(KEY|PREVIOUS_KEYS)=' "$backup/live.env" | grep -Ev "^[A-Z_]+=($key|\"$key\"|'$key')$" || true) ]] || {
+    echo "$backup/live.env holds something else than keys in APP_KEY or APP_PREVIOUS_KEYS." >&2
+    exit 1
+}
 sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
 
+exec 9> /run/books-release-live.lock
+flock -n 9 || { echo "A release, a backup, a restore, a check or a setup is running. Try again when it is done." >&2; exit 1; }
 systemctl stop books-release@live.timer books-backup.timer
 trap 'systemctl start books-release@live.timer books-backup.timer' EXIT
-exec 9> /run/books-release-live.lock
-flock -n 9 || { echo "A release is running. Try again when it is done." >&2; exit 1; }
 
 # The live copy keeps running until the backup is loaded and has the tables that the current version needs.
 sql -c 'DROP DATABASE IF EXISTS books_live_restored' -c 'CREATE DATABASE books_live_restored' \

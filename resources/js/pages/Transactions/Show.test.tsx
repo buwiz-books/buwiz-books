@@ -144,4 +144,11 @@ describe('the entry page', () => {
             expect(page).not.toMatch(/Reverse \/ Amend|Void Entry|To amend/);
         }
     });
+
+    it('says where to change an entry that was saved with a card', () => {
+        const page = renderToStaticMarkup(<TransactionsShow entry={entryOf({ status: 'posted' })} savedByCard />);
+
+        expect(page).toContain('Saved with a card. Change it there.');
+        expect(page).not.toMatch(/Reverse \/ Amend|Void Entry|To amend/);
+    });
 });

@@ -29,6 +29,13 @@ pub fn database_url(database: &str) -> laravel::Result<String> {
 }
 
 pub async fn migrated_app(database_prefix: &str) -> laravel::Result<(Application, String)> {
+    migrated_app_with(database_prefix, &[]).await
+}
+
+pub async fn migrated_app_with(
+    database_prefix: &str,
+    settings: &[(&str, &str)],
+) -> laravel::Result<(Application, String)> {
     let database = format!("{database_prefix}_{}", str::uuid().simple());
     admin_execute(format!("CREATE DATABASE {database}")).await?;
     let url = database_url(&database)?;
@@ -39,6 +46,7 @@ pub async fn migrated_app(database_prefix: &str) -> laravel::Result<(Application
             ("ADMIN_DATABASE_URL", url),
             ("BOOKS_QUICKBOOKS_MIGRATION", "true".into()),
         ])
+        .with_envs(settings.iter().copied())
         .create();
     external_app.command("migrate").await.assert_successful();
     Ok((external_app, database))

@@ -59,7 +59,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                      FROM workspaces w
                      INNER JOIN workspace_members wm ON wm.workspace_id = w.id
                      WHERE wm.user_id = {uid}
-                     ORDER BY w.created_at ASC"
+                     ORDER BY w.created_at ASC, wm.created_at ASC, wm.id ASC"
                 )
                 .select_as()
                 .await

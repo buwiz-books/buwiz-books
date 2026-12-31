@@ -152,10 +152,11 @@ One rule in code. There are no levels to set.
 
 ## 9. Undo, and fixing
 
-- **One Undo for everything.** The app works out what the books should say and writes only the difference. Nothing is erased. Both entries stay to be seen.
-- Things in the books get a second entry with only the difference. All other things go back to the version before.
-- **A fix goes the same way.** "Fix a day" shows what was and what will be, and posts only the difference.
+- **One Undo for everything.** The app takes the old entry back in full, with its exact opposite, and links the two. Nothing is erased. Both entries stay to be seen.
+- Things in the books are taken back on the day of the old entry. All other things go back to the version before.
+- **A fix goes the same way.** "Fix a day" shows what was and what will be. What changed is taken back in full and posted again in full, on the date of the old entry. Only when the day itself changed does the new entry go to the new day. What stays the same gets no new entry.
 - **A closed month asks first.** Then the entry is written today and keeps its tax day. The day that counts for the tax is its own field, `tax_day`, and never moves to another quarter.
+- **A bank check counts as for every other entry.** For bank matching a fix is an amendment and an Undo is a reversal. An entry in a finished bank check is not fixed or taken back until that check is opened again.
 - From step 4 a sent return asks too, and the app names the form to correct.
 - **Who may undo:** in step 1, everybody who may book in that business. From step 2, the one who did it, or somebody who may say yes for that shop.
 - When something newer changed the thing, Undo is refused: the newer change is taken back first.

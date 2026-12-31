@@ -1,22 +1,60 @@
 #!/usr/bin/env bash
-# Copies the live database, the uploaded files and the settings to the backup bucket.
+# Copies the live database, the uploaded files and the settings to the backup bucket: books-backup [--locked]
+# Exit code 10 means that the backup is stored without its totals or its totals.sql and the founders got an email
+# about it, and 11 that this email could not be sent. Every other code is a failed backup. The shell never ends with 10 or 11 by itself.
+# --locked is for a release, which already holds the lock that only one of them can have.
 set -euo pipefail
+trap 'exit 1' ERR
 # shellcheck source=/dev/null
 source /etc/books/server.conf
 PATH=$PATH:/snap/bin
 umask 077
 [[ -L /srv/books/live/current ]] || { echo "The live copy isn't installed yet: nothing to back up."; exit 0; }
+if [[ ${1:-} != --locked ]]; then
+    exec 9> /run/books-release-live.lock
+    flock -n 9 || {
+        echo "Waiting until the release, backup, restore, check or setup that runs now is done."
+        # A bit longer than systemd lets a release run.
+        flock -w 11700 9 || { echo "It was not done after 3 hours and 15 minutes, so there is no backup." >&2; exit 1; }
+    }
+fi
 
 work=$(mktemp -d -p /var/tmp)
-trap 'rm -rf "$work"' EXIT
+copy=$(runuser -u postgres -- mktemp -d -p /var/tmp)
+trap 'rm -rf "$work" "$copy"' EXIT
 target=s3://$BACKUP_BUCKET/live/$(date -u +%Y-%m-%dT%H-%M-%SZ)
 
-runuser -u postgres -- pg_dump --format=custom books_live > "$work/database.dump"
-tar -czf "$work/files.tar.gz" -C /var/lib/books/live app
+# Without its totals a copy can't be checked, but it is still a backup.
+lacks=
+runuser -u postgres -- books-copy books_live "$copy" 2> "$work/problem" || lacks="This backup has no totals."
+cat "$work/problem" >&2
+[[ -f $copy/database.dump ]] || exit 1
+packed=0
+tar -czf "$work/files.tar.gz" -C /var/lib/books/live app || packed=$?
+((packed <= 1)) || exit 1
+((packed == 0)) || echo "A file changed while it was read. The backup goes on."
 # Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
 cp /etc/books/live.env "$work/live.env"
 
-for file in database.dump files.tar.gz live.env; do
-    aws s3 cp --only-show-errors "$work/$file" "$target/$file"
+# What goes over the network can outlive this script, so it doesn't get the lock.
+upload() { aws s3 cp --only-show-errors "$1" "$target/${1##*/}" 9>&-; }
+for file in "$copy/database.dump" "$work"/{files.tar.gz,live.env}; do
+    upload "$file" || exit 1
+done
+shopt -s nullglob
+for file in "$copy"/totals.*; do
+    upload "$file" 2> "$work/upload" || case $file in
+        */totals.txt) lacks="This backup has no totals." ;;
+        *) lacks=${lacks:-"This backup has its totals, but its totals.sql is missing."} ;;
+    esac
+    tee -a "$work/problem" < "$work/upload" >&2
 done
 echo "Backed up to $target"
+if [[ -n $lacks ]]; then
+    echo "$lacks" >&2
+    books-alert "Storing the totals of a backup" "The backup itself is stored. $lacks The error was: $(tail -n 20 "$work/problem")" 9>&- || {
+        echo "The founders got no email about it." >&2
+        exit 11
+    }
+    exit 10
+fi
