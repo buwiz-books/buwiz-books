@@ -8,6 +8,7 @@ use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::{MakesHttpRequests, TestResponse};
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 /// A business that has no VAT.
@@ -60,8 +61,12 @@ pub fn id_of(value: &Value) -> Uuid {
     value.as_str().expect("an ID").parse().expect("a UUID")
 }
 
+/// The middle of January 20, 2027 in Manila, two days after the costs of these tests.
+const NOW: &str = "2027-01-20T04:00:00Z";
+
 impl Business {
     pub async fn open(app: &Application, slug: &'static str, coa_preset: &str) -> laravel::Result<Self> {
+        app.travel_to(NOW.parse::<Timestamp>()?);
         let owner = person(&format!("{slug}@example.com")).await?;
         let created = app
             .post("/workspaces")

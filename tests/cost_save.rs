@@ -4,6 +4,7 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use migration_state::set_migration_state;
 use serde_json::{Value, json};
 use shop::{Business, NOTHING, ONE_COST, shop, with};
@@ -363,6 +364,31 @@ async fn the_words_say_which_account(app: Application) -> laravel::Result<()> {
         .await
         .json();
     assert_eq!(look["lines"][0]["account_number"], "60100", "{look}");
+
+    // Then an account with the word as its name decides.
+    db::query!(
+        "UPDATE accounts SET name = CASE account_number WHEN '60300' THEN 'Water' ELSE 'Light' END
+         WHERE workspace_id = {id} AND account_number IN ('60300', '60400')"
+    )
+    .update()
+    .await?;
+    let water = with(jen.ice(shop_id).await?, json!({ "what": "Water", "amount": "500" }));
+    assert_eq!(jen.act("cost.save", "water-key-1", water).await["answer"], "done");
+    assert_eq!(jen.balance("60300").await?, Decimal::from(500));
+
+    // A mapping to a closed account gives nothing either.
+    db::query!(
+        "UPDATE accounts SET is_active = false
+         WHERE id = (SELECT account_id FROM category_mappings WHERE workspace_id = {id} AND source_key = 'default_cogs')"
+    )
+    .update()
+    .await?;
+    db::query!("UPDATE accounts SET name = 'Market' WHERE workspace_id = {id} AND account_number = '60200'")
+        .update()
+        .await?;
+    let market = with(jen.ice(shop_id).await?, json!({ "what": "Market" }));
+    assert_eq!(jen.act("cost.save", "market-key-1", market).await["answer"], "done");
+    assert_eq!(jen.balance("60200").await?, Decimal::from(90));
     Ok(())
 }
 
@@ -403,5 +429,93 @@ async fn a_business_that_is_being_moved_saves_nothing(app: Application) -> larav
     set_migration_state(jen.id, "migration_trial", None).await?;
     jen.knock(&jen.owner, body).await.assert_status(409);
     assert_eq!(jen.rows().await?, NOTHING);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_that_a_shop_uses_stays_on_its_account(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    jen.act("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    let from_the_box = with(
+        jen.ice(shop_id).await?,
+        json!({ "what": "Rent", "paid_from": jen.place("10110").await? }),
+    );
+    jen.act("cost.save", "rent-key-1", from_the_box).await;
+    assert_eq!(jen.rows().await?, TWO_COSTS);
+
+    let made = jen
+        .app
+        .post("/w/carinderia/accounts")
+        .acting_as(&jen.owner)
+        .json(json!({ "account_number": "10950", "name": "Spare", "account_type": "asset" }))
+        .await;
+    made.assert_status(201);
+    let spare = made.json()["account"]["id"].clone();
+    let shops = "Cannot repoint financial account while it is the drawer of a shop";
+    let money = "Cannot repoint financial account while the money of a shop is recorded on it";
+    for (number, name, refusal) in [
+        ("10100", "Cash on Hand", Some(shops)),
+        ("10110", "Box at Home", Some(money)),
+        ("10120", "GCash", None),
+    ] {
+        let place = jen.place(number).await?;
+        let moved = jen
+            .app
+            .put(format!("/w/carinderia/financial-accounts/{place}"))
+            .acting_as(&jen.owner)
+            .json(json!({ "name": name, "account_id": spare }))
+            .await;
+        if let Some(refusal) = refusal {
+            assert_eq!(moved.status(), 422, "{number}: {}", moved.text());
+            assert_eq!(moved.json()["message"], refusal);
+            assert_eq!(jen.place(number).await?, place);
+        } else {
+            moved.assert_status(200);
+            assert_eq!(jen.place("10950").await?, place);
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_that_the_shop_gave_up_pays_nothing(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+    jen.save_shop("shop-key-2", with(shop("The Carinderia"), without_a_drawer))
+        .await;
+    let ice = jen.ice(shop_id).await?;
+    let answer = jen.act("cost.save", "ice-key-1", ice.clone()).await;
+    assert_eq!(answer["answer"], "refused", "{answer}");
+    assert_eq!(answer["why"], "Cash on Hand is not the drawer of this shop now.");
+    assert_eq!(jen.rows().await?, NOTHING);
+
+    jen.save_shop("shop-key-3", with(shop("The Carinderia"), json!({ "shop": shop_id })))
+        .await;
+    assert_eq!(jen.act("cost.save", "ice-key-1", ice).await["answer"], "done");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_day_after_today_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let id = jen.id;
+    db::query!("UPDATE workspaces SET timezone = 'Asia/Manila' WHERE id = {id}")
+        .update()
+        .await?;
+    // It is January 21 in Manila already.
+    app.travel_to("2027-01-20T17:00:00Z".parse::<Timestamp>()?);
+    for day in ["2028-01-18", "2027-01-22"] {
+        let ahead = with(jen.ice(shop_id).await?, json!({ "day": day }));
+        let mut body = jen.seen("cost.save", "ice-key-1", ahead).await;
+        for save in [false, true] {
+            body["save"] = json!(save);
+            let answer = jen.knock(&jen.owner, body.clone()).await.json();
+            assert_eq!(answer["answer"], "refused", "{answer}");
+            assert_eq!(answer["why"], "This day is after today.");
+        }
+    }
+    assert_eq!(jen.rows().await?, NOTHING);
+    let today = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-21" }));
+    assert_eq!(jen.act("cost.save", "ice-key-1", today).await["answer"], "done");
     Ok(())
 }

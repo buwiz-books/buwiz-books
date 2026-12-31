@@ -459,6 +459,33 @@ impl FinancialAccountService {
             }
         }
 
+        if repointing {
+            let in_use: Option<(bool, bool)> = db::query!(
+                "SELECT shop_id IS NOT NULL,
+                        EXISTS (
+                            SELECT 1 FROM money_lines
+                            WHERE workspace_id = {workspace_id} AND place_id = {financial_account_id}
+                        )
+                 FROM financial_accounts
+                 WHERE workspace_id = {workspace_id} AND id = {financial_account_id}"
+            )
+            .select_one_as()
+            .await?;
+            match in_use {
+                Some((true, _)) => {
+                    return Err(laravel::Error::msg(
+                        "Cannot repoint financial account while it is the drawer of a shop",
+                    ));
+                }
+                Some((_, true)) => {
+                    return Err(laravel::Error::msg(
+                        "Cannot repoint financial account while the money of a shop is recorded on it",
+                    ));
+                }
+                _ => {}
+            }
+        }
+
         if changing_currency {
             let imported_currency: Option<String> = db::query!(
                 "SELECT item.currency_code

@@ -11,6 +11,7 @@ use super::cost_words::{CostAccount, account_for};
 use super::door::{Plan, Save, Work, Written};
 use super::kinds::{Blanks, NeedsBlank};
 use super::shop_save::open_shop;
+use crate::accounting::date_in_timezone;
 use crate::accounting::journal::DoorLine;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
@@ -76,6 +77,16 @@ impl Work for CostSave {
     }
 
     async fn plan(self, workspace_id: Uuid) -> laravel::Result<CostPlan> {
+        let business: Option<(String, String)> =
+            db::query!("SELECT functional_currency, timezone FROM workspaces WHERE id = {workspace_id}")
+                .select_one_as()
+                .await?;
+        let (currency, timezone) = business.ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+        // Decided: a cost is on a day that has come, by the clock of the business, because a day ahead is a typing
+        // mistake that no closed month catches. The price is that a cost paid ahead is saved on the day it was paid.
+        if self.day > date_in_timezone(laravel::now().timestamp(), &timezone) {
+            return Err(laravel::Error::msg("This day is after today."));
+        }
         let shop = open_shop(workspace_id, self.shop_id).await?;
         let place_id = self.place_id;
         let place: ShopPlace = db::query!(
@@ -98,6 +109,14 @@ impl Work for CostSave {
                 place.name
             )));
         }
+        // Decided: a drawer pays only while it is the drawer of its shop, because nobody counts a drawer that was given
+        // up. The price is that the shop takes its drawer back first when money is still in it.
+        if place.shop_id.is_some() && shop.drawer_place_id != Some(place.id) {
+            return Err(laravel::Error::msg(format!(
+                "{} is not the drawer of this shop now.",
+                place.name
+            )));
+        }
         if let Some(person_id) = self.person_id {
             let exists: Option<i64> = db::query!(
                 "SELECT 1::BIGINT FROM parties WHERE workspace_id = {workspace_id} AND id = {person_id} AND is_active"
@@ -115,10 +134,6 @@ impl Work for CostSave {
         .select_one_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
-        let currency: String = db::query!("SELECT functional_currency FROM workspaces WHERE id = {workspace_id}")
-            .scalar()
-            .await?
-            .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
         Ok(CostPlan {
             account: account_for(workspace_id, &self.what).await?,
             cost: self,

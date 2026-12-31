@@ -433,3 +433,77 @@ async fn the_income_account_of_an_open_shop_stays_active(app: Application) -> la
     )
     .await
 }
+
+#[laravel::test]
+async fn the_shop_keeps_its_answer_about_gcash(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let gcash = json!(jen.place("10120").await?);
+    let without = with(shop("The Carinderia"), json!({ "shop": shop_id, "gcash": false }));
+
+    let mut body = jen.seen("shop.save", "shop-key-2", without).await;
+    let look = jen
+        .knock(&jen.owner, with(body.clone(), json!({ "save": false })))
+        .await
+        .json();
+    assert_eq!(look["answer"], "ready", "{look}");
+    assert_eq!(look["shop_now"]["gcash_place_id"], gcash, "{look}");
+    body["save"] = json!(true);
+    let saved = jen.knock(&jen.owner, body).await.json();
+    assert_eq!(saved["answer"], "done", "{saved}");
+
+    let kept: Option<(Option<Uuid>, Value)> = db::query!(
+        "SELECT s.gcash_place_id, r.before
+         FROM shops s JOIN action_receipts r ON r.workspace_id = s.workspace_id AND r.repeat_key = 'shop-key-2'
+         WHERE s.id = {shop_id}"
+    )
+    .select_one_as()
+    .await?;
+    let (now, before) = kept.expect("the shop and its receipt");
+    assert_eq!(now, None);
+    assert_eq!(before["gcash_place_id"], gcash);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_drawer_takes_the_new_name_of_its_shop(app: Application) -> laravel::Result<()> {
+    let luz = Business::without_vat(&app, "carwash").await?;
+    luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    let shop_id = luz.save_shop("shop-key-2", shop("Night Wash")).await;
+    let drawer = async || -> laravel::Result<Place> {
+        let mut found = places(&luz).await?;
+        found.retain(|place| place.2 == "10101");
+        Ok(found.remove(0))
+    };
+    let named = |name: &str, account: &str| place(name, "cash", "10101", account, "cash", true);
+
+    let renamed = with(shop("Late Wash"), json!({ "shop": shop_id }));
+    let body = luz.seen("shop.save", "shop-key-3", renamed.clone()).await;
+    let look = luz.knock(&luz.owner, with(body, json!({ "save": false }))).await.json();
+    assert_eq!(look["places"][1]["name"], "Drawer Late Wash", "{look}");
+    assert_eq!(drawer().await?, named("Drawer Night Wash", "Drawer Night Wash"));
+    luz.save_shop("shop-key-3", renamed).await;
+    assert_eq!(drawer().await?, named("Drawer Late Wash", "Drawer Late Wash"));
+
+    // Also while the shop has no drawer.
+    let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+    luz.save_shop("shop-key-4", with(shop("Dawn Wash"), without_a_drawer))
+        .await;
+    assert_eq!(drawer().await?, named("Drawer Dawn Wash", "Drawer Dawn Wash"));
+
+    // What a person named keeps its name.
+    let id = luz.id;
+    db::query!("UPDATE accounts SET name = 'Tin can' WHERE workspace_id = {id} AND account_number = '10101'")
+        .update()
+        .await?;
+    luz.save_shop("shop-key-5", with(shop("Noon Wash"), json!({ "shop": shop_id })))
+        .await;
+    assert_eq!(drawer().await?, named("Drawer Noon Wash", "Tin can"));
+    db::query!("UPDATE financial_accounts SET name = 'Red box' WHERE shop_id = {shop_id}")
+        .update()
+        .await?;
+    luz.save_shop("shop-key-6", with(shop("Dusk Wash"), json!({ "shop": shop_id })))
+        .await;
+    assert_eq!(drawer().await?, named("Red box", "Tin can"));
+    Ok(())
+}

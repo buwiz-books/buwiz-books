@@ -45,12 +45,42 @@ pub(super) struct CostAccount {
 /// The account of a cost: the table of words, then an account with that name, and for every other word Operating
 /// Expenses.
 ///
-/// Decided: a name or a subtype counts only when exactly one open cost account has it. With two, nobody knows which one
-/// was meant, so it is an "other word". The price is that such a cost is moved by hand later.
+/// Decided: each step counts only when it gives exactly one open cost account, and else the next step decides. With two,
+/// nobody knows which one was meant. The price is that a cost that no step knows is moved by hand later.
 pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Result<CostAccount> {
-    let found = match meaning(what) {
-        Some(Meaning::Mapping(source_key)) => mapped(workspace_id, source_key).await?,
-        Some(Meaning::Subtype(subtype)) => only_one(
+    if let Some(account) = by_meaning(workspace_id, what).await? {
+        return Ok(account);
+    }
+    if let Some(account) = by_name(workspace_id, what).await? {
+        return Ok(account);
+    }
+    let account = CategoryMappingService::find_account(workspace_id, "default_expense")
+        .await?
+        .ok_or_else(|| {
+            laravel::Error::msg("This business has no account for its costs. Choose a list of accounts first.")
+        })?;
+    Ok(CostAccount {
+        id: account.id,
+        account_number: account.account_number,
+        name: account.name,
+    })
+}
+
+async fn by_meaning(workspace_id: Uuid, what: &str) -> laravel::Result<Option<CostAccount>> {
+    let accounts = match meaning(what) {
+        Some(Meaning::Mapping(source_key)) => {
+            db::query!(
+                "SELECT a.id, a.account_number, a.name
+                 FROM category_mappings m
+                 JOIN accounts a ON a.workspace_id = m.workspace_id AND a.id = m.account_id
+                 WHERE m.workspace_id = {workspace_id} AND m.mapping_type = 'core' AND m.source_key = {source_key}
+                   AND a.is_active AND a.account_type IN ('expense', 'cost_of_revenue')
+                 LIMIT 2"
+            )
+            .select_as()
+            .await?
+        }
+        Some(Meaning::Subtype(subtype)) => {
             db::query!(
                 "SELECT id, account_number, name FROM accounts
                  WHERE workspace_id = {workspace_id} AND is_active AND account_type = 'expense'
@@ -58,39 +88,26 @@ pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Resu
                  LIMIT 2"
             )
             .select_as()
-            .await?,
-        ),
-        None => {
-            let name = what.to_lowercase();
-            let name = name.strip_suffix(" expense").unwrap_or(&name);
-            only_one(
-                db::query!(
-                    "SELECT id, account_number, name FROM accounts
-                     WHERE workspace_id = {workspace_id} AND is_active
-                       AND account_type IN ('expense', 'cost_of_revenue')
-                       AND regexp_replace(lower(name), ' expense$', '') = {name}
-                     LIMIT 2"
-                )
-                .select_as()
-                .await?,
-            )
+            .await?
         }
+        None => return Ok(None),
     };
-    if let Some(account) = found {
-        return Ok(account);
-    }
-    mapped(workspace_id, "default_expense").await?.ok_or_else(|| {
-        laravel::Error::msg("This business has no account for its costs. Choose a list of accounts first.")
-    })
+    Ok(only_one(accounts))
 }
 
-async fn mapped(workspace_id: Uuid, source_key: &str) -> laravel::Result<Option<CostAccount>> {
-    let account = CategoryMappingService::find_account(workspace_id, source_key).await?;
-    Ok(account.map(|account| CostAccount {
-        id: account.id,
-        account_number: account.account_number,
-        name: account.name,
-    }))
+async fn by_name(workspace_id: Uuid, what: &str) -> laravel::Result<Option<CostAccount>> {
+    let name = what.to_lowercase();
+    let name = name.strip_suffix(" expense").unwrap_or(&name);
+    let accounts = db::query!(
+        "SELECT id, account_number, name FROM accounts
+         WHERE workspace_id = {workspace_id} AND is_active
+           AND account_type IN ('expense', 'cost_of_revenue')
+           AND regexp_replace(lower(name), ' expense$', '') = {name}
+         LIMIT 2"
+    )
+    .select_as()
+    .await?;
+    Ok(only_one(accounts))
 }
 
 fn only_one(mut accounts: Vec<CostAccount>) -> Option<CostAccount> {

@@ -13,6 +13,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
              income_account_id UUID NOT NULL,
              drawer_place_id UUID,
              box_place_id UUID,
+             gcash_place_id UUID,
              closes_at TIME NOT NULL,
              day_ends_at TIME NOT NULL DEFAULT '04:00',
              open_days TEXT NOT NULL DEFAULT '1234567'
@@ -28,6 +29,8 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
              FOREIGN KEY (workspace_id, drawer_place_id)
                  REFERENCES financial_accounts (workspace_id, id) ON DELETE RESTRICT,
              FOREIGN KEY (workspace_id, box_place_id)
+                 REFERENCES financial_accounts (workspace_id, id) ON DELETE RESTRICT,
+             FOREIGN KEY (workspace_id, gcash_place_id)
                  REFERENCES financial_accounts (workspace_id, id) ON DELETE RESTRICT
          )"
     )

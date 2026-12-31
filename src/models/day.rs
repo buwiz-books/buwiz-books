@@ -20,6 +20,7 @@ pub struct Shop {
     pub income_account_id: Uuid,
     pub drawer_place_id: Option<Uuid>,
     pub box_place_id: Option<Uuid>,
+    pub gcash_place_id: Option<Uuid>,
     pub closes_at: Time,
     /// Until this time in the morning it is still the day before.
     pub day_ends_at: Time,

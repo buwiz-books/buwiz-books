@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::door::{Plan, Save, Work, Written};
 use super::kinds::{Blanks, NeedsBlank};
 use crate::accounting::accounts_service::MappedAccount;
-use crate::accounting::{AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService};
+use crate::accounting::{
+    AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService, UpdateAccountInput,
+};
 use crate::lock_order::{lock_financial_account_scopes, lock_shops, lock_workspace_no_key_update};
 use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Shop, ShopPlace};
@@ -199,8 +201,18 @@ impl Work for ShopSave {
         // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
         // to one shop. The price is that two shops with a box each see one sum for both.
         let mut places = vec![mapped_place(workspace_id, "bank", "bank", &BANK).await?];
+        let drawer_to_rename = match &old {
+            Some(old) if old.name != self.name => own_drawer(workspace_id, self.shop_id)
+                .await?
+                .filter(|own| own.name == drawer_name(&old.name)),
+            _ => None,
+        };
         if self.has_drawer {
-            places.push(drawer(workspace_id, self.shop_id, &self.name).await?);
+            let mut drawer = drawer(workspace_id, self.shop_id, &self.name).await?;
+            if drawer_to_rename.is_some() {
+                drawer.name = drawer_name(&self.name);
+            }
+            places.push(drawer);
         }
         if self.has_box {
             places.push(mapped_place(workspace_id, "box_at_home", "cash", &BOX_AT_HOME).await?);
@@ -213,6 +225,7 @@ impl Work for ShopSave {
             old,
             income,
             places,
+            drawer_to_rename,
         })
     }
 }
@@ -237,12 +250,15 @@ pub(crate) struct ShopPlan {
     old: Option<Shop>,
     income: Account,
     places: Vec<PlannedPlace>,
+    /// The own drawer of a shop that gets another name, when the drawer has the name that it was made with.
+    drawer_to_rename: Option<ShopPlace>,
 }
 
 pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Shop> {
     db::query!(
         "SELECT id, workspace_id, name, colour, dimension_id, income_account_id, drawer_place_id, box_place_id,
-                closes_at, day_ends_at, open_days, stays_in_drawer, asks_user_id, closed_on, created_at, updated_at
+                gcash_place_id, closes_at, day_ends_at, open_days, stays_in_drawer, asks_user_id, closed_on,
+                created_at, updated_at
          FROM shops
          WHERE workspace_id = {workspace_id} AND id = {shop_id} AND closed_on IS NULL"
     )
@@ -264,7 +280,18 @@ async fn income_account(workspace_id: Uuid, old: Option<&Shop>) -> laravel::Resu
                 .id
         }
     };
-    let account: Account = db::query!(
+    let account = held_account(workspace_id, account_id).await?;
+    if !account.is_active {
+        return Err(laravel::Error::msg(format!(
+            "The income account '{} {}' of the shop is not active. Activate it first.",
+            account.account_number, account.name
+        )));
+    }
+    Ok(account)
+}
+
+async fn held_account(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+    db::query!(
         "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
                 currency_code, description, is_system, is_active, bir_income_category, vat_classification,
                 is_vat_exempt, default_atc_code, created_at, updated_at
@@ -274,14 +301,7 @@ async fn income_account(workspace_id: Uuid, old: Option<&Shop>) -> laravel::Resu
     )
     .select_one_as()
     .await?
-    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))?;
-    if !account.is_active {
-        return Err(laravel::Error::msg(format!(
-            "The income account '{} {}' of the shop is not active. Activate it first.",
-            account.account_number, account.name
-        )));
-    }
-    Ok(account)
+    .ok_or_else(|| laravel::Error::msg("An account of this shop is gone"))
 }
 
 /// The place on an account. An account holds at most one.
@@ -377,6 +397,37 @@ async fn mapped_place(
     })
 }
 
+/// The name of a further drawer and of its account.
+fn drawer_name(shop_name: &str) -> String {
+    format!("Drawer {shop_name}")
+}
+
+/// An account that a person renamed keeps its name.
+async fn rename_drawer(workspace_id: Uuid, drawer: &ShopPlace, name: &str) -> laravel::Result<()> {
+    let place_id = drawer.id;
+    db::query!(
+        "UPDATE financial_accounts SET name = {name}, updated_at = now()
+         WHERE workspace_id = {workspace_id} AND id = {place_id}"
+    )
+    .update()
+    .await?;
+    let account = held_account(workspace_id, drawer.account_id).await?;
+    if account.name == drawer.name {
+        let input = UpdateAccountInput {
+            parent_id: account.parent_id,
+            name: name.to_string(),
+            subtype: account.subtype,
+            description: account.description,
+            bir_income_category: account.bir_income_category,
+            vat_classification: account.vat_classification,
+            is_vat_exempt: account.is_vat_exempt,
+            default_atc_code: account.default_atc_code,
+        };
+        AccountService::update(workspace_id, account.id, input).await?;
+    }
+    Ok(())
+}
+
 async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<Option<ShopPlace>> {
     db::query!(
         "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
@@ -412,7 +463,7 @@ async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> l
     }
     Ok(PlannedPlace {
         role: "drawer",
-        name: format!("Drawer {shop_name}"),
+        name: drawer_name(shop_name),
         account_kind: "cash",
         account: PlannedAccount::OfDrawer,
         place_id: None,
@@ -465,12 +516,16 @@ impl Plan for ShopPlan {
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let workspace_id = save.workspace_id;
         assert_operational_write_allowed(workspace_id).await?;
-        let (mut drawer_place_id, mut box_place_id) = (None, None);
+        if let Some(drawer) = &self.drawer_to_rename {
+            rename_drawer(workspace_id, drawer, &drawer_name(&self.shop.name)).await?;
+        }
+        let (mut drawer_place_id, mut box_place_id, mut gcash_place_id) = (None, None, None);
         for place in &self.places {
             let place_id = place.find_or_make(workspace_id).await?;
             match place.role {
                 "drawer" => drawer_place_id = Some(place_id),
                 "box_at_home" => box_place_id = Some(place_id),
+                "gcash" => gcash_place_id = Some(place_id),
                 _ => {}
             }
         }
@@ -493,8 +548,9 @@ impl Plan for ShopPlan {
                 db::query!(
                     "UPDATE shops
                      SET name = {name}, colour = {colour}, drawer_place_id = {drawer_place_id},
-                         box_place_id = {box_place_id}, closes_at = {closes_at}, open_days = {open_days},
-                         stays_in_drawer = {stays_in_drawer}, asks_user_id = {asks_user_id}, updated_at = now()
+                         box_place_id = {box_place_id}, gcash_place_id = {gcash_place_id},
+                         closes_at = {closes_at}, open_days = {open_days}, stays_in_drawer = {stays_in_drawer},
+                         asks_user_id = {asks_user_id}, updated_at = now()
                      WHERE workspace_id = {workspace_id} AND id = {shop_id}"
                 )
                 .update()
@@ -513,12 +569,12 @@ impl Plan for ShopPlan {
                 db::query!(
                     "INSERT INTO shops (
                          id, workspace_id, name, colour, dimension_id, income_account_id, drawer_place_id,
-                         box_place_id, closes_at, open_days, stays_in_drawer, asks_user_id
+                         box_place_id, gcash_place_id, closes_at, open_days, stays_in_drawer, asks_user_id
                      )
                      VALUES (
                          {shop_id}, {workspace_id}, {name}, {colour}, {dimension_id}, {income_account_id},
-                         {drawer_place_id}, {box_place_id}, {closes_at}, {open_days}, {stays_in_drawer},
-                         {asks_user_id}
+                         {drawer_place_id}, {box_place_id}, {gcash_place_id}, {closes_at}, {open_days},
+                         {stays_in_drawer}, {asks_user_id}
                      )"
                 )
                 .insert()
