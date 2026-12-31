@@ -18,7 +18,7 @@ async fn the_manifest_is_complete(app: Application) {
     let page = app.get("/login").await.text();
     assert!(page.contains(r#"<link rel="manifest" href="/manifest.webmanifest">"#));
     assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Books (test copy)">"#));
-    assert!(page.contains(r#"<link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">"#));
+    assert!(page.contains(r#"<link rel="apple-touch-icon" href="/apple-touch-icon.png">"#));
 
     let response = app.get("/manifest.webmanifest").await;
     response
@@ -39,7 +39,7 @@ async fn the_manifest_is_complete(app: Application) {
         let (width, height) = size(file.assert_ok().bytes());
         assert_eq!(icon["sizes"], format!("{width}x{height}"));
     }
-    let apple = app.get("/icons/apple-touch-icon.png").await;
+    let apple = app.get("/apple-touch-icon.png").await;
     assert_eq!(size(apple.assert_ok().bytes()), (180, 180));
 }
 

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Buwiz Bot demo</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main class="home">
+      <section id="agents" class="section"><div class="demos"><input class="demo-radio" type="radio" name="demo" id="demo-0" value="connect" aria-label="Connect" checked=""><input class="demo-radio" type="radio" name="demo" id="demo-1" value="profiles" aria-label="Tax profiles"><input class="demo-radio" type="radio" name="demo" id="demo-2" value="prepare" aria-label="Prepare"><input class="demo-radio" type="radio" name="demo" id="demo-3" value="submit" aria-label="Submit"><input class="demo-radio" type="radio" name="demo" id="demo-4" value="confirm" aria-label="Confirmation"><input class="demo-radio" type="radio" name="demo" id="demo-5" value="pay" aria-label="Pay"><div class="demo-tabs"><label class="demo-tab demo-tab-0" for="demo-0"><span class="demo-tab-num">01</span>Connect</label><label class="demo-tab demo-tab-1" for="demo-1"><span class="demo-tab-num">02</span>Tax profiles</label><label class="demo-tab demo-tab-2" for="demo-2"><span class="demo-tab-num">03</span>Prepare</label><label class="demo-tab demo-tab-3" for="demo-3"><span class="demo-tab-num">04</span>Submit</label><label class="demo-tab demo-tab-4" for="demo-4"><span class="demo-tab-num">05</span>Confirmation</label><label class="demo-tab demo-tab-5" for="demo-5"><span class="demo-tab-num">06</span>Pay</label></div><div class="demo-panel demo-panel-0"><div class="demo-copy"><h3>Connect Buwiz. Log in with Touch ID.</h3><p class="section-lead">Ask your co-worker to install the Buwiz plugin, then say “Log in with Buwiz”. A login card appears in the chat and your saved password fills it with Touch ID. You choose what the co-worker may do on your account.</p></div><div class="demo" data-film="connect"></div></div><div class="demo-panel demo-panel-1"><div class="demo-copy"><h3>Ask for any tax profile.</h3><p class="section-lead">A salary, two bakeshops and an apartment: a mixed-income earner keeps them all under one TIN. Ask in plain words and get your branches, the tax year, which branch files which form and what falls due next. Keep any of them as a Mini App.</p></div><div class="demo" data-film="profiles"></div></div><div class="demo-panel demo-panel-2"><div class="demo-copy"><h3>Send one spreadsheet. Get every form.</h3><p class="section-lead">Attach the payroll workbook your accountant sent for all your branches. The co-worker reads it, fills one 1601-C per branch, checks each against every official rule and opens them as BIR prints them, for you to review.</p></div><div class="demo" data-film="prepare"></div></div><div class="demo-panel demo-panel-3"><div class="demo-copy"><h3>Say “submit”. Approve it.</h3><p class="section-lead">The co-worker checks the form again, asks for permission to publish if you never gave it, and shows you exactly what will be filed. Nothing leaves until you approve, and then it goes to BIR from the Buwiz app on your computer.</p></div><div class="demo" data-film="submit"></div></div><div class="demo-panel demo-panel-4"><div class="demo-copy"><h3>Watch for the BIR’s confirmation.</h3><p class="section-lead">Install Gmail and ask for a routine. Every minute it looks for BIR's confirmation email; when it arrives, the confirmation comes back as a PDF to print or keep.</p></div><div class="demo" data-film="confirm"></div></div><div class="demo-panel demo-panel-5"><div class="demo-copy"><h3>Pay through LandBank, with your OK.</h3><p class="section-lead">A second routine waits for the confirmation, then opens the bank's payment site on the co-worker's computer and fills in BIR, the form, the period, the ATC and the amount. You log in with Touch ID and approve the amount; the payment itself is made on the bank's page.</p></div><div class="demo" data-film="pay"></div></div></div></section>
+    </main>
+    <script>
+      // The home page has its own theme switch, so the theme comes from it, not from the system.
+      const darkRules = [];
+      const collect = (rules) => {
+        for (const rule of rules) {
+          if (rule instanceof CSSMediaRule && rule.conditionText.includes('prefers-color-scheme: dark')) darkRules.push(rule);
+          else if (rule.cssRules) collect(rule.cssRules);
+        }
+      };
+      for (const sheet of document.styleSheets) collect(sheet.cssRules);
+      const setTheme = (dark) => {
+        document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        for (const rule of darkRules) rule.media.mediaText = dark ? 'all' : 'not all';
+      };
+      setTheme(new URLSearchParams(location.search).get('theme') === 'dark');
+
+      addEventListener('message', (event) => {
+        if (event.source !== parent || event.origin !== location.origin) return;
+        if ('dark' in event.data) setTheme(event.data.dark);
+        if ('onScreen' in event.data) {
+          window.demoOnScreen = event.data.onScreen;
+          dispatchEvent(new Event('scroll'));
+        }
+      });
+      const main = document.querySelector('main');
+      new ResizeObserver(() => parent.postMessage({ botDemoHeight: main.offsetHeight }, location.origin)).observe(main);
+    </script>
+    <script src="demo.js"></script>
+  </body>
+</html>

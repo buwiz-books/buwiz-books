@@ -1,7 +1,6 @@
 import { fileURLToPath, URL } from 'node:url';
 import inertia from '@inertiajs/vite';
 import tailwindcss from '@tailwindcss/vite';
-import { wgslVitePlugin } from '@vgpu/wgsl/loader-vite';
 import react from '@vitejs/plugin-react';
 import laravel from 'laravel-vite-plugin';
 import { defineConfig, lazyPlugins } from 'vite-plus';
@@ -27,6 +26,9 @@ export default defineConfig({
             '.agents/**',
             'benchmark/**',
             'tests/rules/conformance-v1.json',
+            // Saved screens and the Buwiz Forms site's demo keep the form they were made in.
+            'resources/js/components/home/askDemo/screens/**',
+            'public/buwiz-bot/**',
         ],
     },
     plugins: lazyPlugins(() => [
@@ -39,7 +41,6 @@ export default defineConfig({
         inertia(),
         react(),
         tailwindcss(),
-        wgslVitePlugin(),
     ]),
     server: {
         host: 'localhost',

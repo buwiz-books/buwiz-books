@@ -17,11 +17,6 @@ function getSystemPreference(): 'light' | 'dark' {
     return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-function resolveTheme(mode: ThemeMode): 'light' | 'dark' {
-    if (mode === 'system') return getSystemPreference();
-    return mode;
-}
-
 const ThemeContext = createContext<ThemeContextValue>({
     mode: 'light',
     resolved: 'light',
@@ -44,7 +39,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         }
     }, []);
 
-    const resolved = resolveTheme(mode);
+    const [system, setSystem] = useState(getSystemPreference);
+    const resolved = mode === 'system' ? system : mode;
 
     useEffect(() => {
         const root = document.documentElement;
@@ -59,13 +55,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (mode !== 'system') return;
         const mql = window.matchMedia('(prefers-color-scheme: dark)');
-        const handler = () => {
-            const root = document.documentElement;
-            const next = getSystemPreference();
-            if (next === 'dark') root.classList.add('dark');
-            else root.classList.remove('dark');
-            root.setAttribute('data-theme', next);
-        };
+        const handler = () => setSystem(getSystemPreference());
+        handler();
         mql.addEventListener('change', handler);
         return () => mql.removeEventListener('change', handler);
     }, [mode]);
