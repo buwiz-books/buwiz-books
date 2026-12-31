@@ -78,14 +78,17 @@ export function aiErrorText(error: string | null | undefined, from: 'connection-
     return AI_ERROR_MESSAGES[error ?? 'provider'] ?? AI_ERROR_MESSAGES.provider;
 }
 
-export function monthUsageText({ requests, known_cost_usd, calls_without_cost }: AiSettingsPayload['usage']): string {
-    const cost = Number(known_cost_usd).toLocaleString('en-US', {
+function usd(amount: string): string {
+    return Number(amount).toLocaleString('en-US', {
         style: 'currency',
         currency: 'USD',
         maximumFractionDigits: 4,
     });
+}
+
+export function monthUsageText({ requests, known_cost_usd, calls_without_cost }: AiSettingsPayload['usage']): string {
     const count = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
-    return `This month: ${count(requests, 'request')}. Known cost: ${cost}. No known cost: ${count(calls_without_cost, 'call')}.`;
+    return `This month: ${count(requests, 'request')}. Known cost: ${usd(known_cost_usd)}. No known cost: ${count(calls_without_cost, 'call')}.`;
 }
 
 /** Whether the provider of this model can do the work. The server refuses a chain with a model that can't. */
@@ -235,7 +238,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     const [discoveryFilter, setDiscoveryFilter] = useState('');
     const [modelForm, setModelForm] = useState<ModelForm | null>(null);
     const [modelToDelete, setModelToDelete] = useState<AiModelItem | null>(null);
-    const [budget, setBudget] = useState({ usd: '', cap: '' });
+    const [budget, setBudget] = useState({ day: '', usd: '', cap: '' });
     const [flipping, setFlipping] = useState<{ name: AiSwitchName; on: boolean } | null>(null);
 
     const url = useCallback((path: string) => workspacePath(slug, `/ai${path}`), [slug]);
@@ -245,6 +248,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
     const applyWithBudget = useCallback((payload: AiSettingsPayload) => {
         setSettings(payload);
         setBudget({
+            day: payload.budget.daily_budget_usd,
             usd: payload.budget.monthly_budget_usd ?? '',
             cap: payload.budget.monthly_request_cap === null ? '' : String(payload.budget.monthly_request_cap),
         });
@@ -411,11 +415,12 @@ export function AiSettingsTab({ slug }: { slug: string }) {
         event.preventDefault();
         const cap = budget.cap.trim() === '' ? null : Number(budget.cap);
         if (cap !== null && (!Number.isInteger(cap) || cap < 0)) {
-            showToast('Request cap must be a whole number', { icon: 'error' });
+            showToast('“Requests in one month” must be a whole number, zero or more', { icon: 'error' });
             return;
         }
         const payload = await run('budget', () =>
             aiRequest<AiSettingsPayload>('PATCH', url(''), {
+                daily_budget_usd: budget.day.trim(),
                 monthly_budget_usd: budget.usd.trim() || null,
                 monthly_request_cap: cap,
             }),
@@ -585,18 +590,18 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                         {settings.models.map((model) => (
                             <li key={model.id} className="space-y-2 px-6 py-3">
                                 <div className="flex flex-wrap items-center gap-3">
-                                    <div className="min-w-0 flex-1">
+                                    <div className="min-w-full flex-1 sm:min-w-0">
                                         <p
                                             className={`truncate text-sm font-semibold ${model.enabled ? 'text-slate-900 dark:text-white' : 'text-slate-400 line-through'}`}
                                         >
                                             {model.display_name || model.model_id}
                                         </p>
-                                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                                        <p className="text-xs break-words text-slate-500 dark:text-slate-400">
                                             {connectionsById.get(model.connection_id)?.label} ·{' '}
                                             <span className="font-mono">{model.model_id}</span>
-                                            {model.input_price_per_mtok || model.output_price_per_mtok
-                                                ? ` · $${model.input_price_per_mtok ?? '?'} in / $${model.output_price_per_mtok ?? '?'} out per 1M tokens`
-                                                : ' · price unknown'}
+                                            {model.input_price_per_mtok && model.output_price_per_mtok
+                                                ? ` · $${model.input_price_per_mtok} in / $${model.output_price_per_mtok} out per 1M tokens`
+                                                : ' · No price yet'}
                                         </p>
                                     </div>
                                     <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
@@ -800,15 +805,18 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 onSave={(task, modelIds) => void saveTaskOverride(task, modelIds)}
             />
 
-            <Card
-                title="Monthly limits"
-                description="Optional. AI calls stop for the rest of the month once a limit is hit."
-            >
+            <Card title="Limits" description="The AI stops for the day or the month when a limit is reached.">
                 <form onSubmit={(event) => void saveBudget(event)} className="grid gap-4 px-6 py-4 sm:grid-cols-3">
-                    <Field
-                        label="Budget (USD)"
-                        hint="While a budget is set, Books does not call a model without both token prices."
-                    >
+                    <Field label="Most money for one day (USD)" hint="Books only calls models with both token prices.">
+                        <input
+                            className={INPUT}
+                            inputMode="decimal"
+                            required
+                            value={budget.day}
+                            onChange={(event) => setBudget({ ...budget, day: event.target.value })}
+                        />
+                    </Field>
+                    <Field label="Budget for one month (USD)">
                         <input
                             className={INPUT}
                             inputMode="decimal"
@@ -817,7 +825,7 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                             onChange={(event) => setBudget({ ...budget, usd: event.target.value })}
                         />
                     </Field>
-                    <Field label="Request cap" hint="Every try counts, including failed ones.">
+                    <Field label="Requests in one month" hint="Every try counts, including failed ones.">
                         <input
                             className={INPUT}
                             inputMode="numeric"
@@ -826,14 +834,27 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                             onChange={(event) => setBudget({ ...budget, cap: event.target.value })}
                         />
                     </Field>
-                    <div className="flex items-end">
+                    <div className="text-xs text-slate-500 sm:col-span-2 dark:text-slate-400">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                            Used today: {usd(settings.used_today_usd)} of {usd(settings.budget.daily_limit_usd)}
+                        </p>
+                        {settings.budget.server_limits_day && (
+                            <p>
+                                This server allows a business at most{' '}
+                                {Number(settings.budget.daily_limit_usd).toLocaleString('en-US', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 8,
+                                })}{' '}
+                                USD a day.
+                            </p>
+                        )}
+                        <p>{monthUsageText(settings.usage)}</p>
+                    </div>
+                    <div className="flex items-end sm:justify-end">
                         <button type="submit" className={PRIMARY} disabled={busy !== null}>
                             Save limits
                         </button>
                     </div>
-                    <p className="text-xs text-slate-500 sm:col-span-3 dark:text-slate-400">
-                        {monthUsageText(settings.usage)}
-                    </p>
                 </form>
             </Card>
 
@@ -1164,13 +1185,23 @@ function goesTo({ first, fallbacks }: AiSwitchModels): string {
 function SwitchDetail({ item }: { item: AiSwitchItem }) {
     if (!item.on) return <p>Off. Books sends nothing for this job.</p>;
     const { models, picture_models: pictures } = item;
-    const apart = pictures && goesTo(pictures) !== goesTo(models);
+    const apart = pictures && (goesTo(pictures) !== goesTo(models) || pictures.no_price !== models.no_price);
     return (
         <>
             <p>Sends: {AI_SWITCH_META[item.name].sends}</p>
-            <p>{models.first.length ? `To: ${goesTo(models)}` : 'No model is set, so Books sends nothing yet.'}</p>
+            <p>
+                {models.first.length
+                    ? `To: ${goesTo(models)}`
+                    : `${models.no_price ? 'The model has no price yet' : 'No model is set'}, so Books sends nothing yet.`}
+            </p>
             {apart && (
-                <p>{pictures.first.length ? `Pictures go to: ${goesTo(pictures)}` : 'No model is set for pictures.'}</p>
+                <p>
+                    {pictures.first.length
+                        ? `Pictures go to: ${goesTo(pictures)}`
+                        : pictures.no_price
+                          ? 'The model for pictures has no price yet.'
+                          : 'No model is set for pictures.'}
+                </p>
             )}
         </>
     );

@@ -125,8 +125,9 @@ async fn a_scan_over_the_ai_request_limit_keeps_its_result_without_a_call(app: A
         .insert()
         .await?;
         db::query!(
-            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
-             VALUES ({model_id}, {ws_id}, {connection_id}, 'note-model', '[\"text\"]'::jsonb)"
+            "INSERT INTO ai_models
+                 (id, workspace_id, connection_id, model_id, capabilities, input_price_per_mtok, output_price_per_mtok)
+             VALUES ({model_id}, {ws_id}, {connection_id}, 'note-model', '[\"text\"]'::jsonb, 0.5, 2)"
         )
         .insert()
         .await?;

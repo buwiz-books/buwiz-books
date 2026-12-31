@@ -24,7 +24,7 @@ use self::extraction::{
 };
 use self::pdf::{PdfText, normalized_bbox, read_text_layer};
 use crate::accounting::reconciliation::FinancialAccountService;
-use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, TypicalUse};
 use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
@@ -160,6 +160,15 @@ pub fn page_schema() -> Value {
         "additionalProperties": false
     })
 }
+
+/// The error of a read whose pages together are more than a whole day allows.
+const TOO_MANY_PAGES: &str = "too_many_pages";
+
+/// The tokens of the answer for a full page: about 30 rows in the format of `page_schema`.
+const TYPICAL_PAGE_ANSWER: u32 = 2_000;
+/// The tokens that a model which thinks first uses for that on one page. They are billed as output. The number is not
+/// measured, because tests call no provider: the reservation of each request stays the guard.
+const TYPICAL_PAGE_THINKING: u32 = 2_000;
 
 pub(crate) fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
     AiRequest::new(SYSTEM_PROMPT)
@@ -478,8 +487,50 @@ impl StatementReading {
         {
             return Ok(result);
         }
-        let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
+        let mut ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
+
+        // Decided: n pages fit a model when the typical use of n - 1 pages and the full reservation of one request are
+        // within the limit, so the last page can still be reserved. The price: when pages cost more than is typical,
+        // the read can stop at a later page; then the one rule holds (failed, read again from the first page).
+        // The estimate needs the size of a picture, not its bytes.
+        let requests: Vec<(AiRequest, TypicalUse)> = pages
+            .iter()
+            .filter(|page| page.status == "pending")
+            .map(|page| {
+                let image = NormalizedImage {
+                    png: Vec::new(),
+                    width: page.width as u32,
+                    height: page.height as u32,
+                };
+                let typical = TypicalUse {
+                    answer: TYPICAL_PAGE_ANSWER,
+                    thinking: TYPICAL_PAGE_THINKING,
+                    picture: (image.width, image.height),
+                };
+                (page_request(&image, page.page_index, extraction.page_count), typical)
+            })
+            .collect();
+        match ai.for_all(STATEMENT_EXTRACTION, &requests).await? {
+            Ok(fitting) => ai = fitting,
+            Err(limit) if requests.len() == pages.len() => {
+                let (code, reason) = match limit {
+                    AiError::OverDailyLimit => (
+                        TOO_MANY_PAGES,
+                        "This file has too many pages for what the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                    ),
+                    AiError::OverServerLimit => (
+                        TOO_MANY_PAGES,
+                        "This file has too many pages for what the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes".to_string(),
+                    ),
+                    other => (other.class(), other.to_string()),
+                };
+                let failed = StatementExtraction::failed(format!("{reason}. Enter the statement details manually."));
+                Self::finish(workspace_id, extraction_id, &failed, Some(code)).await?;
+                return Ok(failed);
+            }
+            Err(_) => {}
+        }
 
         let already_rejected = first_page_rejected(&pages);
         for page in pages
@@ -512,10 +563,18 @@ impl StatementReading {
                         break;
                     }
                 }
+                // Decided: a read ends as failed with a money limit's reason only when that refusal is the answer for a
+                // page. A refused model is skipped, so an answer of another model decides the page, usable or not. The
+                // price: such a page can be stored as failed while the read goes on.
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
                     | AiError::Budget
+                    | AiError::RequestCap
+                    | AiError::DailyLimit
+                    | AiError::ServerLimit
+                    | AiError::OverDailyLimit
+                    | AiError::OverServerLimit
                     | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),

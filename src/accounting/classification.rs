@@ -556,20 +556,46 @@ impl AskPath {
     }
 }
 
+// Decided: an error of a model that was asked wins over a refusal that asked none, because it names what to repair.
+// The price: a limit that also stopped the other job stays unseen. README: the table under "How the limits for the AI
+// work".
+fn shown_error<'a>(decision: &'a AiError, text: &'a AiError) -> &'a AiError {
+    let either = |holds: fn(&AiError) -> bool| [decision, text].into_iter().find(|error| holds(error));
+    if text.was_asked() {
+        text
+    } else if decision.was_asked() {
+        decision
+    } else if let Some(refusal) = either(|error| error.is_money_limit() || *error == AiError::RequestCap)
+        .or_else(|| either(|error| *error == AiError::NoPrice))
+    {
+        refusal
+    } else if matches!(decision, AiError::Unconfigured(_) | AiError::Unsupported) {
+        text
+    } else {
+        decision
+    }
+}
+
 fn unavailable_for_error(error: &AiError) -> (&'static str, String) {
     let cause = match error {
         AiError::TurnedOff => "it is turned off for this workspace",
         AiError::KeyUnreadable => "the server could not read the stored key",
         AiError::Truncated => "the reply was cut off",
         AiError::Refused => "the model declined",
-        AiError::NoPrice => "a money limit is set and the models have no prices",
+        AiError::DailyLimit | AiError::ServerLimit => "the AI has used its money for today",
+        AiError::OverDailyLimit | AiError::OverServerLimit => "this is more than the AI may cost in one day",
+        AiError::NoPrice => "the models have no prices",
         other => other.class(),
     };
     (
         match error {
             AiError::Unconfigured(_) => "ai_unconfigured",
             AiError::TurnedOff => "ai_turned_off",
-            AiError::Budget => "budget_exhausted",
+            AiError::Budget | AiError::RequestCap => "budget_exhausted",
+            AiError::DailyLimit => "ai_daily_limit",
+            AiError::ServerLimit => "ai_server_limit",
+            AiError::OverDailyLimit => "ai_over_daily_limit",
+            AiError::OverServerLimit => "ai_over_server_limit",
             AiError::NoPrice => "ai_no_price",
             AiError::Auth => "provider_auth",
             AiError::KeyUnreadable => "provider_key_unreadable",
@@ -667,7 +693,7 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
-                if matches!(native_error, AiError::Budget | AiError::TurnedOff) {
+                if matches!(native_error, AiError::RequestCap | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }
@@ -702,13 +728,9 @@ pub async fn classify_bank_import_rows(
                     }
                     Ok(Err(structured_error)) => {
                         structured_path.record(Some(&structured_error));
-                        let error = if matches!(native_error, AiError::Unconfigured(_) | AiError::Unsupported) {
-                            structured_error
-                        } else {
-                            native_error.clone()
-                        };
+                        let error = shown_error(&native_error, &structured_error);
                         for row in chunk {
-                            suggestions.insert(row.row, error_suggestion(&error));
+                            suggestions.insert(row.row, error_suggestion(error));
                         }
                     }
                     Err(_) => {
@@ -728,6 +750,22 @@ pub async fn classify_bank_import_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_monthly_cap_on_requests_is_shown_like_a_money_limit() {
+        let cap = AiError::RequestCap;
+        for (other, over_text, over_decision) in [
+            (AiError::NoPrice, &cap, &cap),
+            (AiError::Unconfigured("text"), &cap, &cap),
+            (AiError::Unsupported, &cap, &cap),
+            (AiError::TurnedOff, &cap, &cap),
+            (AiError::DailyLimit, &cap, &AiError::DailyLimit),
+            (AiError::Auth, &AiError::Auth, &AiError::Auth),
+        ] {
+            assert_eq!(shown_error(&cap, &other), over_text, "{other:?}");
+            assert_eq!(shown_error(&other, &cap), over_decision, "{other:?}");
+        }
+    }
 
     #[test]
     fn a_long_chart_of_accounts_gets_fewer_rows_in_one_request() {

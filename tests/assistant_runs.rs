@@ -232,6 +232,7 @@ async fn a_month_end_check_does_not_start_in_production() -> laravel::Result<()>
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
             ("APP_ENV", "production"),
+            ("BOOKS_ASSISTANT_CHAT", "true"),
             ("BOOKS_ACTIVITY_PILOT", "true"),
             ("DATABASE_URL", &url),
             ("ADMIN_DATABASE_URL", &url),

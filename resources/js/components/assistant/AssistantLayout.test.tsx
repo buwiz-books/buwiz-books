@@ -10,9 +10,9 @@ vi.mock('@inertiajs/react', async (original) => ({
 
 const workspace = { id: 'w-1', slug: 'manila', role: 'owner' };
 
-function session(user: { id: number } | null, current: Partial<typeof workspace> | null) {
+function session(user: { id: number } | null, current: Partial<typeof workspace> | null, chatOpen = true) {
     vi.mocked(usePage).mockReturnValue({
-        props: { auth: { user }, workspace: current && { ...workspace, ...current } },
+        props: { auth: { user }, chat_open: chatOpen, workspace: current && { ...workspace, ...current } },
     } as unknown as ReturnType<typeof usePage>);
     const layout = AssistantLayout({ children: 'Page' });
     return isValidElement(layout) ? layout.key : layout;
@@ -32,5 +32,9 @@ describe('Assistant session', () => {
         expect(session(null, {})).toBe('Page');
         expect(session({ id: 1 }, null)).toBe('Page');
         expect(session({ id: 1 }, { role: 'viewer' })).toBe('Page');
+    });
+
+    it('leaves the page without an assistant when the server keeps the chat closed', () => {
+        expect(session({ id: 1 }, {}, false)).toBe('Page');
     });
 });

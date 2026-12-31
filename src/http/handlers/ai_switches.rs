@@ -6,7 +6,7 @@ use laravel::str::{self, Uuid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::ai::{AiSwitch, AiTaskName, model_labels};
+use crate::ai::{AiError, AiSwitch, AiTaskName, model_labels};
 use crate::assistant::plan::planning_enabled;
 use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload};
 use crate::models::{AiCapability, User};
@@ -77,10 +77,13 @@ pub async fn switches_payload(ws_id: Uuid) -> laravel::Result<Vec<Value>> {
     let mut switches = Vec::new();
     for switch in AiSwitch::ALL {
         let mut chains = Vec::new();
+        let mut no_price = false;
         for task in switch.tasks() {
             let plans = matches!(task.name, AiTaskName::AssistantPlan | AiTaskName::AssistantQueryPlan);
             if !plans || planning_enabled() {
-                chains.push(model_labels(ws_id, task.name, task.capability).await?);
+                let labels = model_labels(ws_id, task.name, task.capability).await?;
+                no_price |= labels == Err(AiError::NoPrice);
+                chains.push(labels.unwrap_or_default());
             }
         }
         // A bank line that the decision models cannot place goes to the text models.
@@ -90,19 +93,21 @@ pub async fn switches_payload(ws_id: Uuid) -> laravel::Result<Vec<Value>> {
         let mut item = json!({
             "name": switch.as_str(),
             "on": switch.is_on(ws_id).await?,
-            "models": models(&chains),
+            "models": models(&chains, no_price),
         });
         if switch == AiSwitch::Chat {
             let pictures = model_labels(ws_id, AiTaskName::WorkspaceAssistant, AiCapability::Vision).await?;
-            item["picture_models"] = models(&[pictures]);
+            let no_price = pictures == Err(AiError::NoPrice);
+            item["picture_models"] = models(&[pictures.unwrap_or_default()], no_price);
         }
         switches.push(item);
     }
     Ok(switches)
 }
 
-/// The models that are asked first, and the ones that are asked only when those fail.
-fn models(chains: &[Vec<String>]) -> Value {
+/// The models that are asked first, and the ones that are asked only when those fail. Without any, it says whether
+/// that is because a chosen model has no price.
+fn models(chains: &[Vec<String>], no_price: bool) -> Value {
     let mut first: Vec<&String> = Vec::new();
     let mut fallbacks: Vec<&String> = Vec::new();
     for label in chains.iter().filter_map(|chain| chain.first()) {
@@ -115,5 +120,5 @@ fn models(chains: &[Vec<String>]) -> Value {
             fallbacks.push(label);
         }
     }
-    json!({ "first": first, "fallbacks": fallbacks })
+    json!({ "first": first, "fallbacks": fallbacks, "no_price": no_price && first.is_empty() })
 }

@@ -551,6 +551,275 @@ async fn unconfigured_and_budget_exhausted_ai_are_nonblocking(app: Application) 
 }
 
 #[laravel::test]
+async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-day@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-day").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let decider = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, decider, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[decider]).await?;
+    let writer = connection(ws_id, "openai", None).await?;
+    let writer = model(ws_id, writer, "gpt-4.1-mini", json!(["text"])).await?;
+    set_default(ws_id, "text", &[writer]).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = NULL, output_price_per_mtok = NULL WHERE id = {decider}"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
+             VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    let http = client::fake().prevent_stray_requests();
+
+    for (limit, reason) in [("1.00", "ai_daily_limit"), ("0", "ai_over_daily_limit")] {
+        with_admin_context(async move || {
+            db::query!("UPDATE workspaces SET ai_daily_budget_usd = {limit}::text::numeric WHERE id = {ws_id}")
+                .update()
+                .await
+        })
+        .await?;
+        let response = app
+            .post("/w/bank-ai-day/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await;
+        response.assert_status(200);
+        assert_eq!(response.json()["rows"][0]["category_suggestion"]["reason"], reason);
+    }
+    http.assert_nothing_sent();
+
+    // The decision model does not fit the day, and the text model costs nothing.
+    let free_decider = connection(ws_id, "subq", None).await?;
+    let free_decider = model(ws_id, free_decider, "subq-snap-free", json!(["decision"])).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 1, output_price_per_mtok = 1 WHERE id = {decider}")
+            .update()
+            .await?;
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0
+             WHERE id IN ({writer}, {free_decider})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let ask = async || {
+        app.post("/w/bank-ai-day/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await
+            .assert_status(200);
+    };
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.openai.com/"));
+
+    // The next decision model costs nothing.
+    set_default(ws_id, "decision", &[decider, free_decider]).await?;
+    let http = client::fake()
+        .with("api.subq.ai/*", 400)
+        .with("api.openai.com/*", 400)
+        .prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.subq.ai/"));
+
+    // The budget of the month skips the same models.
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_daily_budget_usd = 5, ai_monthly_budget_usd = 1 WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.subq.ai/*", 400)
+        .with("api.openai.com/*", 400)
+        .prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.subq.ai/"));
+    set_default(ws_id, "decision", &[decider]).await?;
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.openai.com/"));
+    Ok(())
+}
+
+/// The reasons that the row of a bank import shows for each way in which the text job fails, when the decision job
+/// fails in the way `decision`. A way is a limit, a missing price, a missing model or the status of the provider.
+async fn reasons_after(app: &Application, decision: &str, texts: &[&str]) -> laravel::Result<Vec<String>> {
+    let slug = format!("bank-pair-{}", decision.replace('_', "-"));
+    let owner = make_user(&format!("{slug}@example.com")).await;
+    let ws_id = create_workspace(app, &owner, &slug).await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let subq = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, subq, "subq-snap-test", json!(["decision"])).await?;
+    let openai = connection(ws_id, "openai", None).await?;
+    let writer = model(ws_id, openai, "gpt-4.1-mini", json!(["text"])).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO ai_invocations (id, workspace_id, task, capability, status, cost_usd)
+             VALUES (gen_random_uuid(), {ws_id}, 'earlier', 'text', 'ok', 1)"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    })
+    .await?;
+    // The decision job may send its one request, and the cap stops the text job.
+    let cap_after_decision = i32::from(matches!(decision, "401" | "503"));
+    let set_up = async |capability: &str, model_id: Uuid, way: &str| -> laravel::Result<u16> {
+        let chain = if way == "unconfigured" { vec![] } else { vec![model_id] };
+        set_default(ws_id, capability, &chain).await?;
+        let capped = way == "request_cap";
+        let price = match way {
+            "daily_limit" => Some("1"),
+            "no_price" => None,
+            _ => Some("0"),
+        };
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE ai_models SET input_price_per_mtok = {price}::text::numeric,
+                                      output_price_per_mtok = {price}::text::numeric
+                 WHERE id = {model_id}"
+            )
+            .update()
+            .await?;
+            db::query!(
+                "UPDATE workspaces SET ai_monthly_request_cap = CASE WHEN {capped} THEN {cap_after_decision} + (
+                     SELECT COALESCE(SUM(http_attempts), 0) FROM ai_invocations WHERE workspace_id = {ws_id}
+                 ) END WHERE id = {ws_id}"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        Ok(match way {
+            "401" => 401,
+            "503" => 503,
+            _ => 400,
+        })
+    };
+
+    let decision_status = set_up("decision", decider, decision).await?;
+    let mut reasons = Vec::new();
+    for text in texts {
+        let text_status = set_up("text", writer, text).await?;
+        let _http = client::fake()
+            .with("api.subq.ai/*", decision_status)
+            .with("api.openai.com/*", text_status)
+            .prevent_stray_requests();
+        let response = app
+            .post(format!("/w/{slug}/transactions/import/bank/validate"))
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await;
+        response.assert_status(200);
+        let reason = &response.json()["rows"][0]["category_suggestion"]["reason"];
+        reasons.push(reason.as_str().unwrap_or_default().to_string());
+    }
+    Ok(reasons)
+}
+
+#[laravel::test]
+async fn the_rows_show_the_error_of_an_asked_model_before_a_refusal(app: Application) -> laravel::Result<()> {
+    let texts = [
+        "daily_limit",
+        "no_price",
+        "unconfigured",
+        "unsupported",
+        "401",
+        "503",
+        "request_cap",
+    ];
+    let (day, price, none, unsupported, auth, error, cap) = (
+        "ai_daily_limit",
+        "ai_no_price",
+        "ai_unconfigured",
+        "unsupported_provider",
+        "provider_auth",
+        "provider_error",
+        "budget_exhausted",
+    );
+    for (decision, expected) in [
+        ("daily_limit", [day, day, day, day, auth, error, cap]),
+        ("no_price", [day, price, price, price, auth, error, cap]),
+        ("unconfigured", [day, price, none, unsupported, auth, error, cap]),
+        ("unsupported", [day, price, none, unsupported, auth, error, cap]),
+        ("401", [auth, auth, auth, auth, auth, error, auth]),
+        ("503", [error, error, error, error, auth, error, error]),
+    ] {
+        assert_eq!(reasons_after(&app, decision, &texts).await?, expected, "{decision}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_long_chart_of_accounts_fits_an_unused_day(app: Application) -> laravel::Result<()> {
+    let owner = make_user("bank-ai-long-chart@example.com").await;
+    let ws_id = create_workspace(&app, &owner, "bank-ai-long-chart").await;
+    let owner_id = owner.id as i64;
+    let bank_id = account_id(ws_id, owner_id, "10200").await;
+    let expense_id = account_id(ws_id, owner_id, "60100").await;
+    let subq = connection(ws_id, "subq", None).await?;
+    let decider = model(ws_id, subq, "subq-snap-test", json!(["decision"])).await?;
+    set_default(ws_id, "decision", &[decider]).await?;
+    with_admin_context(async move || {
+        db::query!(
+            "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance)
+             SELECT gen_random_uuid(), {ws_id}, 'X' || number, 'Office supplies and other expenses ' || number,
+                    'expense', 'debit'
+             FROM generate_series(1, 201 - (SELECT COUNT(*) FROM accounts WHERE workspace_id = {ws_id})) AS number"
+        )
+        .insert()
+        .await?;
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 2.5, output_price_per_mtok = 10 WHERE id = {decider}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake().with("api.subq.ai/*", 400).prevent_stray_requests();
+    let rows: Vec<Value> = (1..=11).map(|number| row(number, "Office supplies")).collect();
+    let response = app
+        .post("/w/bank-ai-long-chart/transactions/import/bank/validate")
+        .acting_as(&owner)
+        .json(import_payload(bank_id, expense_id, json!(rows)))
+        .await;
+    response.assert_status(200);
+    http.assert_sent_count(1);
+    assert_ne!(
+        response.json()["rows"][0]["category_suggestion"]["reason"],
+        "ai_over_daily_limit"
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_key_of_the_decision_job_is_shown_before_a_day_limit_of_the_text_job(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(reasons_after(&app, "401", &["daily_limit"]).await?, ["provider_auth"]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refused_key_of_the_text_job_is_shown_before_a_missing_price_of_the_decision_job(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_eq!(reasons_after(&app, "no_price", &["401"]).await?, ["provider_auth"]);
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_unusable_reply_or_key_is_explained_in_plain_words(app: Application) -> laravel::Result<()> {
     let owner = make_user("bank-ai-reasons@example.com").await;
     let ws_id = create_workspace(&app, &owner, "bank-ai-reasons").await;

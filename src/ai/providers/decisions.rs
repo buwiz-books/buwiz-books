@@ -55,8 +55,8 @@ pub async fn gemini(target: &ProviderTarget<'_>, request: &DecisionRequest) -> R
     let usage = &payload["usage"];
     reply(
         model,
-        token_count(&usage["total_input_tokens"]),
-        token_count(&usage["total_output_tokens"]),
+        token_count(&usage["total_input_tokens"])?,
+        token_count(&usage["total_output_tokens"])?,
         payload["answers"].clone(),
     )
 }
@@ -147,8 +147,8 @@ pub async fn openai(target: &ProviderTarget<'_>, request: &DecisionRequest) -> R
     let usage = &payload["usage"];
     reply(
         target.model_id,
-        token_count(&usage["input_tokens"]),
-        token_count(&usage["output_tokens"]),
+        token_count(&usage["input_tokens"])?,
+        token_count(&usage["output_tokens"])?,
         Value::Object(answers),
     )
 }

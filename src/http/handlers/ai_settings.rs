@@ -3,12 +3,14 @@ use std::time::Duration;
 use laravel::auth::{Auth, Authorizable};
 use laravel::db::{self, Json as DbJson};
 use laravel::http::{Json, Request};
+use laravel::numeric::Decimal;
 use laravel::rate_limit::{self, Limit};
 use laravel::str::Uuid;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ai::{AiError, ROUTABLE_TASKS, providers, usage};
+use crate::config::services::AiLimits;
 use crate::http::handlers::ai_models::sent;
 use crate::http::handlers::ai_switches::switches_payload;
 use crate::http::handlers::workspaces::current_workspace;
@@ -92,6 +94,9 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(request: &Request) -> laravel:
 
 #[derive(db::FromRow)]
 struct BudgetRow {
+    daily_budget_usd: String,
+    daily_limit_usd: String,
+    server_limits_day: bool,
     budget_usd: Option<String>,
     request_cap: Option<i32>,
 }
@@ -127,16 +132,18 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
         db::query!("SELECT task, model_ids FROM ai_task_overrides WHERE workspace_id = {ws_id}")
             .select_as()
             .await?;
+    let business_max = laravel::config().section::<AiLimits>().for_business();
     let budget: Option<BudgetRow> = db::query!(
-        "SELECT ai_monthly_budget_usd::text AS budget_usd, ai_monthly_request_cap AS request_cap
+        "SELECT ai_daily_budget_usd::text AS daily_budget_usd,
+                LEAST(ai_daily_budget_usd, {business_max}::numeric)::text AS daily_limit_usd,
+                {business_max}::numeric < ai_daily_budget_usd AS server_limits_day,
+                ai_monthly_budget_usd::text AS budget_usd,
+                ai_monthly_request_cap AS request_cap
          FROM workspaces WHERE id = {ws_id}"
     )
     .select_one_as()
     .await?;
-    let budget = budget.unwrap_or(BudgetRow {
-        budget_usd: None,
-        request_cap: None,
-    });
+    let budget = budget.ok_or_else(|| laravel::Error::msg("AI limits missing"))?;
 
     let model_items: Vec<Value> = models
         .iter()
@@ -210,10 +217,14 @@ pub async fn settings_payload(ws_id: Uuid) -> laravel::Result<Value> {
             }))
             .collect::<Vec<_>>(),
         "budget": {
+            "daily_budget_usd": budget.daily_budget_usd,
+            "daily_limit_usd": budget.daily_limit_usd,
+            "server_limits_day": budget.server_limits_day,
             "monthly_budget_usd": budget.budget_usd,
             "monthly_request_cap": budget.request_cap,
         },
         "usage": usage::this_month(ws_id).await?,
+        "used_today_usd": usage::used_today(ws_id).await?,
         "provider_kinds": AiProviderKind::ALL
             .iter()
             .filter(|kind| **kind != AiProviderKind::Classifier)
@@ -236,21 +247,37 @@ pub async fn show(auth: Auth<User>, request: Request) -> laravel::Result<Json<Va
 #[derive(Deserialize)]
 struct UpdateBudgetPayload {
     #[serde(default, deserialize_with = "sent")]
+    daily_budget_usd: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent")]
     monthly_budget_usd: Option<Option<String>>,
     #[serde(default, deserialize_with = "sent")]
     monthly_request_cap: Option<Option<i32>>,
 }
 
-/// Changes the workspace's monthly AI limits. A limit that was left out stays as it is; `null` removes it.
+/// Changes the workspace's AI limits. A limit that was left out stays as it is. `null` removes a monthly
+/// limit; the daily limit always has an amount.
 pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<Value>> {
     let admin = AiAdmin::from_request(&auth, &request).await?;
     let payload: UpdateBudgetPayload = parse_json(&request)?;
 
+    let daily_budget: Option<Decimal> = match payload.daily_budget_usd {
+        None => None,
+        Some(raw) => match raw
+            .as_deref()
+            .map(|raw| raw.trim().parse::<Decimal>().map(|value| value.round(2)))
+        {
+            Some(Ok(value)) if value >= Decimal::from(0) && value < Decimal::from(10_000_000_000_i64) => Some(value),
+            _ => laravel::abort!(
+                422,
+                "The most money for one day must be an amount in USD, zero or more."
+            ),
+        },
+    };
     let changes_budget = payload.monthly_budget_usd.is_some();
     let budget = match payload.monthly_budget_usd.flatten().as_deref().map(str::trim) {
         None | Some("") => None,
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(value) if (0.0..10_000_000_000.0).contains(&value) => Some(raw.to_string()),
+        Some(raw) => match raw.parse::<Decimal>().map(|value| value.round(2)) {
+            Ok(value) if value >= Decimal::from(0) && value < Decimal::from(10_000_000_000_i64) => Some(value),
             _ => laravel::abort!(422, "Monthly budget must be a non-negative amount in USD."),
         },
     };
@@ -265,7 +292,8 @@ pub async fn update(auth: Auth<User>, request: Request) -> laravel::Result<Json<
         .run(async move || {
             db::query!(
                 "UPDATE workspaces
-                 SET ai_monthly_budget_usd =
+                 SET ai_daily_budget_usd = COALESCE({daily_budget}::numeric, ai_daily_budget_usd),
+                     ai_monthly_budget_usd =
                          CASE WHEN {changes_budget} THEN round({budget}::numeric, 2) ELSE ai_monthly_budget_usd END,
                      ai_monthly_request_cap =
                          CASE WHEN {changes_cap} THEN {cap}::integer ELSE ai_monthly_request_cap END,

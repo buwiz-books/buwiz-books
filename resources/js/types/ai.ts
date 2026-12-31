@@ -47,6 +47,8 @@ export type AiSwitchName = 'chat' | 'statements' | 'bank_categories' | 'rule_not
 export interface AiSwitchModels {
     first: string[];
     fallbacks: string[];
+    /** There is no model to ask, because a chosen one has no price. */
+    no_price: boolean;
 }
 
 export interface AiSwitchItem {
@@ -63,8 +65,17 @@ export interface AiSettingsPayload {
     defaults: Record<AiCapability, string[]>;
     task_overrides: Record<string, string[]>;
     tasks: AiTaskSpec[];
-    budget: { monthly_budget_usd: string | null; monthly_request_cap: number | null };
+    budget: {
+        daily_budget_usd: string;
+        /** The limit that holds: the lower of the amount above and the most that the server allows one business. */
+        daily_limit_usd: string;
+        server_limits_day: boolean;
+        monthly_budget_usd: string | null;
+        monthly_request_cap: number | null;
+    };
     usage: { requests: number; known_cost_usd: string; calls_without_cost: number };
+    /** Known costs of today, and estimates for the calls whose cost is not known. */
+    used_today_usd: string;
     provider_kinds: AiProviderKindOption[];
     capabilities: AiCapability[];
     verification?: { model_id: string; capability: AiCapability; passed: boolean; error: string | null };
@@ -110,6 +121,16 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
     embeddings: { label: 'Embeddings', hint: 'Similarity search', verifiable: false },
 };
 
+/** Why a limit for one day stopped the AI, for the business and for the whole server. A screen adds what to do there. */
+export const AI_DAY_LIMITS: Record<string, string> = {
+    daily_limit: 'The AI has used its money for today. The AI is back tomorrow.',
+    server_limit: 'The AI on this server has used its money for today. Try again later.',
+    over_daily_limit:
+        'This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model.',
+    over_server_limit:
+        'This is more than the AI may cost in one day on this server. An admin can pick a cheaper model.',
+};
+
 export const AI_ERROR_MESSAGES: Record<string, string> = {
     unconfigured: 'No AI model is set up for this.',
     turned_off: 'This use of AI is turned off for this workspace.',
@@ -122,7 +143,8 @@ export const AI_ERROR_MESSAGES: Record<string, string> = {
     unsupported: 'This provider does not list its models. Add model IDs by hand.',
     schema_invalid: 'The provider answered in an unexpected format.',
     budget: 'The workspace monthly AI limit has been reached.',
-    no_price: 'A budget is set and this model has no price yet. Add both token prices first.',
+    ...AI_DAY_LIMITS,
+    no_price: 'This model has no price yet. Add both token prices first.',
     provider: 'The provider returned an error.',
     wrong_answer: 'The model answered, but got the check wrong.',
     truncated: 'The model reached its answer limit before it finished.',
