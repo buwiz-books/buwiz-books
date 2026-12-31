@@ -1532,6 +1532,106 @@ async fn a_long_file_is_read_by_a_free_model_and_by_the_first_model_that_has_roo
     Ok(())
 }
 
+/// How often each model was asked or refused.
+async fn calls_by_model(ws_id: Uuid) -> laravel::Result<Vec<(String, i64)>> {
+    with_admin_context(async move || {
+        db::query!(
+            "SELECT model_name, COUNT(*) FROM ai_invocations
+             WHERE workspace_id = {ws_id} AND task <> 'earlier' GROUP BY model_name ORDER BY model_name"
+        )
+        .select_as()
+        .await
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: Application) -> laravel::Result<()> {
+    let mut page = openai_reply(&november_page().to_string());
+    page["usage"] = json!({ "prompt_tokens": 26_600, "completion_tokens": 8_000 });
+    let busy = || client::response().status(429);
+    for (name, pages, stops, asked) in [
+        ("cheaper", 10, false, vec![("gpt-4.1-nano", 10)]),
+        ("again", 10, true, vec![("gpt-4.1-nano", 11)]),
+        ("dearer", 2, false, vec![("gpt-4.1", 2)]),
+        ("one-page", 1, false, vec![("gpt-4.1", 1)]),
+    ] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-first-fit-{name}")).await?;
+        let conn = connection(ws_id, "openai", None, true).await?;
+        let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+        let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+        set_default(ws_id, "vision", &[dear, cheap]).await?;
+        // A page costs about 0.20 on the first model and 0.03 on the second one, as estimated.
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {dear}")
+                .update()
+                .await
+        })
+        .await?;
+        let _queue = queue::fake();
+        let mut replies = client::sequence().push(page.clone());
+        if stops {
+            replies = replies.push(busy()).push(busy()).push(busy());
+        }
+        for _ in 1..pages {
+            replies = replies.push(page.clone());
+        }
+        let http = client::fake()
+            .with("api.openai.com/v1/chat/completions", replies)
+            .prevent_stray_requests();
+        let id = start_pages(ws_id, owner, pages).await?;
+        if stops {
+            assert!(StatementReading::run(ws_id, id).await.is_err());
+        }
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(
+            result.status,
+            ExtractionStatus::Completed,
+            "{name}: {:?}",
+            result.reasons
+        );
+        http.assert_sent_count(pages as usize + if stops { 3 } else { 0 });
+        let calls = calls_by_model(ws_id).await?;
+        let calls: Vec<_> = calls.iter().map(|(model, count)| (model.as_str(), *count)).collect();
+        assert_eq!(calls, asked, "{name}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_later_model_stays_the_fallback_of_the_first_one_that_fits(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-fit-fallback").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+    let last = model(ws_id, conn, "gpt-4o", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[dear, cheap, last]).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 5000 WHERE id = {dear}")
+            .update()
+            .await
+    })
+    .await?;
+    let page = openai_reply(&november_page().to_string());
+    let mut declined = openai_reply("");
+    declined["choices"][0]["message"]["refusal"] = json!("No");
+    let _queue = queue::fake();
+    let _http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence().push(declined).push(page.clone()).push(page),
+        )
+        .prevent_stray_requests();
+    let id = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
+    assert_eq!(
+        calls_by_model(ws_id).await?,
+        [("gpt-4.1-nano".to_string(), 2), ("gpt-4o".to_string(), 1)]
+    );
+    Ok(())
+}
+
 #[laravel::test]
 async fn a_long_file_starts_when_a_later_model_has_room_for_all_its_pages(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = configured_reader(&app, "statement-later-model").await?;
@@ -1559,17 +1659,9 @@ async fn a_long_file_starts_when_a_later_model_has_room_for_all_its_pages(app: A
     let result = StatementReading::run(ws_id, id).await?;
     assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
     http.assert_sent_count(10);
-    let answered: Vec<(String, i64)> = with_admin_context(async move || {
-        db::query!(
-            "SELECT model_name, COUNT(*) FROM ai_invocations
-             WHERE workspace_id = {ws_id} AND status = 'ok' GROUP BY model_name ORDER BY model_name"
-        )
-        .select_as()
-        .await
-    })
-    .await?;
-    assert_eq!(answered, [("gpt-4.1".to_string(), 5), ("gpt-4.1-nano".to_string(), 5)]);
+    assert_eq!(calls_by_model(ws_id).await?, [("gpt-4.1-nano".to_string(), 10)]);
 
+    has_used(ws_id, "0.9", 0).await?;
     // Without the free model no day can finish the file. With a cheaper one that has no room left, another day can.
     let mut reasons = Vec::new();
     for chain in [vec![paid], vec![paid, free]] {
@@ -1606,7 +1698,7 @@ async fn a_read_that_goes_on_after_its_first_page_needs_room_only_for_the_next_p
     app: Application,
 ) -> laravel::Result<()> {
     let (ws_id, owner) = configured_reader(&app, "statement-goes-on").await?;
-    set_input_price(ws_id, "12").await?;
+    set_input_price(ws_id, "11").await?;
     let page = openai_reply(&november_page().to_string());
     let _queue = queue::fake();
     let http = client::fake()
@@ -1617,15 +1709,16 @@ async fn a_read_that_goes_on_after_its_first_page_needs_room_only_for_the_next_p
                 .push(429)
                 .push(429)
                 .push(429)
+                .push(page.clone())
                 .push(page),
         )
         .prevent_stray_requests();
-    let id = start_two_pages(ws_id, owner).await?;
+    let id = start_pages(ws_id, owner, 3).await?;
     assert!(StatementReading::run(ws_id, id).await.is_err());
     has_used(ws_id, "0.5", 0).await?;
     let result = StatementReading::run(ws_id, id).await?;
     assert_eq!(result.status, ExtractionStatus::Completed, "{:?}", result.reasons);
-    http.assert_sent_count(5);
+    http.assert_sent_count(6);
     Ok(())
 }
 

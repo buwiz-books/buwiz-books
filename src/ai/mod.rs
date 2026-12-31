@@ -282,10 +282,13 @@ struct ChainRow {
     model_ids: Json<Vec<Uuid>>,
 }
 
+#[derive(Clone)]
 pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
+    /// Models that the calls of this gateway do not ask.
+    left_out: Vec<Uuid>,
 }
 
 impl Ai {
@@ -294,6 +297,7 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
+            left_out: Vec::new(),
         }
     }
 
@@ -828,15 +832,21 @@ impl Ai {
             candidates(workspace_id, task.name, &capabilities).await
         })
         .await
+        .map(|chain| {
+            chain.map(|mut candidates| {
+                candidates.retain(|candidate| !self.left_out.contains(&candidate.model_row_id));
+                candidates
+            })
+        })
     }
 
-    /// The money limit that keeps every model of the chain from answering all `requests`, or nothing when one model
-    /// has room for them together. A limit that ends with the day is named before one that needs a cheaper model or
-    /// a higher limit. Only looks: each call still reserves its own money.
-    pub async fn limit_for_all(&self, task: AiTask, requests: &[AiRequest]) -> laravel::Result<Option<AiError>> {
+    /// This gateway without the models that come before the first one that has room for all `requests` together, or
+    /// the money limit when no model has. A limit that ends with the day is named before one that needs a cheaper
+    /// model or a higher limit. Only looks: each call still reserves its own money.
+    pub async fn for_all(&self, task: AiTask, requests: &[AiRequest]) -> laravel::Result<Result<Self, AiError>> {
         // One request alone meets the same limits when it is made.
         let [first, _, ..] = requests else {
-            return Ok(None);
+            return Ok(Ok(self.clone()));
         };
         let capability = if first.requires_vision() {
             AiCapability::Vision
@@ -844,10 +854,13 @@ impl Ai {
             task.capability
         };
         let Ok(candidates) = self.chain(task, &[capability]).await? else {
-            return Ok(None);
+            return Ok(Ok(self.clone()));
         };
         let mut limit = None;
-        for candidate in candidates.iter().filter(|candidate| candidate.api_key().is_ok()) {
+        for (index, candidate) in candidates.iter().enumerate() {
+            if candidate.api_key().is_err() {
+                continue;
+            }
             let whole = requests
                 .iter()
                 .map(|request| candidate.estimate(request))
@@ -870,12 +883,18 @@ impl Ai {
                 usage::ReservationOutcome::Rejected(AiError::Budget)
                 | usage::ReservationOutcome::Unpriced
                 | usage::ReservationOutcome::ModelGone => {}
-                usage::ReservationOutcome::Reserved { .. }
-                | usage::ReservationOutcome::Rejected(_)
-                | usage::ReservationOutcome::Busy => return Ok(None),
+                usage::ReservationOutcome::Reserved { .. } => {
+                    let mut ai = self.clone();
+                    ai.left_out
+                        .extend(candidates[..index].iter().map(|candidate| candidate.model_row_id));
+                    return Ok(Ok(ai));
+                }
+                usage::ReservationOutcome::Rejected(_) | usage::ReservationOutcome::Busy => {
+                    return Ok(Ok(self.clone()));
+                }
             }
         }
-        Ok(limit)
+        Ok(limit.map_or_else(|| Ok(self.clone()), Err))
     }
 
     async fn can_ask_one_of(
