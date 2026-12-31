@@ -193,6 +193,17 @@ pub(crate) async fn show(
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
 }
 
+/// The entry date and the tax day that `show` gives a new entry on `day`. It only reads.
+pub(crate) async fn written_on(workspace_id: Uuid, day: Date) -> laravel::Result<(Date, Option<Date>)> {
+    let books: Books = db::query!(
+        "SELECT functional_currency, timezone, books_closed_through FROM workspaces WHERE id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    books.days(day, day)
+}
+
 /// A line of the entry that would take back what stands for a record.
 pub(crate) struct TakeBackLine {
     /// The date of the entry that is taken back.

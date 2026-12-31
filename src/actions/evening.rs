@@ -1,0 +1,384 @@
+//! What the first numbers and the closing of a day look up and hold in the same way: the row of a day, the places of a
+//! shop, its people, what they owe, and the accounts of the lines.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::{self, Uuid};
+use laravel::time::civil::Date;
+use serde_json::{Value, json};
+
+use super::cost_words::CostAccount;
+use super::kinds::{Who, name_key};
+use crate::accounting::CategoryMappingService;
+use crate::accounting::accounts_service::MappedAccount;
+use crate::lock_order::{lock_financial_account_scopes, lock_party_reference_creation, lock_workspace_no_key_update};
+use crate::models::{Shop, ShopDay, ShopPlace};
+
+/// The first day that a card takes. An earlier one is a typing mistake in the year.
+pub(super) const FIRST_DAY: Date = Date::constant(2000, 1, 1);
+
+pub(super) const CUSTOMER_DEPOSITS: MappedAccount = MappedAccount {
+    source_key: "customer_deposits",
+    name: "Customer Deposits",
+    account_type: "liability",
+    subtype: "customer_deposits",
+    first_number: 20200,
+};
+
+pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<()> {
+    db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
+        .statement()
+        .await?;
+    Ok(())
+}
+
+/// Makes the row of a day when it is not there yet, and holds it. An answer that is not done rolls the row back.
+pub(super) async fn hold_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<()> {
+    let id = str::uuid();
+    db::query!(
+        "INSERT INTO shop_days (id, workspace_id, shop_id, day)
+         SELECT {id}::uuid, workspace_id, id, {day}::date FROM shops
+         WHERE workspace_id = {workspace_id} AND id = {shop_id}
+         ON CONFLICT (workspace_id, shop_id, day) DO NOTHING"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "SELECT id FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day}
+         FOR UPDATE"
+    )
+    .statement()
+    .await?;
+    Ok(())
+}
+
+pub(super) async fn saved_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<ShopDay>> {
+    db::query!(
+        "SELECT id, workspace_id, shop_id, day, state, start_amount, counted_amount, should_be, said_total, gap,
+                gap_answer, stays_for_tomorrow, sure, saved_by, saved_at, rev, created_at, updated_at
+         FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'saved'"
+    )
+    .select_one_as()
+    .await
+}
+
+/// Takes the tokens of these places, the workspace row and the token for new people, in this order.
+///
+/// Decided: the workspace row is always taken as a mutex, because an evening can make an account and reads what a person
+/// owes in every shop. The price is that other entries of the business wait while an evening is saved.
+pub(super) async fn hold_books(workspace_id: Uuid, place_ids: impl IntoIterator<Item = Uuid>) -> laravel::Result<()> {
+    lock_financial_account_scopes(workspace_id, place_ids).await?;
+    lock_workspace_no_key_update(workspace_id).await?;
+    lock_party_reference_creation(workspace_id).await
+}
+
+/// The currency and the time zone of the business.
+pub(super) async fn business(workspace_id: Uuid) -> laravel::Result<(String, String)> {
+    db::query!("SELECT functional_currency, timezone FROM workspaces WHERE id = {workspace_id}")
+        .select_one_as()
+        .await?
+        .ok_or_else(|| laravel::Error::msg("Workspace not found"))
+}
+
+/// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
+/// drawer except the one that the shop has now.
+pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) -> laravel::Result<ShopPlace> {
+    let place: ShopPlace = db::query!(
+        "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
+         FROM financial_accounts p
+         JOIN workspaces w ON w.id = p.workspace_id
+         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id} AND p.is_active
+           AND p.currency_code = w.functional_currency"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| {
+        laravel::Error::msg("This place of money is not in this business, is closed, or holds another currency.")
+    })?;
+    if place.shop_id.is_some_and(|shop_id| shop_id != shop.id) {
+        return Err(laravel::Error::msg(format!(
+            "{} is the drawer of another shop.",
+            place.name
+        )));
+    }
+    if place.shop_id.is_some() && shop.drawer_place_id != Some(place.id) {
+        return Err(laravel::Error::msg(format!(
+            "{} is not the drawer of this shop now.",
+            place.name
+        )));
+    }
+    Ok(place)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Person {
+    pub id: Uuid,
+    pub name: String,
+    pub is_new: bool,
+}
+
+impl Person {
+    /// The name of this person in an answer to a question. A new person has no ID that a second call would find.
+    pub fn key(&self) -> String {
+        if self.is_new {
+            name_key(&self.name)
+        } else {
+            self.id.to_string()
+        }
+    }
+
+    /// For what a person sees and for the hash of it, so without the ID of a new person.
+    pub fn shown(&self) -> Value {
+        json!({ "id": (!self.is_new).then_some(self.id), "name": self.name, "is_new": self.is_new })
+    }
+}
+
+/// The people of a business, and those that this save would add.
+pub(super) struct People {
+    all: Vec<Person>,
+}
+
+impl People {
+    pub async fn of(workspace_id: Uuid) -> laravel::Result<Self> {
+        let known: Vec<(Uuid, String)> =
+            db::query!("SELECT id, name FROM parties WHERE workspace_id = {workspace_id} AND is_active")
+                .select_as()
+                .await?;
+        let all = known.into_iter().map(|(id, name)| Person {
+            id,
+            name,
+            is_new: false,
+        });
+        Ok(Self { all: all.collect() })
+    }
+
+    /// Decided: a typed name is the person whose name looks the same, by the rule of the door for names, and else a new
+    /// person. When two people have it, it is refused. The price is that a second Tess needs another name.
+    pub fn find(&mut self, who: &Who) -> laravel::Result<Person> {
+        let name = match who {
+            Who::Known(id) => {
+                let person = self.all.iter().find(|person| person.id == *id);
+                return person
+                    .cloned()
+                    .ok_or_else(|| laravel::Error::msg("A person is not in this business."));
+            }
+            Who::Named(name) => name,
+        };
+        let same: Vec<&Person> = self
+            .all
+            .iter()
+            .filter(|person| name_key(&person.name) == name_key(name))
+            .collect();
+        match same.as_slice() {
+            [person] => Ok((*person).clone()),
+            [] => {
+                let person = Person {
+                    id: str::uuid(),
+                    name: name.clone(),
+                    is_new: true,
+                };
+                self.all.push(person.clone());
+                Ok(person)
+            }
+            _ => Err(laravel::Error::msg(format!(
+                "More than one person is called {name}. Choose one from the list."
+            ))),
+        }
+    }
+
+    pub fn with_id(&self, id: &str) -> laravel::Result<Person> {
+        let person = self.all.iter().find(|person| person.id.to_string() == id);
+        person
+            .cloned()
+            .ok_or_else(|| laravel::Error::msg("A person is not in this business."))
+    }
+
+    /// Adds the new ones among these people.
+    pub async fn add(&self, workspace_id: Uuid, used: &BTreeSet<Uuid>) -> laravel::Result<()> {
+        for person in self
+            .all
+            .iter()
+            .filter(|person| person.is_new && used.contains(&person.id))
+        {
+            let (id, name) = (person.id, &person.name);
+            db::query!(
+                "INSERT INTO parties (id, workspace_id, name, party_type)
+                 VALUES ({id}, {workspace_id}, {name}, 'other')"
+            )
+            .insert()
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// What came into a place less what went out of it, from one day to the day before another. First numbers do not count.
+pub(super) async fn moved_in_place(
+    workspace_id: Uuid,
+    place_id: Uuid,
+    from: Date,
+    before: Date,
+) -> laravel::Result<Decimal> {
+    let moved: Option<Decimal> = db::query!(
+        "SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END), 0) FROM money_lines
+         WHERE workspace_id = {workspace_id} AND place_id = {place_id} AND state = 'counted' AND why <> 'start'
+           AND day >= {from} AND day < {before}"
+    )
+    .scalar()
+    .await?;
+    Ok(moved.unwrap_or_default())
+}
+
+/// Rows that a save takes away, so they are left out of what a person owes.
+#[derive(Clone, Copy)]
+pub(super) enum Without {
+    Nothing,
+    /// What was saved with this day.
+    Day(Uuid),
+    /// The first numbers of this shop.
+    StartOf(Uuid),
+}
+
+/// What a person owes changes on these days: more with a sale that is not paid, less with a payment.
+///
+/// Decided: a payment belongs to a person and not to one sale, because nobody says in the evening which plate was paid.
+/// The price is that the open part of one sale is not known until step 2 asks for it.
+pub(super) async fn debt_moves(
+    workspace_id: Uuid,
+    person_id: Uuid,
+    without: Without,
+) -> laravel::Result<Vec<(Date, Decimal)>> {
+    let (day_id, start_of) = match without {
+        Without::Nothing => (None, None),
+        Without::Day(day_id) => (Some(day_id), None),
+        Without::StartOf(shop_id) => (None, Some(shop_id)),
+    };
+    db::query!(
+        "SELECT day, SUM(amount)
+         FROM (
+             SELECT day, total AS amount, shop_id, shop_day_id, came_from FROM sales
+             WHERE workspace_id = {workspace_id} AND person_id = {person_id} AND state = 'counted'
+               AND kind IN ('unpaid', 'old_debt')
+             UNION ALL
+             SELECT day, -amount, shop_id, shop_day_id, came_from FROM money_lines
+             WHERE workspace_id = {workspace_id} AND person_id = {person_id} AND state = 'counted'
+               AND why = 'old_debt'
+         ) moved
+         WHERE (shop_day_id = {day_id}::uuid) IS NOT TRUE
+           AND (came_from = 'start' AND shop_id = {start_of}::uuid) IS NOT TRUE
+         GROUP BY day
+         ORDER BY day"
+    )
+    .select_as()
+    .await
+}
+
+/// The least that is owed at the end of `day` and of every later day. So a payment on an earlier day never uses a debt
+/// that a later payment needs.
+pub(super) fn least_owed_from(day: Date, moves: &[(Date, Decimal)]) -> Decimal {
+    let mut owed = Decimal::from(0);
+    let mut later: BTreeMap<Date, Decimal> = BTreeMap::new();
+    for (moved_on, amount) in moves {
+        if *moved_on <= day {
+            owed += amount;
+        } else {
+            *later.entry(*moved_on).or_default() += amount;
+        }
+    }
+    let mut least = owed.clone();
+    for amount in later.values() {
+        owed += amount;
+        least = least.min(owed.clone());
+    }
+    least.normalized()
+}
+
+/// The first person in `people` who would have paid more than they owed.
+pub(super) async fn assert_nobody_paid_too_much(
+    workspace_id: Uuid,
+    people: &BTreeSet<Uuid>,
+    without: Without,
+    more: &[(Uuid, Date, Decimal)],
+) -> laravel::Result<()> {
+    for &person_id in people {
+        let mut moves = debt_moves(workspace_id, person_id, without).await?;
+        let of_person = more.iter().filter(|(id, ..)| *id == person_id);
+        moves.extend(of_person.map(|(_, day, amount)| (*day, amount.clone())));
+        if least_owed_from(FIRST_DAY, &moves) < Decimal::from(0) {
+            let name: Option<String> =
+                db::query!("SELECT name FROM parties WHERE workspace_id = {workspace_id} AND id = {person_id}")
+                    .scalar()
+                    .await?;
+            return Err(laravel::Error::msg(format!(
+                "{} paid this debt already. Take back the day of the payment first.",
+                name.unwrap_or_default()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The account of a line: one that is there, or one that the save makes.
+pub(super) enum LineAccount {
+    Known(CostAccount),
+    New(&'static MappedAccount),
+}
+
+impl LineAccount {
+    /// An account that is made when it is first needed.
+    pub async fn when_needed(workspace_id: Uuid, wanted: &'static MappedAccount) -> laravel::Result<Self> {
+        let known = CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
+        Ok(known.map_or(Self::New(wanted), |account| Self::Known(account.into())))
+    }
+
+    /// An account that every list of accounts or the shop has.
+    pub async fn mapped(workspace_id: Uuid, source_key: &str) -> laravel::Result<Self> {
+        let account = CategoryMappingService::find_account(workspace_id, source_key).await?;
+        account.map(|account| Self::Known(account.into())).ok_or_else(|| {
+            laravel::Error::msg(format!(
+                "This business has no account for '{source_key}'. Choose a list of accounts first."
+            ))
+        })
+    }
+
+    pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
+        let account_id = place.account_id;
+        db::query!(
+            "SELECT id, account_number, name FROM accounts WHERE workspace_id = {workspace_id} AND id = {account_id}"
+        )
+        .select_one_as()
+        .await?
+        .map(Self::Known)
+        .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))
+    }
+
+    pub fn shown(&self, part: &str, person: Option<&Person>, amount: &Decimal) -> Value {
+        let (id, number, name) = match self {
+            Self::Known(account) => (Some(account.id), Some(&account.account_number), account.name.as_str()),
+            Self::New(wanted) => (None, None, wanted.name),
+        };
+        json!({
+            "part": part,
+            "account_id": id,
+            "account_number": number,
+            "account": name,
+            "person": person.map(Person::shown),
+            "side": if *amount > Decimal::from(0) { "debit" } else { "credit" },
+            "amount": amount.abs().normalized(),
+        })
+    }
+
+    /// The caller holds the workspace since it looked for the account.
+    pub async fn find_or_make(&self, workspace_id: Uuid) -> laravel::Result<Uuid> {
+        match self {
+            Self::Known(account) => Ok(account.id),
+            Self::New(wanted) => Ok(CategoryMappingService::map_or_make_account(workspace_id, wanted, None)
+                .await?
+                .id),
+        }
+    }
+}

@@ -518,6 +518,28 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **day.close blanks.** shop, day, drawer_start, drawer_now, paid_out [what, amount, person, from], wallet_in [place, amount], not_paid [person, amount], old_debts_paid [person, amount, place], i_took, money_in_no_sale [why, amount, person, place], said_total, stays_for_tomorrow. A new name is made as a person inside the same save.
 
+**start.numbers blanks.** shop, first_day, places [place, amount], owed_to_us [person, amount], we_owe [person, what, amount], deposits [person, amount]. A person is an ID or a name. A line whose blanks are all empty is no line.
+
+**The rules of the first numbers**
+
+- A shop has its first numbers once. Another save is a change: it takes the old entry back in full and posts a new one. The same numbers again post nothing.
+- An empty amount is "not known yet". It stays in the receipt, makes no row, no line and no person, and the card lists it. A 0 is a known amount of a place. For a person it is asked again, because nobody owes 0.
+- A place has one first number in the whole business. A place that two shops share stands with the first of them.
+- All lines are one entry with the part "start", on the first day. Owner's Capital is what remains.
+- The first day of a shop is the first day of its last saved first numbers.
+
+**What start.numbers answers**
+
+| The save | Books open | The first day, or the entry that is taken back, is in a closed month |
+|---|---|---|
+| The first one | done | refused, also with "write it today" |
+| A change | done | asks "write this change today?", and yes writes it today with its own tax day. Refused when the books are closed until today |
+| A day after today, or before the year 2000 | refused | refused |
+| A change after a day of the shop was saved: the first day is after that day | refused | refused |
+| The same: the drawer does not lead to the morning number of the first saved day | refused | refused |
+| The same: a person would have paid more than they owed, or their old debt was written with a day | refused | refused |
+| The same: anything else, such as the box, GCash or a bill | as a change | as a change |
+
 **Tests of the sum**
 
 - `jens_evening_sold_3850`, `jens_evening_makes_four_entries`, `money_for_the_box_is_a_fifth_entry` (570), `the_carwash_sold_4200`, `software_sold_5000_without_a_drawer`.

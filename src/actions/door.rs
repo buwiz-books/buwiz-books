@@ -1,6 +1,9 @@
 //! The one way in for every change that a card makes. It checks in one order, and then the work, its entries and the
 //! receipt are one transaction.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
 use laravel::db::DatabaseError;
 use laravel::http::StatusCode;
 use laravel::str::{self, Uuid};
@@ -12,6 +15,7 @@ use super::cost_save::CostSave;
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
+use super::start_numbers::StartNumbers;
 use super::undo::Undo;
 use super::{Action, Listed};
 use crate::accounting::PeriodCloseService;
@@ -46,10 +50,17 @@ pub(crate) struct Answers {
     pub another_one: bool,
     /// The month is closed, and this is written today.
     pub write_today: bool,
+    /// What the person says about a gap of 100 or more.
+    pub gap: Option<String>,
+    /// For each person whose old debt nobody wrote down yet: whether they owed it from before.
+    pub owed_before: BTreeMap<String, bool>,
 }
 
 /// All answers except `Done` write nothing.
-#[derive(Debug, Serialize)]
+///
+/// Decided: every other answer leaves the transaction as an error, so that what a save made on its way, such as the row
+/// of a day, is rolled back. The price is that an action can not keep anything when it only asks.
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub(crate) enum Answer {
     Ready {
@@ -81,7 +92,38 @@ pub(crate) enum Answer {
     },
 }
 
-#[derive(Debug, Serialize)]
+impl fmt::Display for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an answer of the door that writes nothing")
+    }
+}
+
+impl std::error::Error for Answer {}
+
+impl Answer {
+    pub fn asks(question: Question) -> laravel::Error {
+        Self::Question { question }.into()
+    }
+
+    pub fn needs(name: &'static str, why: impl Into<String>) -> laravel::Error {
+        let blanks = vec![NeedsBlank::new(name, why)];
+        Self::NeedsBlank { blanks }.into()
+    }
+
+    fn or_roll_back(self) -> laravel::Result<Self> {
+        match self {
+            Self::Done { .. } => Ok(self),
+            Self::Ready { .. }
+            | Self::AlreadyDone { .. }
+            | Self::AlreadyTakenBack { .. }
+            | Self::NeedsBlank { .. }
+            | Self::Question { .. }
+            | Self::Refused { .. } => Err(self.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "question", rename_all = "snake_case")]
 pub(crate) enum Question {
     /// The answer is `another_one`.
@@ -95,6 +137,12 @@ pub(crate) enum Question {
         shown: Value,
         seen_hash: String,
     },
+    /// The answer is `gap`: a few words about it.
+    Gap { words: String },
+    /// The answer is `owed_before`: yes or no under `person`.
+    OwedBefore { person: String, words: String },
+    /// No answer helps: a number in a blank has to change.
+    CheckNumbers { words: String },
 }
 
 /// What an action does behind the door. The door calls the functions in this order.
@@ -104,11 +152,19 @@ pub(crate) trait Work: Sized {
     /// The blanks as the action needs them. It looks only at their form.
     fn read(blanks: &Blanks) -> Result<Self, Vec<NeedsBlank>>;
 
+    /// Takes the answers of the person. Only an action with questions of its own needs them.
+    fn hear(&mut self, _answers: &Answers) {}
+
     /// The only `repeat_key` that the action takes. None takes the key that the phone made.
     fn own_key(&self) -> Option<String>;
 
     /// Takes the locks that come after the token of the key, as `lock_order` says. Only for a save.
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()>;
+
+    /// Refuses, before every question, what a saved day does not take any more. The error is an `Answer`.
+    async fn still_open(&self, _workspace_id: Uuid) -> laravel::Result<()> {
+        Ok(())
+    }
 
     /// The words of the question whether this is the same thing again.
     async fn same_again(&self, workspace_id: Uuid) -> laravel::Result<Option<String>>;
@@ -117,7 +173,7 @@ pub(crate) trait Work: Sized {
     /// about has none, and says it in `Plan::closed_month`.
     fn books_on(&self) -> Option<Date>;
 
-    /// Looks everything up and does the sum. An error is the reason of a refusal.
+    /// Looks everything up and does the sum. An error is an `Answer`, or else the reason of a refusal.
     async fn plan(self, workspace_id: Uuid) -> laravel::Result<Self::Plan>;
 }
 
@@ -169,19 +225,34 @@ pub(crate) async fn knock(
         laravel::abort!(422, "The action {} has no blank '{unknown}'", listed.name);
     }
 
-    let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| match action {
-        Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
-        Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
-        Action::Undo => open::<Undo>(workspace_id, actor_user_id, role, listed, &act).await,
+    let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| {
+        let answer = match action {
+            Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
+            Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
+            Action::StartNumbers => open::<StartNumbers>(workspace_id, actor_user_id, role, listed, &act).await,
+            Action::Undo => open::<Undo>(workspace_id, actor_user_id, role, listed, &act).await,
+        };
+        answer?.or_roll_back()
     })
     .await;
-    match answer {
-        Ok(answer) => Ok(answer),
-        // An error that has a status keeps it: no right, or a business that is being moved.
-        Err(error) if error.status() != StatusCode::INTERNAL_SERVER_ERROR => Err(error),
-        // The transaction is rolled back, so a refusal in the middle of the work leaves nothing either.
-        Err(error) => refusal_message(error).map(|why| Answer::Refused { why, receipt: None }),
+    let error = match answer {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    if let Some(answer) = error.downcast_ref::<Answer>() {
+        return Ok(answer.clone());
     }
+    // An error that has a status keeps it: no right, or a business that is being moved.
+    if error.status() != StatusCode::INTERNAL_SERVER_ERROR {
+        return Err(error);
+    }
+    // The transaction is rolled back, so a refusal in the middle of the work leaves nothing either.
+    refusal_message(error).map(|why| Answer::Refused { why, receipt: None })
+}
+
+/// Why nothing new is saved on a day in a closed month.
+pub(crate) fn closed_month(closed: Date) -> String {
+    format!("The books are closed until {closed}. Choose a later day, or ask the person who closed them.")
 }
 
 async fn open<W: Work>(
@@ -210,10 +281,12 @@ async fn open<W: Work>(
         Ok(blanks) => blanks,
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
     };
-    let work = match W::read(&blanks) {
+    let mut work = match W::read(&blanks) {
         Ok(work) => work,
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
     };
+
+    work.hear(&act.answers);
 
     if let Some(own_key) = work.own_key()
         && own_key != act.repeat_key
@@ -243,6 +316,7 @@ async fn open<W: Work>(
     if act.save {
         work.hold(workspace_id).await?;
     }
+    work.still_open(workspace_id).await?;
     if !act.answers.another_one
         && let Some(words) = work.same_again(workspace_id).await?
     {
@@ -257,8 +331,7 @@ async fn open<W: Work>(
         if let Some(closed) = PeriodCloseService::closed_through(workspace_id).await?
             && day <= closed
         {
-            let why =
-                format!("The books are closed until {closed}. Choose a later day, or ask the person who closed them.");
+            let why = closed_month(closed);
             return Ok(Answer::Refused { why, receipt: None });
         }
     }

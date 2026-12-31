@@ -62,7 +62,7 @@ Jen closes a day with one sentence. The rules of this step are in [steps/step-1.
 | `day.fix` | Fix a day | The day and costs | writes in the books | shop, day, only what changes | Shows was and will be. Takes back what changed and posts it again. Another day is Undo and a new save. In a closed month it is written today and keeps its tax day. |
 | `day.rest` | We were closed | The day and costs | changes a setting | shop, day, every week or once | Free, unless there is money on that day. |
 | `day.show` | How was the day? | The day and costs | only shows | shop, day or week or month | For one day it never says “profit”. |
-| `start.numbers` | What do you have today? | The day and costs | writes in the books | first day, amount in each place, who owes you, what you owe, also a deposit that is not yours yet | Every line may stay empty: “not known yet”. |
+| `start.numbers` | What do you have today? | The day and costs | writes in the books | shop, first_day, places [place, amount], owed_to_us [person, amount], we_owe [person, what, amount], deposits [person, amount] | Every line may stay empty: “not known yet”. |
 | `cost.save` | Save a cost | The day and costs | writes in the books | shop, day, what, amount, paid from, who got it | In step 1 typed or said: one press. After the day is saved, a cost from the drawer goes through “Fix a day”. From step 3 also from a photo and the bank: alone when two of these agree, your words, the paper, the bank. New supplier: one press. |
 
 ### Jobs (5)

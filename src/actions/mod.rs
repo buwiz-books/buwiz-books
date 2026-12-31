@@ -7,9 +7,11 @@ mod cost_save;
 mod cost_words;
 pub mod day_sum;
 pub(crate) mod door;
+mod evening;
 pub mod kinds;
 pub mod receipts;
 mod shop_save;
+mod start_numbers;
 mod undo;
 
 use crate::models::WorkspaceRole;
@@ -77,16 +79,23 @@ pub(crate) struct Listed {
 pub(crate) enum Action {
     ShopSave,
     CostSave,
+    StartNumbers,
     Undo,
 }
 
 impl Action {
-    const ALL: [Self; 3] = [Self::ShopSave, Self::CostSave, Self::Undo];
+    const ALL: [Self; 4] = [
+        Self::ShopSave,
+        Self::CostSave,
+        Self::StartNumbers,
+        Self::Undo,
+    ];
 
     pub fn listed(self) -> &'static Listed {
         match self {
             Self::ShopSave => &SHOP_SAVE,
             Self::CostSave => &COST_SAVE,
+            Self::StartNumbers => &START_NUMBERS,
             Self::Undo => &UNDO,
         }
     }
@@ -158,6 +167,40 @@ static COST_SAVE: Listed = Listed {
     effect: Effect::Book,
     who: Who::WhoMayBook,
     taken_back: TakenBack::Cost,
+};
+
+static START_NUMBERS: Listed = Listed {
+    name: "start.numbers",
+    version: 1,
+    words: "Write what you have on the first day",
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("first_day", Kind::Day),
+        // In every list an amount may stay empty: it is not known yet.
+        may_stay_empty(
+            "places",
+            Kind::Lines(&[needed("place", Kind::Place), may_stay_empty("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "owed_to_us",
+            Kind::Lines(&[needed("person", Kind::Who), may_stay_empty("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "we_owe",
+            Kind::Lines(&[
+                needed("person", Kind::Who),
+                needed("what", Kind::Words { longest: 120 }),
+                may_stay_empty("amount", Kind::Money),
+            ]),
+        ),
+        may_stay_empty(
+            "deposits",
+            Kind::Lines(&[needed("person", Kind::Who), may_stay_empty("amount", Kind::Money)]),
+        ),
+    ],
+    effect: Effect::Book,
+    who: Who::WhoMayBook,
+    taken_back: TakenBack::Never("The first numbers are not taken back. Change them instead."),
 };
 
 static UNDO: Listed = Listed {

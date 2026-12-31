@@ -12,7 +12,7 @@ use super::kinds::Blanks;
 use crate::tenancy::with_admin_context;
 
 /// What a receipt shows about a save.
-#[derive(Debug, Serialize, db::FromRow)]
+#[derive(Debug, Clone, Serialize, db::FromRow)]
 pub(crate) struct Receipt {
     pub id: Uuid,
     pub action: String,

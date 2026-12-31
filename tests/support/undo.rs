@@ -48,10 +48,7 @@ impl Business {
     /// The lines and entries of `before` are byte for byte the same, every entry of a card and every receipt fits the
     /// bridge, and the same Undo again writes nothing.
     pub async fn assert_undo_kept_the_books(&self, before: &Journal, body: Value) -> laravel::Result<()> {
-        let after = self.journal().await?;
-        for row in &before.0 {
-            assert!(after.0.contains(row), "changed or deleted: {row:?}");
-        }
+        self.assert_lines_stay(before).await?;
         assert_eq!(misfits().await?, []);
 
         let counts = self.counts().await?;
@@ -61,6 +58,15 @@ impl Business {
             .json();
         assert_ne!(again["answer"], "done", "{again}");
         assert_eq!(self.counts().await?, counts, "{again}");
+        Ok(())
+    }
+
+    /// The lines and entries of `before` are byte for byte the same.
+    pub async fn assert_lines_stay(&self, before: &Journal) -> laravel::Result<()> {
+        let after = self.journal().await?;
+        for row in &before.0 {
+            assert!(after.0.contains(row), "changed or deleted: {row:?}");
+        }
         Ok(())
     }
 
