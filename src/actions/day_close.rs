@@ -16,11 +16,11 @@ use super::day_sum::{
 };
 use super::door::{Answer, Answers, Plan, Question, Save, Work, Written};
 use super::evening::{
-    self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, debt_moves, least_owed_from,
-    moved_in_place,
+    self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, debt_moves,
+    least_owed_from, moved_in_place, saved_record,
 };
 use super::kinds::{Blanks, Filled, Kind, NeedsBlank, Who, name_key};
-use super::receipts;
+use super::receipts::{self, Receipt};
 use super::shop_save::open_shop;
 use super::start_numbers::Start;
 use crate::accounting::accounts_service::MappedAccount;
@@ -902,6 +902,10 @@ struct DebtFromBefore {
 
 const FIRST_VERSION: i32 = 1;
 
+fn words_of(shop: &str) -> String {
+    format!("The day of {shop}")
+}
+
 fn day_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
     Record {
         kind: "shop_day",
@@ -1236,7 +1240,7 @@ impl Plan for DayPlan {
                 }),
             }
         }
-        let words = format!("The day of {}", self.shop.name);
+        let words = words_of(&self.shop.name);
         let record = day_record(day.id, self.day, &words);
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
         let mut records = vec![json!({
@@ -1273,6 +1277,161 @@ impl Plan for DayPlan {
             before: None,
             records: json!(records),
             undoes: None,
+        })
+    }
+}
+
+/// A saved day that can be taken back, with the debts from before that it wrote down.
+pub(super) struct StandingDay {
+    pub what: String,
+    pub day: Date,
+    pub currency: String,
+    id: Uuid,
+    version: i32,
+    debts: Vec<StandingDebt>,
+}
+
+#[derive(db::FromRow)]
+struct StandingDebt {
+    id: Uuid,
+    day: Date,
+    words: String,
+    rev: i32,
+}
+
+/// Makes every other save of this day wait until the transaction ends, and every closing of its shop.
+pub(super) async fn hold_saved(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<()> {
+    let saved = saved_record(receipt)?;
+    let id = saved.id;
+    let day: Option<(Uuid, Date)> =
+        db::query!("SELECT shop_id, day FROM shop_days WHERE workspace_id = {workspace_id} AND id = {id}")
+            .select_one_as()
+            .await?;
+    if let Some((shop_id, day)) = day {
+        evening::hold_day(workspace_id, shop_id, day).await?;
+        evening::hold_shop(workspace_id, shop_id).await?;
+    }
+    evening::hold_books(workspace_id, []).await
+}
+
+impl StandingDay {
+    /// Decided: days are taken back from the last one, because each morning stands on the evening before. The price is
+    /// that an old day needs the later ones closed again.
+    pub async fn of(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<Self> {
+        let saved = saved_record(receipt)?;
+        let id = saved.id;
+        let row: Option<(Uuid, String, Date, String, i32)> = db::query!(
+            "SELECT s.id, s.name, d.day, d.state, d.rev FROM shop_days d
+             JOIN shops s ON s.workspace_id = d.workspace_id AND s.id = d.shop_id
+             WHERE d.workspace_id = {workspace_id} AND d.id = {id}"
+        )
+        .select_one_as()
+        .await?;
+        let (shop_id, shop, day, state, rev) =
+            row.ok_or_else(|| laravel::Error::msg("The day of this receipt is gone"))?;
+        if state != "saved" || rev != saved.version {
+            return Err(laravel::Error::msg(
+                "Something newer changed this day. Take that back first.",
+            ));
+        }
+        let later: Option<Option<Date>> = db::query!(
+            "SELECT MAX(day) FROM shop_days
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day > {day}"
+        )
+        .scalar()
+        .await?;
+        if let Some(later) = later.flatten() {
+            return Err(laravel::Error::msg(format!(
+                "{later} is saved after this day. Take that day back first."
+            )));
+        }
+        let people: Vec<Uuid> = db::query!(
+            "SELECT DISTINCT person_id FROM sales
+             WHERE workspace_id = {workspace_id} AND shop_day_id = {id} AND state = 'counted' AND person_id IS NOT NULL"
+        )
+        .select_as()
+        .await?;
+        let people = people.into_iter().collect();
+        assert_nobody_paid_too_much(workspace_id, &people, Without::Day(id), &[]).await?;
+
+        let debts = db::query!(
+            "SELECT s.id, s.day, p.name || ' owed this from before' AS words, s.rev FROM sales s
+             JOIN parties p ON p.workspace_id = s.workspace_id AND p.id = s.person_id
+             WHERE s.workspace_id = {workspace_id} AND s.shop_day_id = {id} AND s.kind = 'old_debt'
+               AND s.state = 'counted'
+             ORDER BY s.id"
+        )
+        .select_as()
+        .await?;
+        let (currency, _) = evening::business(workspace_id).await?;
+        Ok(Self {
+            what: words_of(&shop),
+            day,
+            currency,
+            id,
+            version: rev,
+            debts,
+        })
+    }
+
+    /// The day first, and then each debt from before.
+    pub fn records(&self) -> Vec<Record<'_>> {
+        let day = day_record(self.id, self.day, &self.what);
+        let debts = self
+            .debts
+            .iter()
+            .map(|debt| debt_record(debt.id, debt.day, &debt.words));
+        std::iter::once(day).chain(debts).collect()
+    }
+
+    /// Marks everything that was saved with the day, takes its entries back, and opens the day. A cost that was saved
+    /// earlier that day stays.
+    pub async fn take_back(self, save: &Save, undoes: Uuid) -> laravel::Result<Written> {
+        let &Save {
+            workspace_id,
+            actor_user_id,
+            receipt_id,
+        } = save;
+        let (id, version) = (self.id, self.version + 1);
+        db::query!(
+            "UPDATE sales SET state = 'taken_back', rev = rev + 1, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND shop_day_id = {id} AND state = 'counted'"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE costs SET state = 'taken_back', rev = rev + 1, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND shop_day_id = {id} AND state = 'counted'"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE money_lines SET state = 'taken_back', updated_at = now()
+             WHERE workspace_id = {workspace_id} AND shop_day_id = {id} AND state = 'counted'"
+        )
+        .update()
+        .await?;
+        db::query!(
+            "UPDATE shop_days
+             SET state = 'open', start_amount = NULL, counted_amount = NULL, should_be = NULL, said_total = NULL,
+                 gap = NULL, gap_answer = NULL, stays_for_tomorrow = NULL, saved_by = NULL, saved_at = NULL,
+                 rev = {version}, updated_at = now()
+             WHERE workspace_id = {workspace_id} AND id = {id}"
+        )
+        .update()
+        .await?;
+        let versions = std::iter::once(version).chain(self.debts.iter().map(|debt| debt.rev + 1));
+        let mut records = Vec::new();
+        for (record, version) in self.records().iter().zip(versions) {
+            let entries = books::show(workspace_id, actor_user_id, receipt_id, record, version, Vec::new()).await?;
+            records.push(json!({
+                "type": record.kind, "id": record.id, "version": version, "entries": entries.len(),
+            }));
+        }
+        Ok(Written {
+            before: Some(json!({ "state": "saved", "version": self.version })),
+            records: json!(records),
+            undoes: Some(undoes),
         })
     }
 }

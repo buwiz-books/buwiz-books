@@ -7,10 +7,12 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::cost_words::CostAccount;
 use super::kinds::{Who, name_key};
+use super::receipts::Receipt;
 use crate::accounting::CategoryMappingService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::lock_order::{lock_financial_account_scopes, lock_party_reference_creation, lock_workspace_no_key_update};
@@ -32,6 +34,17 @@ pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
         .statement()
         .await?;
     Ok(())
+}
+
+/// Whether this place is a drawer of this shop, so that the evening counts it.
+pub(super) async fn is_drawer_of(workspace_id: Uuid, place_id: Uuid, shop_id: Uuid) -> laravel::Result<bool> {
+    let found: Option<i64> = db::query!(
+        "SELECT 1::BIGINT FROM financial_accounts
+         WHERE workspace_id = {workspace_id} AND id = {place_id} AND shop_id = {shop_id}"
+    )
+    .scalar()
+    .await?;
+    Ok(found.is_some())
 }
 
 /// Makes the row of a day when it is not there yet, and holds it. An answer that is not done rolls the row back.
@@ -74,6 +87,22 @@ pub(super) async fn hold_books(workspace_id: Uuid, place_ids: impl IntoIterator<
     lock_financial_account_scopes(workspace_id, place_ids).await?;
     lock_workspace_no_key_update(workspace_id).await?;
     lock_party_reference_creation(workspace_id).await
+}
+
+/// A record that a receipt saved, as the receipt names it.
+#[derive(Deserialize)]
+pub(super) struct SavedRecord {
+    pub id: Uuid,
+    pub version: i32,
+}
+
+/// The first record of a receipt, which is what its action is about.
+pub(super) fn saved_record(receipt: &Receipt) -> laravel::Result<SavedRecord> {
+    let records: Vec<SavedRecord> = serde_json::from_value(receipt.records.clone())?;
+    records
+        .into_iter()
+        .next()
+        .ok_or_else(|| laravel::Error::msg("This receipt has no records."))
 }
 
 /// The currency and the time zone of the business.

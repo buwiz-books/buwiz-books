@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use super::books::{self, Part, Record, TakeBackLine};
 use super::door::{Plan, Save, Work, Written, closed_month};
 use super::evening::{
-    self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much,
+    self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, saved_record,
 };
 use super::kinds::{Blanks, NeedsBlank, Who};
+use super::receipts::Receipt;
 use super::shop_save::open_shop;
 use crate::accounting::journal::DoorLine;
 use crate::accounting::{PeriodCloseService, date_in_timezone};
@@ -236,7 +237,7 @@ impl Work for StartNumbers {
 
         let plan = StartPlan {
             first_day: self.first_day,
-            takes_back: books::take_back_lines(workspace_id, &record(&shop, self.first_day, "")).await?,
+            takes_back: books::take_back_lines(workspace_id, &record(shop.id, self.first_day, "")).await?,
             next_version: last_receipt(workspace_id, shop.id)
                 .await?
                 .map_or(1, |(_, version, _)| version + 1),
@@ -302,10 +303,10 @@ async fn assert_no_other_start(workspace_id: Uuid, shop_id: Uuid, place: &ShopPl
     }
 }
 
-fn record<'a>(shop: &Shop, first_day: Date, words: &'a str) -> Record<'a> {
+fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
     Record {
         kind: "start",
-        id: shop.id,
+        id: shop_id,
         day: first_day,
         words,
     }
@@ -534,12 +535,12 @@ impl Plan for StartPlan {
                 amount: amount.clone(),
             });
         }
-        let words = format!("First numbers of {}", self.shop.name);
+        let words = words_of(&self.shop.name);
         let entries = books::show(
             workspace_id,
             save.actor_user_id,
             save.receipt_id,
-            &record(&self.shop, self.first_day, &words),
+            &record(self.shop.id, self.first_day, &words),
             self.next_version,
             vec![Part {
                 name: "start".into(),
@@ -553,6 +554,94 @@ impl Plan for StartPlan {
                 "type": "start", "id": self.shop.id, "version": self.next_version, "entries": entries.len(),
             }]),
             undoes: None,
+        })
+    }
+}
+
+fn words_of(shop: &str) -> String {
+    format!("First numbers of {shop}")
+}
+
+/// First numbers that can be taken back.
+pub(super) struct StandingStart {
+    pub what: String,
+    pub first_day: Date,
+    pub currency: String,
+    shop_id: Uuid,
+    version: i32,
+}
+
+/// Makes every closing of a day of this shop, and every change of its first numbers, wait until the transaction ends.
+pub(super) async fn hold_saved(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<()> {
+    let saved = saved_record(receipt)?;
+    evening::hold_shop(workspace_id, saved.id).await?;
+    evening::hold_books(workspace_id, []).await
+}
+
+impl StandingStart {
+    /// Decided: an Undo takes the first numbers back in full, also when its receipt was a change, because every change
+    /// holds all of them. It waits until no day of the shop is saved, because each day stands on them. The price is that a
+    /// wrong first number under a saved day is changed and not taken back.
+    pub async fn of(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<Self> {
+        let saved = saved_record(receipt)?;
+        let shop_id = saved.id;
+        let start = Start::of(workspace_id, shop_id)
+            .await?
+            .filter(|start| start.version == saved.version)
+            .ok_or_else(|| laravel::Error::msg("Something newer changed the first numbers. Take that back first."))?;
+        let last_saved: Option<Option<Date>> = db::query!(
+            "SELECT MAX(day) FROM shop_days
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved'"
+        )
+        .scalar()
+        .await?;
+        if let Some(day) = last_saved.flatten() {
+            return Err(laravel::Error::msg(format!(
+                "{day} is saved, and it stands on the first numbers. Take that day back first."
+            )));
+        }
+        let people: Vec<Uuid> = db::query!(
+            "SELECT DISTINCT person_id FROM sales
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND came_from = 'start' AND state = 'counted'"
+        )
+        .select_as()
+        .await?;
+        let people = people.into_iter().collect();
+        assert_nobody_paid_too_much(workspace_id, &people, Without::StartOf(shop_id), &[]).await?;
+        let name: Option<String> =
+            db::query!("SELECT name FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id}")
+                .scalar()
+                .await?;
+        let (currency, _) = evening::business(workspace_id).await?;
+        Ok(Self {
+            what: words_of(&name.unwrap_or_default()),
+            first_day: start.first_day,
+            currency,
+            shop_id,
+            version: start.version,
+        })
+    }
+
+    pub fn record(&self) -> Record<'_> {
+        record(self.shop_id, self.first_day, &self.what)
+    }
+
+    pub async fn take_back(self, save: &Save, undoes: Uuid) -> laravel::Result<Written> {
+        let version = self.version + 1;
+        set_state(save.workspace_id, self.shop_id, "taken_back").await?;
+        let entries = books::show(
+            save.workspace_id,
+            save.actor_user_id,
+            save.receipt_id,
+            &self.record(),
+            version,
+            Vec::new(),
+        )
+        .await?;
+        Ok(Written {
+            before: Some(json!({ "state": "counted", "version": self.version })),
+            records: json!([{ "type": "start", "id": self.shop_id, "version": version, "entries": entries.len() }]),
+            undoes: Some(undoes),
         })
     }
 }

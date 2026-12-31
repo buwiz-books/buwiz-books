@@ -12,6 +12,9 @@ use super::shop::{Business, shop, with};
 /// How many rows a business has in every table that an evening can write.
 pub type Everything = [i64; 11];
 
+/// A day and its state, how many totals it has, where its drawer moved to, and what it ends with.
+type DrawerOfADay = (String, String, i64, Option<Decimal>, Option<Decimal>);
+
 impl Business {
     /// A business with one shop, before its first numbers. Today is January 20, 2027.
     pub async fn before_the_start(
@@ -137,7 +140,7 @@ impl Business {
         .await?;
         assert!(differences.is_empty(), "rows and books: {differences:?}");
 
-        let days: Vec<(String, String, i64, Option<Decimal>, Option<Decimal>)> = db::query!(
+        let days: Vec<DrawerOfADay> = db::query!(
             "SELECT d.day::text, d.state,
                     (SELECT COUNT(*) FROM sales s
                      WHERE s.shop_day_id = d.id AND s.kind = 'day_total' AND s.state = 'counted'),

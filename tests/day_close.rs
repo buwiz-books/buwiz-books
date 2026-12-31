@@ -722,3 +722,176 @@ async fn only_a_person_who_may_book_closes_the_day(app: Application) -> laravel:
     assert_eq!(jen.knock(&admin, body).await.json()["answer"], "done");
     jen.assert_the_evenings_fit().await
 }
+
+#[laravel::test]
+async fn one_undo_takes_the_whole_day_back(app: Application) -> laravel::Result<()> {
+    let accounts = [
+        DRAWER,
+        BOX,
+        GCASH,
+        BANK,
+        OWED_TO_US,
+        CAPITAL,
+        OWNER_TOOK,
+        SOLD,
+        COST_OF_FOOD,
+        COSTS,
+        HELPERS,
+    ];
+    let (jen, shop_id) = without_debts(&app, "carinderia").await?;
+    let morning = jen.balances(accounts).await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let from_before = json!({ "owed_before": { "tess": true } });
+    let receipt = jen.done("day.close", "day-key-1", evening.clone(), from_before).await?;
+    let saved = jen.balances(accounts).await?;
+
+    let answer = jen.undo(&receipt, json!({})).await?;
+    assert_eq!(answer["answer"], "done", "{answer}");
+    let entries = answer["receipt"]["records"].as_array().expect("records").iter();
+    assert_eq!(
+        entries.map(|record| record["entries"].clone()).collect::<Vec<_>>(),
+        [5, 1]
+    );
+    assert_eq!(jen.balances(accounts).await?, morning);
+    jen.assert_the_evenings_fit().await?;
+    let id = jen.id;
+    let left: Option<i64> = db::query!(
+        "SELECT (SELECT COUNT(*) FROM sales WHERE workspace_id = {id} AND state = 'counted')
+              + (SELECT COUNT(*) FROM costs WHERE workspace_id = {id} AND state = 'counted' AND came_from <> 'start')
+              + (SELECT COUNT(*) FROM money_lines WHERE workspace_id = {id} AND state = 'counted' AND why <> 'start')
+              + (SELECT COUNT(*) FROM shop_days WHERE workspace_id = {id} AND state <> 'open')"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(left, Some(0));
+
+    // The day is open again. Tess has an ID now, so the answer names her by it.
+    let asked = close(&jen, "day-key-2", evening.clone(), json!({})).await?;
+    let tess = asked["person"].as_str().expect("Tess").to_string();
+    let second = jen
+        .done(
+            "day.close",
+            "day-key-2",
+            evening,
+            json!({ "owed_before": { tess: true } }),
+        )
+        .await?;
+    assert_eq!(jen.balances(accounts).await?, saved);
+    // The first receipt is about the first closing only.
+    let again = jen.undo(&receipt, json!({})).await?;
+    assert_eq!(again["answer"], "already_done", "{again}");
+    assert_eq!(jen.undo(&second, json!({})).await?["answer"], "done");
+    assert_eq!(jen.balances(accounts).await?, morning);
+    jen.assert_the_evenings_fit().await
+}
+
+#[laravel::test]
+async fn days_are_taken_back_from_the_last_one(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let first = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let next = json!({ "shop": shop_id, "day": "2027-01-19", "drawer_now": "2,700" });
+    let second = jen.done("day.close", "day-key-2", next, json!({})).await?;
+    let refused = jen.undo(&first, json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "2027-01-19 is saved after this day. Take that day back first."
+    );
+    assert_eq!(jen.undo(&second, json!({})).await?["answer"], "done");
+
+    // Dodong pays his 260 in the other shop.
+    let trays = jen.save_shop("shop-key-2", shop::shop("Party Trays")).await;
+    let paid = json!({
+        "shop": trays, "day": "2027-01-19", "drawer_start": "0", "drawer_now": "260",
+        "old_debts_paid": [{ "person": "Dodong", "amount": "260" }],
+    });
+    let payment = jen.done("day.close", "day-key-3", paid, json!({})).await?;
+    let refused = jen.undo(&first, json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "Dodong paid this debt already. Take back the day of the payment first."
+    );
+    assert_eq!(jen.undo(&payment, json!({})).await?["answer"], "done");
+
+    // A closed month asks, and the entries of today keep their tax day.
+    jen.closed_until("2027-01-18").await?;
+    let asked = jen.undo(&first, json!({})).await?;
+    assert_eq!(asked["question"], "closed_month", "{asked}");
+    assert_eq!(
+        jen.undo(&first, json!({ "write_today": true })).await?["answer"],
+        "done"
+    );
+    assert_eq!(jen.balances([SOLD, DRAWER, OWED_TO_US]).await?, [0, 2_700, 795]);
+    jen.assert_the_evenings_fit().await
+}
+
+#[laravel::test]
+async fn ice_after_the_closing_is_refused(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let mut evening = jen.evening_of_the_carinderia(shop_id).await?;
+    evening["paid_out"].as_array_mut().expect("lines").pop();
+    let receipt = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let sums = jen.balances([DRAWER, SOLD]).await?;
+    for ice in [
+        jen.ice(shop_id).await?,
+        with(jen.ice(shop_id).await?, json!({ "what": "Market", "amount": "1,500" })),
+    ] {
+        let refused = jen.press("cost.save", "ice-key-1", ice, json!({})).await?;
+        assert_eq!(refused["answer"], "refused", "{refused}");
+        assert_eq!(
+            said(&refused),
+            "This day is saved. Take the day back, add the cost, and close it again."
+        );
+    }
+    assert_eq!(jen.balances([DRAWER, SOLD]).await?, sums);
+
+    // The box, GCash and the bank are not in the count, and the next day is open.
+    for (key, number) in [("ice-key-2", BOX), ("ice-key-3", GCASH), ("ice-key-4", BANK)] {
+        let from = json!({ "paid_from": jen.place(number).await? });
+        let body = with(jen.ice(shop_id).await?, from);
+        jen.done("cost.save", key, body, json!({ "another_one": true })).await?;
+    }
+    let next = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-19" }));
+    let next = jen.done("cost.save", "ice-key-5", next, json!({})).await?;
+    assert_eq!(jen.balances([SOLD]).await?, [sums[1]]);
+    assert_eq!(jen.undo(&next, json!({})).await?["answer"], "done");
+
+    // Taken back, the day takes the ice again.
+    assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done");
+    let ice = jen.ice(shop_id).await?;
+    jen.done("cost.save", "ice-key-6", ice, json!({ "another_one": true }))
+        .await?;
+    Ok(())
+}
+
+#[laravel::test]
+async fn undo_of_the_morning_ice_waits_for_the_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let ice = jen
+        .done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let from_the_box = json!({ "what": "Rice", "paid_from": jen.place(BOX).await? });
+    let rice = with(jen.ice(shop_id).await?, from_the_box);
+    let rice = jen.done("cost.save", "rice-key-1", rice, json!({})).await?;
+    let mut evening = jen.evening_of_the_carinderia(shop_id).await?;
+    evening["paid_out"].as_array_mut().expect("lines").pop();
+    let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let before = jen.everything().await?;
+    let refused = jen.undo(&ice, json!({})).await?;
+    assert_eq!(refused["answer"], "refused", "{refused}");
+    assert_eq!(
+        said(&refused),
+        "This cost is counted in a saved day. Take the day back first."
+    );
+    assert_eq!(jen.everything().await?, before);
+    assert_eq!(jen.balances([SOLD, COSTS]).await?, [-3_850, 180]);
+
+    // A cost from the box is not in the count of the drawer.
+    assert_eq!(jen.undo(&rice, json!({})).await?["answer"], "done");
+    // The day goes, and the ice of the morning stays until it is taken back itself.
+    assert_eq!(jen.undo(&day, json!({})).await?["answer"], "done");
+    assert_eq!(jen.balances([DRAWER, COSTS]).await?, [2_610, 90]);
+    assert_eq!(jen.undo(&ice, json!({})).await?["answer"], "done");
+    assert_eq!(jen.balances([DRAWER, COSTS]).await?, [2_700, 0]);
+    jen.assert_the_evenings_fit().await
+}

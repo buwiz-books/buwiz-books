@@ -552,6 +552,18 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
 - A shop with a sales account for VAT is refused until sales with VAT are built.
 
+**What a saved day still allows**
+
+| What comes later | The answer |
+|---|---|
+| A cost of that day from the drawer, or its Undo | refused. Nothing is written |
+| A cost of that day from the box, GCash or the bank, or its Undo | done, as before |
+| Undo of the day | done. All its entries are taken back, the day is open again, and a cost that was saved earlier that day stays |
+| Undo of the day while a later day of the shop is saved | refused: the last day goes first |
+| Undo of the day when somebody has paid a debt of that day, or a debt that it wrote down | refused: that payment goes first |
+| Undo of the day in a closed month | asks "write this today?", as for a cost |
+| Undo of the first numbers | refused while any day of the shop is saved, or when somebody has paid one of these debts. It takes all of them back, also when the receipt was a change |
+
 **What day.close answers.** Every answer except done writes nothing. The first row that fits counts.
 
 | What is there | The answer |

@@ -58,6 +58,10 @@ impl Who {
 pub(crate) enum TakenBack {
     /// As a cost: its entry is taken back, and its rows are marked.
     Cost,
+    /// As the first numbers of a shop: their entry is taken back, and their rows are marked.
+    Start,
+    /// As a day: all its entries are taken back, and the day is open again.
+    Day,
     /// It can not be. The words say what to do instead.
     Never(&'static str),
 }
@@ -204,7 +208,7 @@ static START_NUMBERS: Listed = Listed {
     ],
     effect: Effect::Book,
     who: Who::WhoMayBook,
-    taken_back: TakenBack::Never("The first numbers are not taken back. Change them instead."),
+    taken_back: TakenBack::Start,
 };
 
 static DAY_CLOSE: Listed = Listed {
@@ -259,7 +263,7 @@ static DAY_CLOSE: Listed = Listed {
     ],
     effect: Effect::Book,
     who: Who::WhoMayBook,
-    taken_back: TakenBack::Never("A saved day is not taken back yet."),
+    taken_back: TakenBack::Day,
 };
 
 static UNDO: Listed = Listed {
