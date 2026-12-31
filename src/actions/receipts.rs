@@ -150,3 +150,17 @@ pub async fn misfits() -> laravel::Result<Vec<Misfit>> {
     })
     .await
 }
+
+/// Writes one line in the log: whether every receipt still fits the books.
+pub async fn check_receipts() -> laravel::Result<()> {
+    let misfits = misfits().await?;
+    match misfits.first() {
+        None => tracing::info!("every receipt fits the books"),
+        Some(first) => tracing::warn!(
+            count = misfits.len(),
+            ?first,
+            "receipts or entries do not fit the books"
+        ),
+    }
+    Ok(())
+}

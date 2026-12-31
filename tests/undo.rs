@@ -4,9 +4,10 @@ use app::accounting::{
     CreateJournalInput, CreateReconciliationInput, JournalLineInput, JournalService, ReconciliationService,
     StatementLineInput, TransactionKind,
 };
-use app::actions::receipts::misfits;
+use app::actions::receipts::{check_receipts, misfits};
 use app::models::WorkspaceRole;
 use app::tenancy::with_workspace_context;
+use door_entry::post_door_entry;
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
@@ -16,6 +17,8 @@ use serde_json::{Value, json};
 use shop::{Business, id_of, shop, with};
 use undo::undo_body;
 
+#[path = "support/door_entry.rs"]
+mod door_entry;
 #[path = "support/shop.rs"]
 mod shop;
 #[path = "support/undo.rs"]
@@ -547,5 +550,47 @@ async fn an_undo_that_can_not_write_its_receipt_leaves_nothing(app: Application)
     );
     assert_eq!(jen.journal().await?, journal);
     assert_eq!(in_state(&jen, "counted").await?, (1, 1));
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_check_finds_an_entry_without_a_receipt(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
+    let ice = jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+    jen.undo(&ice, json!({})).await?;
+    assert_eq!(misfits().await?, []);
+
+    let lines = [("60100", None, "90", "0"), ("10100", None, "0", "90")];
+    let day = "2027-01-18".parse()?;
+    let alone = post_door_entry(jen.id, jen.owner.id as i64, day, None, None, &lines).await?;
+    let found: Vec<_> = misfits().await?.into_iter().map(|one| (one.kind, one.id)).collect();
+    assert_eq!(found, [("entry".to_string(), alone)]);
+    let counts = jen.counts().await?;
+    check_receipts().await?;
+    assert_eq!(jen.counts().await?, counts, "the check only looks");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_receipt_without_an_entry_is_no_problem_when_it_says_so(app: Application) -> laravel::Result<()> {
+    let (jen, _) = Business::with_shop(&app, "carinderia").await?;
+    let (id, owner, hash) = (jen.id, jen.owner.id as i64, "a".repeat(64));
+    for (key, records, problems) in [
+        ("says-none", json!([{ "type": "cost", "entries": 0 }]), 0),
+        ("says-one", json!([{ "type": "cost", "entries": 1 }]), 1),
+        ("says-nothing", json!([{ "type": "cost" }]), 2),
+        ("has-no-record", json!([]), 3),
+    ] {
+        let receipt = str::uuid();
+        db::query!(
+            "INSERT INTO action_receipts (
+                 id, workspace_id, action, action_version, effect, repeat_key, request_hash, blanks, records, actor_id
+             )
+             VALUES ({receipt}, {id}, 'cost.save', 1, 'book', {key}, {hash}, '{{}}', {records}, {owner})"
+        )
+        .insert()
+        .await?;
+        assert_eq!(misfits().await?.len(), problems, "{key}");
+    }
     Ok(())
 }

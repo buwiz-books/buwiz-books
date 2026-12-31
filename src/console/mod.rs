@@ -27,4 +27,8 @@ fn schedule(schedule: &mut Schedule) {
         .call(crate::jobs::recover_stale_assistant_runs_task)
         .every_minute();
     schedule.call(crate::jobs::queue_waiting_deliveries_task).every_minute();
+    // The scheduler counts in UTC, so this is 3 am in Manila.
+    schedule
+        .call(crate::actions::receipts::check_receipts)
+        .daily_at("19:00");
 }
