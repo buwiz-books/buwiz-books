@@ -988,8 +988,7 @@ async fn build_preset_plan(
         };
         if let Some(existing) = by_number.get(spec.number) {
             let same_type = existing.account_type == spec.account_type;
-            let keeps_number = !is_strict || (named.is_none() && on_conflict != "renumber");
-            if same_type && keeps_number {
+            if same_type && !is_strict {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),
@@ -1082,6 +1081,13 @@ async fn build_preset_plan(
                         });
                         create_specs.push((idx, new_num.clone()));
                         resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(new_num));
+                    }
+                    "skip" if is_strict => {
+                        warnings.push(format!(
+                            "Skipped {}: number {} is already used by {}. It gets no account, no category mapping and no tax code.",
+                            spec.name, spec.number, existing.name
+                        ));
+                        explained_numbers.insert(spec.number);
                     }
                     "skip" => {
                         warnings.push(format!(

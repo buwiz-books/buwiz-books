@@ -1422,48 +1422,95 @@ async fn a_deactivated_owners_draw_is_not_the_account_of_the_list(app: Applicati
 }
 
 #[laravel::test(app = app::testing::create_with_quickbooks_migration)]
-async fn only_renumber_adds_an_account_when_its_number_is_taken(app: Application) -> laravel::Result<()> {
-    for (slug, subtype, warning) in [
+async fn skipping_leaves_out_an_account_whose_number_is_taken(app: Application) -> laravel::Result<()> {
+    for (slug, preset, rows, name, mapping, warning) in [
         (
-            "partner-with-subtype",
-            Some("owners_equity"),
-            "Partner B Capital (30300) is not Owner's Draw from the template, so it gets no category mapping.",
+            "skip-income-tax",
+            "philippines_smb",
+            json!([
+                { "name": "Income Tax Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+            ]),
+            "Output VAT Payable",
+            "tax:output_vat",
+            "Skipped Output VAT Payable: number 21100 is already used by Income Tax Payable. It gets no account, no category mapping and no tax code.",
         ),
         (
-            "partner-without-subtype",
-            None,
-            "Partner B Capital (30300) is not Owner's Draw from the template, so it gets no subtype and no category mapping. Choose its subtype if it is the same kind of account.",
+            "skip-two-partners",
+            "philippines_smb_8_percent",
+            json!([
+                { "name": "Jen's Drawings", "account_number": "30300", "account_type": "equity", "subtype": "owner_draw" },
+                { "name": "Luz's Drawings", "account_number": "30400", "account_type": "equity", "subtype": "owner_draw" }
+            ]),
+            "Owner's Draw",
+            "core:owner_draw",
+            "Skipped Owner's Draw: number 30300 is already used by Jen's Drawings. It gets no account, no category mapping and no tax code.",
         ),
     ] {
         let owner = blank_workspace(&app, slug).await?;
-        let rows = json!([
-            { "name": "Partner B Capital", "account_number": "30300", "account_type": "equity", "subtype": subtype }
-        ]);
         import_rows(&app, &owner, slug, rows).await;
-        for on_conflict in ["skip", "error"] {
-            let input = json!({ "preset_id": "philippines_smb_8_percent", "options": { "on_conflict": on_conflict } });
-            let resp = app
-                .post(format!("/w/{slug}/accounts/presets/preview"))
-                .acting_as(&owner)
-                .json(input.clone())
-                .await;
-            resp.assert_status(200);
-            let preview: Value = resp.json();
-            assert_eq!(preview["warnings"], json!([warning]), "{on_conflict}");
-            assert_eq!(preview["conflicts"], json!([]), "{on_conflict}");
-            assert!(!planned_mappings(&preview).contains(&"owner_draw"), "{preview}");
-            app.post(format!("/w/{slug}/accounts/presets/apply"))
-                .acting_as(&owner)
-                .json(input)
-                .await
-                .assert_status(200);
-        }
+        let input = json!({ "preset_id": preset, "options": { "on_conflict": "skip" } });
+        let preview: Value = app
+            .post(format!("/w/{slug}/accounts/presets/preview"))
+            .acting_as(&owner)
+            .json(input.clone())
+            .await
+            .json();
+        assert_eq!(preview["warnings"], json!([warning]), "{slug}");
+        app.post(format!("/w/{slug}/accounts/presets/apply"))
+            .acting_as(&owner)
+            .json(input.clone())
+            .await
+            .assert_status(200);
+
+        assert_eq!(mapped_number(&stored_mappings(slug).await?, mapping), None, "{slug}");
         let accounts = account_names(slug).await?;
+        assert!(accounts.iter().all(|account| !account.contains(name)), "{accounts:?}");
+        let again: Value = app
+            .post(format!("/w/{slug}/accounts/presets/preview"))
+            .acting_as(&owner)
+            .json(input)
+            .await
+            .json();
+        assert_eq!(again["is_noop"], true, "{again}");
+    }
+    assert_eq!(tax_code_account("skip-income-tax", "VAT-12").await?, None);
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_error_option_refuses_a_list_whose_number_is_taken(app: Application) -> laravel::Result<()> {
+    let slug = "error-income-tax";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Income Tax Payable", "account_number": "21100", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let input = json!({ "preset_id": "philippines_smb", "options": { "on_conflict": "error" } });
+    for action in ["preview", "apply"] {
+        let refused = app
+            .post(format!("/w/{slug}/accounts/presets/{action}"))
+            .acting_as(&owner)
+            .json(input.clone())
+            .await;
+        refused.assert_status(422);
+        let body = refused.json().to_string();
         assert!(
-            accounts.iter().all(|account| !account.contains("Owner's Draw")),
-            "{accounts:?}"
+            body.contains("Account number 21100 conflicts with existing liability account 'Income Tax Payable'"),
+            "{body}"
         );
     }
+    assert_eq!(account_names(slug).await?, ["21100 Income Tax Payable"]);
+
+    rename_account(slug, "21100", "Output VAT Payable").await?;
+    app.post(format!("/w/{slug}/accounts/presets/apply"))
+        .acting_as(&owner)
+        .json(input)
+        .await
+        .assert_status(200);
+    assert_eq!(
+        mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
+        Some("21100")
+    );
     Ok(())
 }
 
