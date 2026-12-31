@@ -37,24 +37,28 @@ impl EmailOtpCode {
         task::spawn(async move {
             mail::to(&email).send(mailable).await?;
 
-            db::query!(
-                "UPDATE email_otp_codes
-                 SET consumed_at = now()
-                 WHERE email = {email} AND consumed_at IS NULL"
-            )
-            .update()
-            .await?;
+            // Together, so the earlier code works until the new one is stored.
+            db::transaction(async |_| {
+                db::query!(
+                    "UPDATE email_otp_codes
+                     SET consumed_at = now()
+                     WHERE email = {email} AND consumed_at IS NULL"
+                )
+                .update()
+                .await?;
 
-            let (id, lifetime) = (str::uuid(), Self::LIFETIME_MINUTES);
-            // Only the last code counts. Each test runs in one transaction, where now() never changes.
-            db::query!(
-                "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at, created_at)
-                 VALUES ({id}, {email}, (SELECT id FROM users WHERE email = {email}), {code_hash},
-                         now() + make_interval(mins => {lifetime}), clock_timestamp())"
-            )
-            .insert()
-            .await?;
-            Ok(())
+                let (id, lifetime) = (str::uuid(), Self::LIFETIME_MINUTES);
+                // Only the last code counts. Each test runs in one transaction, where now() never changes.
+                db::query!(
+                    "INSERT INTO email_otp_codes (id, email, user_id, code_hash, expires_at, created_at)
+                     VALUES ({id}, {email}, (SELECT id FROM users WHERE email = {email}), {code_hash},
+                             now() + make_interval(mins => {lifetime}), clock_timestamp())"
+                )
+                .insert()
+                .await?;
+                Ok(())
+            })
+            .await
         })
         .await?
     }

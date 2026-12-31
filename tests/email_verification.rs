@@ -562,3 +562,42 @@ async fn a_name_that_is_too_long_leaves_the_code_unused(app: Application) -> lar
     sign_up(120).await.assert_ok();
     Ok(())
 }
+
+#[laravel::test]
+async fn a_name_with_a_control_character_leaves_the_code_unused(app: Application) -> laravel::Result<()> {
+    let _mail = mail::fake();
+    let email = "control@books.test";
+    let sign_up = json!({
+        "name": "A\u{0}B",
+        "email": email,
+        "password": PASSWORD,
+        "password_confirmation": PASSWORD,
+    });
+    app.post("/auth/register")
+        .json(sign_up)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["name"]);
+
+    let code = send_code(email).await?;
+    let use_code = |name: &str| {
+        app.post("/auth/otp/verify")
+            .json(json!({ "email": email, "code": code, "name": name }))
+    };
+    use_code("A\u{0}B").await.assert_status(422).assert_invalid(&["name"]);
+    use_code("Ana B").await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_last_code_works_when_a_new_one_cannot_be_stored(_app: Application) -> laravel::Result<()> {
+    let (_mail, email) = (mail::fake(), "stored@books.test");
+    let code = send_code(email).await?;
+    db::query!("ALTER TABLE email_otp_codes ADD CONSTRAINT no_new_codes CHECK (consumed_at IS NOT NULL) NOT VALID")
+        .statement()
+        .await?;
+
+    assert!(send_code(email).await.is_err());
+    assert!(EmailOtpCode::redeem(email, &code).await?);
+    Ok(())
+}

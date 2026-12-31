@@ -1,6 +1,7 @@
 use std::sync::OnceLock;
 
 use laravel::auth::{Auth, Authenticated};
+use laravel::cache;
 use laravel::db;
 use laravel::errors::Errors;
 use laravel::hash::{self, Password};
@@ -11,6 +12,7 @@ use laravel::prelude::{DatabaseRules, Query};
 use laravel::rate_limit::Limit;
 use laravel::str;
 use laravel::task;
+use laravel::time::ToSpan;
 use laravel::validation::{InvalidInput, Rule, Rules, ValidRequest, Validate, invalid};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,7 +35,7 @@ pub struct AuthPageQuery {
 #[derive(Deserialize, Validate)]
 #[validate(anyone, rules = Self::rules)]
 pub struct RegisterInput {
-    #[validate(required, max_length(120))]
+    #[validate(required, max_length(120), not_regex(r"\p{Cc}"))]
     pub name: String,
     #[transform(lowercase)]
     #[validate(required, email)]
@@ -47,9 +49,22 @@ pub struct RegisterInput {
     may_open_account: OnceLock<bool>,
 }
 
+#[derive(Validate)]
+struct Address {
+    #[validate(required, email)]
+    email: String,
+}
+
 impl RegisterInput {
     /// An address that may not open an account gets one answer from `register`, whether it is known or not.
     async fn rules(&self, _request: &Request, rules: Rules) -> laravel::Result<Rules> {
+        let address = Address {
+            email: self.email.clone(),
+        };
+        // The rules of the field refuse such an address, and only a valid one is looked up.
+        if address.validate().await.is_err() {
+            return Ok(rules);
+        }
         let may_open_account = sign_up::may_open_account(&self.email).await?;
         let _ = self.may_open_account.set(may_open_account);
         if !may_open_account {
@@ -90,7 +105,7 @@ pub struct OtpVerifyInput {
     #[validate(required, min_length(6), max_length(6))]
     pub code: String,
     #[serde(default)]
-    #[validate(max_length(120))]
+    #[validate(max_length(120), not_regex(r"\p{Cc}"))]
     pub name: Option<String>,
     #[serde(default)]
     pub redirect: Option<String>,
@@ -372,9 +387,10 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         EmailOtpCode::send(&email, EmailOtpMailable::new).await?;
         format!("We sent a 6-digit code to {email}.")
     } else {
-        // Who the address is gets looked up in the background, so the request does the same work for everybody.
-        let email_for_code = email.clone();
-        task::background(async move { send_sign_in_code(&email_for_code).await })?;
+        // Longer than sending an email takes, and shorter than the page waits before it offers another code.
+        if cache::add(&format!("sign-in-code:{email}"), true, 45.seconds()).await? {
+            hand_over_sign_in_code(&email).await;
+        }
         format!("If {email} can sign in here, we've sent a 6-digit code to it.")
     };
 
@@ -388,6 +404,18 @@ pub async fn request_otp(input: ValidRequest<OtpRequestInput>) -> laravel::Resul
         "expires_in_minutes": EmailOtpCode::LIFETIME_MINUTES
     }))
     .into_response())
+}
+
+/// Who the address is gets looked up in the background, so the request does the same work for everybody.
+async fn hand_over_sign_in_code(email: &str) {
+    let address = email.to_owned();
+    let handed_over = task::background(async move { send_sign_in_code(&address).await });
+    // A server that is stopping takes no more background work, so the request sends the code itself.
+    if handed_over.is_err()
+        && let Err(error) = send_sign_in_code(email).await
+    {
+        laravel::report(error);
+    }
 }
 
 /// Emails a sign-in code to an address that may get one.

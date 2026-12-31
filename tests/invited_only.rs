@@ -231,6 +231,38 @@ async fn asking_for_codes_has_the_same_limit_for_everybody(app: Application) -> 
     Ok(())
 }
 
+#[laravel::test(app = invited_only)]
+async fn two_requests_in_a_row_send_one_code(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    app.freeze_time();
+    User::factory().state(|user, _| user.email(JEN)).create().await?;
+    for _ in 0..2 {
+        ask_for_code(&app, JEN).await.assert_ok();
+    }
+    wait_for_codes(JEN, 1).await?;
+    verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();
+
+    app.travel(46.seconds());
+    ask_for_code(&app, JEN).await.assert_ok();
+    wait_for_codes(JEN, 2).await?;
+    let codes = sent_codes(&mail);
+    assert_eq!(codes.len(), 2);
+    verify_code(&app, JEN, &codes[1]).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test(app = invited_only)]
+async fn an_invalid_address_is_an_error_on_the_field(app: Application) {
+    for path in ["/register", "/auth/register"] {
+        for email in ["a\u{0}b@x.com", "no address"] {
+            register(&app, path, email)
+                .await
+                .assert_status(422)
+                .assert_invalid(&["email"]);
+        }
+    }
+}
+
 #[laravel::test(app = invited_only_with_resend)]
 async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_for(
     app: Application,
@@ -244,6 +276,7 @@ async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_
     let outage = client::fake().with("api.resend.com/*", 503);
     assert!(send_sign_in_code(JEN).await.is_err());
     outage.assert_sent_count(1);
+    app.travel(46.seconds());
     let stranger = ask_for_code(&app, "stranger@books.test").await;
     let member = ask_for_code(&app, JEN).await;
     stranger.assert_ok();
@@ -254,6 +287,7 @@ async fn a_failed_email_leaves_the_last_code_working_and_a_new_one_can_be_asked_
     drop(outage);
 
     let mail = mail::fake();
+    app.travel(46.seconds());
     ask_for_code(&app, JEN).await.assert_ok();
     wait_for_codes(JEN, 2).await?;
     verify_code(&app, JEN, &sent_codes(&mail)[0]).await.assert_ok();
