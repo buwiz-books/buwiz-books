@@ -5,6 +5,7 @@ pub(crate) mod books;
 mod books_tests;
 mod cost_save;
 mod cost_words;
+pub mod day_sum;
 pub(crate) mod door;
 pub mod kinds;
 pub mod receipts;
