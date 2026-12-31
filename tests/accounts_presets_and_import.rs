@@ -3981,3 +3981,43 @@ async fn an_account_with_the_name_of_a_line_gets_its_subtype_when_the_line_uses_
     );
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_that_stays_on_the_exempt_number_is_checked_like_ordinary_sales(
+    app: Application,
+) -> laravel::Result<()> {
+    let slug = "delivery-stays";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Delivery Income', subtype = 'sales_revenue'
+             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let stays = "40300 Delivery Income stays as it is, so VAT-Exempt Sales is not added.";
+    let keeps_label = "Delivery Income (40300) keeps its VAT label. Change it on the account if the business changed its VAT registration.";
+    let keeps_code =
+        "Delivery Income (40300) keeps the 3% tax code PT010. Remove it if the business is registered for VAT.";
+    // The cells of 40100 and 40200 for the VAT list. The table is in docs/buwiz-forms-export.md.
+    for (label, code, expected) in [
+        (Some("vatable"), None, vec![stays]),
+        (Some("vatable"), Some("PT010"), vec![stays, keeps_code]),
+        (Some("zero_rated"), None, vec![stays, keeps_label]),
+        (Some("zero_rated"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
+        (Some("vat_exempt"), None, vec![stays, keeps_label]),
+        (Some("vat_exempt"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
+        (Some("non_vat"), None, vec![stays, keeps_label]),
+        (Some("non_vat"), Some("PT010"), vec![stays, keeps_label, keeps_code]),
+        (None, None, vec![stays]),
+        (None, Some("PT010"), vec![stays, keeps_code]),
+    ] {
+        label_account(slug, "40300", label, code).await?;
+        set_income_category(slug, "40300", Some("sales_of_goods_and_services")).await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+        assert_eq!(preview["warnings"], json!(expected), "{label:?} {code:?}");
+    }
+    Ok(())
+}

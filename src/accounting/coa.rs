@@ -488,7 +488,8 @@ const COMMON_ACCOUNTS: &[AccountSpec] = &[
 /// Input VAT, output VAT and VAT-exempt sales.
 const VAT_ACCOUNT_NUMBERS: [&str; 3] = ["12000", "21100", VAT_EXEMPT_SALES_NUMBER];
 const VAT_EXEMPT_SALES_NUMBER: &str = "40300";
-const SALES_NUMBERS: [&str; 3] = ["40100", "40200", VAT_EXEMPT_SALES_NUMBER];
+const SERVICE_REVENUE_NUMBER: &str = "40200";
+const SALES_NUMBERS: [&str; 3] = ["40100", SERVICE_REVENUE_NUMBER, VAT_EXEMPT_SALES_NUMBER];
 /// Expanded withholding tax and percentage tax.
 const TAX_PAYABLE_NUMBERS: [&str; 2] = ["21200", "21300"];
 const CWT_ACCOUNT_NUMBER: &str = "12100";
@@ -1715,8 +1716,7 @@ async fn build_preset_plan(
         let on_number = by_number
             .get(number)
             .copied()
-            .filter(|a| a.is_active && a.account_type == "revenue")
-            .filter(|a| line.is_none_or(|line| !keeps_exempt_sales_out(preset, a, line)));
+            .filter(|a| a.is_active && a.account_type == "revenue");
         let on_another_number = match resolved_spec_accounts.get(number) {
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts
                 .iter()
@@ -1724,6 +1724,9 @@ async fn build_preset_plan(
             _ => None,
         };
         for account in on_number.into_iter().chain(on_another_number) {
+            // An account that stays in the place of VAT-exempt sales holds ordinary sales.
+            let stays = line.is_some_and(|line| keeps_exempt_sales_out(preset, account, line));
+            let number = if stays { SERVICE_REVENUE_NUMBER } else { number };
             for sentence in label_sentences(preset, number, account) {
                 if !warnings.contains(&sentence) {
                     warnings.push(sentence);

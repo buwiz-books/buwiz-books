@@ -82,7 +82,9 @@ to choose one. The preview says this once per account, also when two lines share
 
 **Sales accounts.** The preview of a list looks at every active revenue account on 40100, 40200 and 40300, also when the list has no line on
 that number. It also looks at an account that a sales line uses on another number, under a name that any list gives that
-line. One exception: when the VAT list leaves an account with another name on 40300, only the sentence that it stays comes.
+line. One exception: an account with another name that stays on 40300 in the VAT list holds ordinary sales. It gets the
+sentence that it stays, and then the cells of 40100 and 40200, not those of 40300. So a VATable label without PT010 adds
+nothing, and no sentence asks to make it VAT-exempt.
 
 - **Label**: the account keeps its VAT label. Change it if the business changed its VAT registration.
 - **Add**: the account has no tax code. Add PT010 if the business pays the 3% percentage tax.
