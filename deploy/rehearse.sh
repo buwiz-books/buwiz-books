@@ -132,6 +132,7 @@ step "A backup restores"
 backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
 [[ -f $backup/live.env ]] || fail "the backup has no settings"
 tar -xzOf "$backup/files.tar.gz" app/receipt.txt | grep -q 'a receipt' || fail "the backup has no files"
+"$here/restore-check.sh" "$backup" || fail "the backup doesn't come back the same"
 "$here/restore.sh" "$backup"
 kept=$(runuser -u postgres -- psql -Atd books_live -c "SELECT count(*) FROM users WHERE email = 'kept@example.com'")
 [[ $kept == 1 ]] || fail "the restored database lost a person"

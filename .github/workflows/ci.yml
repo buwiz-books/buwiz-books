@@ -75,6 +75,10 @@ jobs:
               if: steps.select.outputs.run == 'true' && steps.select.outputs.tests == 'true'
               run: scripts/ci/install-poppler.sh
 
+            - name: Install the PostgreSQL client
+              if: steps.select.outputs.run == 'true' && steps.select.outputs.tests == 'true'
+              run: scripts/ci/install-postgres-client.sh
+
             - name: Check formatting
               if: steps.select.outputs.run == 'true'
               run: cargo fmt --check

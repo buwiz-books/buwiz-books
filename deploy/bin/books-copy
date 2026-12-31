@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Writes a copy of a database and its totals, both from the same moment: books-copy DATABASE FOLDER
+set -euo pipefail
+export database=${1:?usage: books-copy DATABASE FOLDER} folder=${2:?usage: books-copy DATABASE FOLDER}
+totals=$(cd "$(dirname "$0")/../share/books" && pwd)/totals.sql
+
+# A failed copy leaves nothing behind that looks like a good one.
+trap 'rm -f "$folder/database.dump" "$folder/totals.txt"' ERR
+
+# pg_dump reads the snapshot of this transaction, which stays open until the totals are written.
+psql -X -v ON_ERROR_STOP=1 -v totals="$totals" -v output="$folder/totals.txt" -qAt -d "$database" << 'SQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT pg_export_snapshot() AS snapshot \gset
+\setenv snapshot :snapshot
+\! pg_dump --format=custom --snapshot="$snapshot" --file="$folder/database.dump" --dbname="$database"
+\if :SHELL_ERROR
+    DO $$ BEGIN RAISE EXCEPTION 'pg_dump made no copy'; END $$;
+\endif
+\o :output
+\i :totals
+\o
+COMMIT;
+SQL

@@ -45,11 +45,11 @@ To install changes to this folder, run `sudo git -C /opt/books-setup pull` and t
 
 ## Backups
 
-Every day at 2:30 in the Philippines, and before each new version, the live database, its uploaded files and its settings go to the backup bucket. They stay there for 35 days, and an expired or overwritten one can be recovered for 35 more. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
+Every day at 2:30 in the Philippines, and before each new version, the live database with its totals, its uploaded files and its settings go to the backup bucket. They stay there for 35 days, and an expired or overwritten one can be recovered for 35 more. The server can add backups but not read or delete them, so somebody who breaks into it can't reach the old ones. If a backup fails, the founders get an email.
 
 The settings in a backup include `APP_KEY`. Treat the bucket like the database itself.
 
-To restore, download the three files of one backup from the S3 console, or make a presigned link for each, put them in one folder on the server, and run:
+To restore, download `database.dump`, `files.tar.gz` and `live.env` of one backup from the S3 console, or make a presigned link for each, put them in one folder on the server, and run:
 
 ```bash
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
@@ -57,6 +57,18 @@ sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 
 It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
+### Check that a backup comes back
+
+Do this once a month. Put `database.dump` and `totals.txt` of one backup in a folder on the server, and run:
+
+```bash
+sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
+```
+
+It restores the copy into a new database, counts again and removes that database. The live copy isn't touched. `Same` means that everything came back: the rows of each table, the posted entries of each business with their debit and credit, the stored papers, the row rules and the triggers. Otherwise it shows the lines that differ and ends with exit code 1. The disk needs room for a second database while it runs.
+
+`totals.txt` is made in the same moment as the copy, and holds no names. Remove the folder afterwards.
+
 ## Check changes
 
-`rehearse.sh` does all of this on a throwaway GitHub machine for each pull request that touches this folder: setup, releases, bad releases, a backup and a restore.
+`rehearse.sh` does all of this on a throwaway GitHub machine for each pull request that touches this folder: setup, releases, bad releases, a backup, its check and a restore.

@@ -41,6 +41,7 @@ echo "max_connections = 300" > /etc/postgresql/18/main/conf.d/books.conf
 systemctl restart postgresql@18-main
 
 install -m 0755 "$here"/bin/* /usr/local/bin/
+install -D -m 0644 "$here/share/books/totals.sql" /usr/local/share/books/totals.sql
 install -m 0644 "$here"/systemd/* /etc/systemd/system/
 
 create_copy() {
