@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Writes a copy of a database and its totals, both from the same moment: books-copy DATABASE FOLDER
+# It keeps the totals.sql that it used beside them. When only the totals fail, the copy stays and the exit code isn't 0.
+set -euo pipefail
+export database=${1:?usage: books-copy DATABASE FOLDER} folder=${2:?usage: books-copy DATABASE FOLDER}
+rm -f "$folder"/{database.dump,totals.txt,totals.sql}
+cp "$(dirname "$0")/../share/books/totals.sql" "$folder/totals.sql" || true
+
+# pg_dump reads the snapshot of this transaction, which stays open until the totals are written.
+counted=true
+psql -X -v ON_ERROR_STOP=1 -v totals="$folder/totals.sql" -v output="$folder/totals.txt" -qAt -d "$database" << 'SQL' || counted=false
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT pg_export_snapshot() AS snapshot \gset
+\setenv snapshot :snapshot
+\! pg_dump --format=custom --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" && mv "$folder/unfinished.dump" "$folder/database.dump"
+\set copied `[ -f "$folder/database.dump" ] && echo on || echo off`
+\if :copied
+-- A count that waits or runs too long ends without totals. The last limit is for all of it, and starts here.
+SET lock_timeout = '30s';
+SET statement_timeout = '15min';
+SET transaction_timeout = '30min';
+\o :output
+SELECT 'database size', pg_database_size(current_database());
+\i :totals
+\o
+COMMIT;
+\endif
+SQL
+
+# psql goes on when pg_dump fails, so only the finished file says that there is a copy.
+if [[ ! -f $folder/database.dump ]]; then
+    rm -f "$folder"/{unfinished.dump,totals.txt,totals.sql}
+    echo "pg_dump made no copy." >&2
+    exit 1
+fi
+$counted || { rm -f "$folder/totals.txt"; echo "The copy is made, but its totals are not." >&2; exit 1; }

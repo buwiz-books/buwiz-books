@@ -106,6 +106,8 @@ npm run test:frontend
 npm run build
 ```
 
+`tests/backup_restore.rs` needs `pg_dump`, `pg_restore` and `psql` on your `PATH`, in the major version of the PostgreSQL server that you test on: 18 with the setup scripts above.
+
 ---
 
 ## Deploying to Production

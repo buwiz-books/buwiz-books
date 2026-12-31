@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Marks the build of a release that ran into the time limit of its unit before the switch as failed: books-release-ended live|test
+# systemd runs it after each release. Every other release that was stopped gets no mark, so the next run finishes it.
+set -euo pipefail
+root=/srv/books/${1:?usage: books-release-ended live|test}
+[[ ${SERVICE_RESULT:-} == timeout && -f $root/installing ]] || exit 0
+build=$(cat "$root/installing")
+rm "$root/installing"
+[[ ! -e $root/passed/$build && $(readlink "$root/current" || true) != "releases/$build" ]] || exit 0
+touch "$root/failed/$build"
+echo "$build was not installed on the $1 copy: the release took too long" >&2
