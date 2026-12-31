@@ -11,6 +11,7 @@ use super::kinds::{Blanks, NeedsBlank};
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::{AccountService, CategoryMappingService, CreateFinancialAccountInput, FinancialAccountService};
 use crate::lock_order::{lock_financial_account_scopes, lock_shops, lock_workspace_no_key_update};
+use crate::migration::write_authority::assert_operational_write_allowed;
 use crate::models::{Account, Shop, ShopPlace};
 
 const CASH: MappedAccount = MappedAccount {
@@ -194,6 +195,7 @@ impl Work for ShopSave {
             CategoryMappingService::find_account(workspace_id, wanted.source_key).await?;
         }
 
+        assert_one_role_each(workspace_id, self.shop_id, self.has_drawer).await?;
         // Decided: the bank, the box at home and GCash are shared by all shops of the business, and only a drawer belongs
         // to one shop. The price is that two shops with a box each see one sum for both.
         let mut places = vec![mapped_place(workspace_id, "bank", "bank", &BANK).await?];
@@ -249,26 +251,37 @@ pub(super) async fn open_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
     .ok_or_else(|| laravel::Error::msg("This shop is not in this business, or it is closed."))
 }
 
-/// A shop keeps the income account that it started with.
+/// A shop keeps the income account that it started with. The row lock keeps the account active until the save ends.
 async fn income_account(workspace_id: Uuid, old: Option<&Shop>) -> laravel::Result<Account> {
-    let Some(old) = old else {
-        return CategoryMappingService::find_account(workspace_id, "default_revenue")
-            .await?
-            .ok_or_else(|| {
-                laravel::Error::msg("This business has no account for its sales. Choose a list of accounts first.")
-            });
+    let account_id = match old {
+        Some(old) => old.income_account_id,
+        None => {
+            CategoryMappingService::find_account(workspace_id, "default_revenue")
+                .await?
+                .ok_or_else(|| {
+                    laravel::Error::msg("This business has no account for its sales. Choose a list of accounts first.")
+                })?
+                .id
+        }
     };
-    let account_id = old.income_account_id;
-    db::query!(
+    let account: Account = db::query!(
         "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
                 currency_code, description, is_system, is_active, bir_income_category, vat_classification,
                 is_vat_exempt, default_atc_code, created_at, updated_at
          FROM accounts
-         WHERE workspace_id = {workspace_id} AND id = {account_id}"
+         WHERE workspace_id = {workspace_id} AND id = {account_id}
+         FOR SHARE"
     )
     .select_one_as()
     .await?
-    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))
+    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))?;
+    if !account.is_active {
+        return Err(laravel::Error::msg(format!(
+            "The income account '{} {}' of the shop is not active. Activate it first.",
+            account.account_number, account.name
+        )));
+    }
+    Ok(account)
 }
 
 /// The place on an account. An account holds at most one.
@@ -302,6 +315,43 @@ async fn assert_usable(workspace_id: Uuid, place: &ShopPlace, account_kind: &str
     Ok(())
 }
 
+/// Decided: the drawer, the bank, the box at home and GCash each have an account of their own, so that what comes into
+/// one is never counted in another. A mapping of a box or of GCash counts also when this shop does not use it, because
+/// another shop may. The price is that a person changes the mapping first, and that nothing is saved until then.
+async fn assert_one_role_each(workspace_id: Uuid, shop_id: Option<Uuid>, has_drawer: bool) -> laravel::Result<()> {
+    let mut taken: Vec<(&str, Uuid)> = Vec::new();
+    if has_drawer {
+        let account_id = match own_drawer(workspace_id, shop_id).await? {
+            Some(own) => Some(own.account_id),
+            None => CategoryMappingService::find_account(workspace_id, CASH.source_key)
+                .await?
+                .map(|cash| cash.id),
+        };
+        taken.extend(account_id.map(|id| ("the drawer", id)));
+    }
+    for (role, wanted) in [
+        ("the bank", &BANK),
+        ("the box at home", &BOX_AT_HOME),
+        ("GCash", &GCASH),
+    ] {
+        let Some(account) = CategoryMappingService::find_account(workspace_id, wanted.source_key).await? else {
+            continue;
+        };
+        let is_a_drawer = place_on(workspace_id, account.id)
+            .await?
+            .is_some_and(|place| place.shop_id.is_some());
+        let other = taken.iter().find(|(_, id)| *id == account.id).map(|(role, _)| *role);
+        if let Some(other) = other.or(is_a_drawer.then_some("the drawer of a shop")) {
+            return Err(laravel::Error::msg(format!(
+                "The account '{} {}' is for both {other} and {role}. Give each its own account first.",
+                account.account_number, account.name
+            )));
+        }
+        taken.push((role, account.id));
+    }
+    Ok(())
+}
+
 async fn mapped_place(
     workspace_id: Uuid,
     role: &'static str,
@@ -327,17 +377,20 @@ async fn mapped_place(
     })
 }
 
-/// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. The first shop with a drawer
-/// gets Cash on Hand, and each further one an account of its own. The price is an account that stays in the list when a
-/// shop gives its drawer up.
-async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> laravel::Result<PlannedPlace> {
-    let own: Option<ShopPlace> = db::query!(
+async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Result<Option<ShopPlace>> {
+    db::query!(
         "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
          WHERE workspace_id = {workspace_id} AND shop_id = {shop_id}"
     )
     .select_one_as()
-    .await?;
-    if let Some(own) = own {
+    .await
+}
+
+/// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. The first shop with a drawer
+/// gets Cash on Hand, and each further one an account of its own. The price is an account that stays in the list when a
+/// shop gives its drawer up.
+async fn drawer(workspace_id: Uuid, shop_id: Option<Uuid>, shop_name: &str) -> laravel::Result<PlannedPlace> {
+    if let Some(own) = own_drawer(workspace_id, shop_id).await? {
         assert_usable(workspace_id, &own, "cash").await?;
         return Ok(PlannedPlace {
             role: "drawer",
@@ -399,17 +452,19 @@ impl PlannedPlace {
 }
 
 impl Plan for ShopPlan {
+    /// With the shop as it is now, so that a save from a card that is older than the last change is asked about.
     fn shown(&self) -> Value {
         let places: Vec<Value> = self
             .places
             .iter()
             .map(|place| json!({ "place": place.role, "name": place.name, "is_new": place.place_id.is_none() }))
             .collect();
-        json!({ "lines": [], "income_account": self.income.name, "places": places })
+        json!({ "lines": [], "income_account": self.income.name, "places": places, "shop_now": self.old })
     }
 
     async fn write(self, save: &Save) -> laravel::Result<Written> {
         let workspace_id = save.workspace_id;
+        assert_operational_write_allowed(workspace_id).await?;
         let (mut drawer_place_id, mut box_place_id) = (None, None);
         for place in &self.places {
             let place_id = place.find_or_make(workspace_id).await?;

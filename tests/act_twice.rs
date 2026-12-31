@@ -127,3 +127,26 @@ async fn a_role_that_is_lost_between_the_card_and_save_is_refused(_app: Applicat
     })
     .await
 }
+
+#[laravel::test]
+async fn a_shop_is_not_saved_while_its_income_account_is_deactivated(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let changed = with(shop("Jen's Carinderia"), json!({ "shop": shop_id }));
+        let body = jen.seen("shop.save", "shop-key-2", changed).await;
+        let before = jen.setup().await?;
+        let deactivate = format!(
+            "BEGIN; UPDATE accounts SET is_active = FALSE
+             WHERE id = (SELECT income_account_id FROM shops WHERE id = '{shop_id}')"
+        );
+        third.batch(&deactivate).await?;
+        let (answer, deactivated) =
+            tokio::join!(jen.knock(&jen.owner, body), finish_once_waited_for(&mut third, 1, ""),);
+        deactivated?;
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert!(answer["why"].as_str().unwrap().contains("is not active"), "{answer}");
+        assert_eq!(jen.setup().await?, before);
+        Ok(())
+    })
+    .await
+}

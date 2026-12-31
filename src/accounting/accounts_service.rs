@@ -723,8 +723,9 @@ impl AccountService {
         Self::set_active(workspace_id, account_id, false).await
     }
 
-    /// Refuses a system account, and an account that a `category_mappings` row or an active financial account uses.
-    /// The row lock comes first, so that the check sees a financial account that is activated at the same moment.
+    /// Refuses a system account, and an account that a `category_mappings` row, an active financial account or an open shop
+    /// uses. The row lock comes first, so that the check sees a financial account that is activated, or a shop that is
+    /// saved, at the same moment.
     async fn check_can_deactivate(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<()> {
         let is_system: Option<bool> = db::query!(
             "SELECT is_system
@@ -779,6 +780,21 @@ impl AccountService {
         if let Some(name) = financial_account {
             return Err(laravel::Error::msg(format!(
                 "The financial account '{name}' uses this account, so it stays active"
+            )));
+        }
+
+        let shop: Option<String> = db::query!(
+            "SELECT name
+             FROM shops
+             WHERE workspace_id = {workspace_id} AND income_account_id = {account_id} AND closed_on IS NULL
+             ORDER BY name
+             LIMIT 1"
+        )
+        .scalar()
+        .await?;
+        if let Some(name) = shop {
+            return Err(laravel::Error::msg(format!(
+                "The shop '{name}' uses this account for its income, so it stays active"
             )));
         }
 

@@ -278,3 +278,158 @@ async fn the_app_login_can_not_delete_a_row(app: Application) -> laravel::Result
     }
     Ok(())
 }
+
+/// Points a role at the account with this number.
+async fn point(business: &Business, role: &str, number: &str) -> laravel::Result<()> {
+    let id = business.id;
+    db::query!(
+        "INSERT INTO category_mappings (id, workspace_id, mapping_type, source_key, account_id)
+         SELECT gen_random_uuid(), {id}, 'core', {role}, a.id
+         FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = {number}
+         ON CONFLICT (workspace_id, mapping_type, source_key) DO UPDATE SET account_id = EXCLUDED.account_id"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+/// Looks and saves, and expects the same refusal both times and no new row.
+async fn assert_refused(business: &Business, blanks: Value, why: &str) -> laravel::Result<()> {
+    let before = business.setup().await?;
+    let mut body = business.seen("shop.save", "refused-key", blanks).await;
+    for save in [false, true] {
+        body["save"] = json!(save);
+        let answer = business.knock(&business.owner, body.clone()).await;
+        answer.assert_status(200);
+        let answer = answer.json();
+        assert_eq!(answer["answer"], "refused", "{answer}");
+        assert_eq!(answer["why"], why, "{answer}");
+    }
+    assert_eq!(business.setup().await?, before);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_save_from_an_older_card_is_asked(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let partner = jen.member("owner").await?;
+
+    let new_name = with(shop("Jen's Carinderia"), json!({ "shop": shop_id }));
+    let older = jen.seen("shop.save", "shop-key-2", new_name).await;
+    let closes_later = with(shop("The Carinderia"), json!({ "shop": shop_id, "closes_at": "21:00" }));
+    jen.save_shop("shop-key-3", closes_later).await;
+    let before = jen.setup().await?;
+
+    let answer = jen.knock(&partner, older).await.json();
+    assert_eq!(answer["answer"], "question", "{answer}");
+    assert_eq!(answer["shop_now"]["closes_at"], "21:00:00", "{answer}");
+    assert_eq!(jen.setup().await?, before);
+    let saved: Option<(String, String)> = db::query!("SELECT name, closes_at::text FROM shops WHERE id = {shop_id}")
+        .select_one_as()
+        .await?;
+    assert_eq!(saved, Some(("The Carinderia".into(), "21:00:00".into())));
+    Ok(())
+}
+
+#[laravel::test]
+async fn two_roles_on_one_account_are_refused(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    point(&jen, "default_bank", "10100").await?;
+    assert_refused(
+        &jen,
+        shop("The Carinderia"),
+        "The account '10100 Cash on Hand' is for both the drawer and the bank. Give each its own account first.",
+    )
+    .await?;
+
+    point(&jen, "default_bank", "10200").await?;
+    point(&jen, "gcash", "10200").await?;
+    assert_refused(
+        &jen,
+        shop("The Carinderia"),
+        "The account '10200 Cash in Bank' is for both the bank and GCash. Give each its own account first.",
+    )
+    .await
+}
+
+#[laravel::test]
+async fn a_shared_place_is_never_the_drawer_of_a_shop(app: Application) -> laravel::Result<()> {
+    let luz = Business::without_vat(&app, "carwash").await?;
+    luz.save_shop("shop-key-1", shop("The Carwash")).await;
+    let night_wash = luz.save_shop("shop-key-2", shop("Night Wash")).await;
+    point(&luz, "box_at_home", "10101").await?;
+    assert_refused(
+        &luz,
+        shop("Party Wash"),
+        "The account '10101 Drawer Night Wash' is for both the drawer of a shop and the box at home. Give each its own account first.",
+    )
+    .await?;
+    assert_refused(
+        &luz,
+        with(shop("Night Wash"), json!({ "shop": night_wash })),
+        "The account '10101 Drawer Night Wash' is for both the drawer and the box at home. Give each its own account first.",
+    )
+    .await
+}
+
+#[laravel::test]
+async fn the_income_account_of_an_open_shop_stays_active(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    let account_id: Option<Uuid> = db::query!("SELECT income_account_id FROM shops WHERE id = {shop_id}")
+        .scalar()
+        .await?;
+    let account_id = account_id.expect("an income account");
+    // Only the shop holds the account now.
+    db::query!("DELETE FROM category_mappings WHERE account_id = {account_id}")
+        .delete()
+        .await?;
+    db::query!("UPDATE accounts SET is_system = false WHERE id = {account_id}")
+        .update()
+        .await?;
+    let deactivate = async || {
+        jen.app
+            .put(format!("/w/{}/accounts/{account_id}/active", jen.slug))
+            .acting_as(&jen.owner)
+            .json(json!({ "is_active": false }))
+            .await
+    };
+
+    let refused = deactivate().await;
+    refused.assert_status(422);
+    assert!(
+        refused
+            .text()
+            .contains("The shop 'The Carinderia' uses this account for its income, so it stays active"),
+        "{}",
+        refused.text()
+    );
+
+    // A closed shop does not hold its account.
+    db::query!("UPDATE shops SET closed_on = '2027-01-31' WHERE id = {shop_id}")
+        .update()
+        .await?;
+    let done = deactivate().await;
+    assert!(done.status().as_u16() < 400, "{}", done.text());
+    let is_active: Option<bool> = db::query!("SELECT is_active FROM accounts WHERE id = {account_id}")
+        .scalar()
+        .await?;
+    assert_eq!(is_active, Some(false));
+
+    db::query!("UPDATE shops SET closed_on = NULL WHERE id = {shop_id}")
+        .update()
+        .await?;
+    let name: Option<String> = db::query!("SELECT account_number || ' ' || name FROM accounts WHERE id = {account_id}")
+        .scalar()
+        .await?;
+    assert_refused(
+        &jen,
+        with(shop("The Carinderia"), json!({ "shop": shop_id })),
+        &format!(
+            "The income account '{}' of the shop is not active. Activate it first.",
+            name.expect("a name")
+        ),
+    )
+    .await
+}
