@@ -401,7 +401,7 @@ async fn income_tax_withheld_is_the_same_after_it_is_used(_app: Application) -> 
     .await
 }
 
-async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> laravel::Result<()> {
+async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>, warning: &'static str) -> laravel::Result<()> {
     let (_, user_id, ws_id) = blank_workspace().await?;
     with_workspace_context(ws_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
         let prepaid = account_input("12100", "Prepaid rent", "asset", subtype);
@@ -411,7 +411,7 @@ async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> lara
             preview
                 .warnings
                 .iter()
-                .any(|w| w.contains("tax:cwt_receivable") && w.contains("Prepaid rent"))
+                .any(|w| w.contains(warning) && w.contains("Prepaid rent"))
         );
 
         apply_coa_preset_with_options(ws_id, CoaPreset::PhilippinesSmb, None, "renumber").await?;
@@ -436,12 +436,16 @@ async fn preset_leaves_prepaid_rent_alone(subtype: Option<&'static str>) -> lara
 
 #[laravel::test]
 async fn preset_does_not_use_an_unrelated_account_for_withheld_tax(_app: Application) -> laravel::Result<()> {
-    preset_leaves_prepaid_rent_alone(Some("prepaid_expenses")).await
+    preset_leaves_prepaid_rent_alone(
+        Some("prepaid_expenses"),
+        "gets the number 12101: 12100 is used by Prepaid rent",
+    )
+    .await
 }
 
 #[laravel::test]
 async fn preset_does_not_use_an_unrelated_account_without_a_subtype(_app: Application) -> laravel::Result<()> {
-    preset_leaves_prepaid_rent_alone(None).await
+    preset_leaves_prepaid_rent_alone(None, "tax:cwt_receivable").await
 }
 
 #[laravel::test]

@@ -39,6 +39,26 @@ services to clients abroad. Books keeps the 3% on them unless the user changes t
 Without a code, Forms leaves out `BusinessVat`, `PassiveIncome`, `CapitalGains` and any `Other` income marked VAT-exempt, and
 names them in a warning. It refuses the file if other income has no code.
 
+### How a list finds the accounts that a business already has
+
+Every line of a list finds its account in one fixed order.
+
+Pass 1, claims. A line claims an account of its type by: (1) its category mapping; (2) the account that its own tax codes
+post to, the first code in the list's order that has one; (3) the line's exact name (with the names that already count for
+the VAT lines). Active accounts come first in all three: only when no active account is found in (1) to (3) does a
+deactivated one count, and then the line stops with the sentence that the account is deactivated. Two lines may claim the
+same account.
+
+Pass 2, numbers. A line with no claim takes the account on its own number only when that account has the line's type, has
+no subtype or one that fits, and no other line claimed it in pass 1. The VAT lines and Owner's Draw never take an account
+by number. In a list without VAT, the accounts of VAT (mapped, or posted to by a VAT tax code) count as claimed.
+
+A line with neither creates its account on its number, or on the next free number when the number is taken, and the
+preview says so.
+
+An Owner's Draw line with no claim takes the only active account with that subtype. In a list without VAT, an account with
+the name of a VAT line counts as claimed too.
+
 ## Tax withheld by customers (Form 2307)
 
 Books keeps the two kinds of withheld tax in two accounts:
