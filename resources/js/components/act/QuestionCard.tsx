@@ -39,7 +39,7 @@ export function QuestionCard({ card, question }: { card: Card; question: Questio
 }
 
 /** One line about the last answer. The blanks and the questions speak for themselves. */
-export function Note({ says }: { says: Says | null }) {
+export function Note({ says, isLocked = false }: { says: Says | null; isLocked?: boolean }) {
     const { t, said } = useTexts();
     const { url } = usePage();
     const words = () => {
@@ -57,7 +57,9 @@ export function Note({ says }: { says: Says | null }) {
             case 'changed':
                 return t('This shop was changed. Load it again.');
             case 'no_answer':
-                return t('No answer yet. Your numbers are kept. Press again.');
+                return isLocked
+                    ? t('No answer yet. Save again.')
+                    : t('No answer yet. Your numbers are kept. Press again.');
             case 'signed_out':
                 return t('You are signed out. Your numbers are kept.');
             case 'stopped':

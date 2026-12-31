@@ -9,7 +9,6 @@ import TodayShow, { type TodayShowProps } from './Show';
 interface Reload {
     only: string[];
     onSuccess?: (page: { props: object }) => void;
-    onFinish?: () => void;
 }
 
 const page = vi.hoisted(() => ({ reload: vi.fn<(options: Reload) => void>() }));
@@ -29,6 +28,7 @@ vi.mock('@inertiajs/react', () => ({
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
 interface Sent {
+    repeat_key: string;
     save: boolean;
     blanks: Blanks;
 }
@@ -38,15 +38,20 @@ const READY = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
 const RECEIPT = { id: 'receipt-1', records: [{ type: 'shop', id: 'shop-1' }], created_at: SAVED_AT };
 
 let sent: Sent[];
-let replies: Array<object | 'lost'>;
+let replies: Array<object | 'lost' | 'signed out'>;
 let becomesVisible: () => void;
 let phone: Map<string, string>;
+/** What the address of the day answers. */
+let dayOfTheBusiness: () => Response;
 
 beforeEach(() => {
     vi.useFakeTimers();
     sent = [];
     replies = [];
     phone = new Map();
+    dayOfTheBusiness = () => {
+        throw new TypeError('Failed to fetch');
+    };
     page.reload.mockReset();
     vi.stubGlobal('localStorage', {
         getItem: (name: string) => phone.get(name) ?? null,
@@ -60,11 +65,16 @@ beforeEach(() => {
         addEventListener: (_name: string, listener: () => void) => (becomesVisible = listener),
         removeEventListener: () => {},
     });
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        if (url === '/w/carinderia/today') {
+            expect(init).toMatchObject({ headers: { Accept: 'application/json' }, redirect: 'error' });
+            return dayOfTheBusiness();
+        }
         sent.push(JSON.parse(init.body as string) as Sent);
         const reply = replies.shift();
         if (!reply) throw new Error('One request too many');
         if (reply === 'lost') throw new TypeError('Failed to fetch');
+        if (reply === 'signed out') return new Response('{}', { status: 401 });
         return new Response(JSON.stringify(reply));
     });
 });
@@ -78,10 +88,9 @@ type Mounted = ReturnType<typeof mount>;
 
 /** The server draws the page with these props when it is asked again. */
 function loadsNext(mounted: Mounted, next: ReactElement<Record<string, unknown>>) {
-    page.reload.mockImplementationOnce(({ onSuccess, onFinish }) => {
+    page.reload.mockImplementationOnce(({ onSuccess }) => {
         mounted.rerender(next);
         onSuccess?.({ props: next.props });
-        onFinish?.();
     });
 }
 
@@ -90,7 +99,7 @@ async function look(...next: Array<object | 'lost'>) {
     await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
 }
 
-async function save(mounted: Mounted, ...next: Array<object | 'lost'>) {
+async function save(mounted: Mounted, ...next: typeof replies) {
     replies.push(...next);
     const submit = mounted.find((props) => 'onSubmit' in props).onSubmit as (event: object) => void;
     submit({ preventDefault: () => {} });
@@ -125,12 +134,16 @@ const CARWASH: LoadedShop = {
 };
 const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave shops={shops} people={[{ id: '1', name: 'Jen' }]} />;
 
+const valueOf = (mounted: Mounted, id: string) => mounted.find((props) => props.id === id).value;
+const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in props).disabled;
+const dayIs = (today: string) => () => new Response(JSON.stringify({ today }));
+
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
-    loadsNext(mounted, <TodayShow {...TODAY} today="2027-01-19" />);
+    dayOfTheBusiness = dayIs('2027-01-19');
     becomesVisible();
-    expect(page.reload.mock.lastCall?.[0].only).toEqual(['today']);
-    expect(mounted.find((props) => props.id === 'day').value).toBe('2027-01-19');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-19');
 
     mounted.change('amount', '90');
     await look(READY);
@@ -138,10 +151,44 @@ it('the day is the one of the business when the page is seen again, and on the n
     await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', day: '2027-01-19' } } });
     expect(mounted.text()).toContain('₱90.00');
 
-    loadsNext(mounted, <TodayShow {...TODAY} today="2027-01-20" />);
+    dayOfTheBusiness = dayIs('2027-01-20');
     mounted.click('Add a cost');
-    expect(mounted.find((props) => props.id === 'day').value).toBe('2027-01-20');
-    expect(mounted.find((props) => props.id === 'amount').value).toBe('');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-20');
+    expect(valueOf(mounted, 'amount')).toBe('');
+    expect(page.reload).not.toHaveBeenCalled();
+});
+
+it.each<[string, () => Response]>([
+    [
+        'no connection',
+        () => {
+            throw new TypeError('Failed to fetch');
+        },
+    ],
+    ['401', () => new Response('{"message":"Unauthenticated."}', { status: 401 })],
+    ['500', () => new Response('{"today":"2027-01-19"}', { status: 500 })],
+    ['a page of the network', () => new Response('<html>')],
+    ['no day', () => new Response('null')],
+])('asking for the day never leaves the card: %s', async (_name, answer) => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '90');
+    await look(READY);
+    dayOfTheBusiness = answer;
+    becomesVisible();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'amount')).toBe('90');
+    expect(valueOf(mounted, 'day')).toBe('2027-01-18');
+    expect(page.reload).not.toHaveBeenCalled();
+
+    await save(mounted, 'signed out');
+    expect(mounted.text()).toContain('You are signed out. Your numbers are kept.');
+    expect(valueOf(mounted, 'amount')).toBe('90');
+
+    await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', day: '2027-01-18' } } });
+    mounted.click('Add a cost');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'amount')).toBe('');
 });
 
 it.each([
@@ -173,12 +220,46 @@ it('a kept person who does not close the shop any more is empty', async () => {
     expect(sent.at(-1)?.blanks.who_closes).toBe('');
 });
 
-it('a new shop whose answer was lost is renamed, and not made twice', async () => {
-    const mounted = mount(shopPage());
-    mounted.change('name', 'Carwsh');
-    await look({ ...READY, shop_now: null });
-    await save(mounted, 'lost');
+it('a new shop whose answer was lost locks the card, and the next one is another shop', async () => {
+    const mounted = mount(shopPage({ ...CARWASH, shop: 'shop-0', name: 'The Carinderia' }));
+    const chip = (name: string) =>
+        mounted.find((props) => {
+            const label = props.children;
+            return Array.isArray(label) && label[1] === name;
+        }).children as Array<{ props: { checked: boolean; onChange: () => void } }>;
+    chip('New shop')[0].props.onChange();
     mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: null });
+    expect(isReadOnly(mounted)).toBe(false);
+    await save(mounted, 'lost');
+    const saved = sent.at(-1);
+
+    expect(isReadOnly(mounted)).toBe(true);
+    expect(mounted.text()).toContain('No answer yet. Save again.');
+    chip('The Carinderia')[0].props.onChange();
+    chip('New shop')[0].props.onChange();
+    mounted.change('name', 'Bakery');
+    expect(valueOf(mounted, 'name')).toBe('Carwash');
+
+    const { updated_at: _, ...blanks } = { ...CARWASH, name: 'Carwash' };
+    await save(mounted, { answer: 'already_done', receipt: { ...RECEIPT, blanks } });
+    expect(sent.at(-1)).toEqual(saved);
+    loadsNext(mounted, shopPage({ ...CARWASH, name: 'Carwash' }));
+    mounted.click('Shops');
+    expect(isReadOnly(mounted)).toBe(false);
+    chip('New shop')[0].props.onChange();
+    expect(valueOf(mounted, 'name')).toBe('');
+    mounted.change('name', 'Bakery');
+    await look({ ...READY, shop_now: null });
+    await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { ...blanks, name: 'Bakery' } } });
+    expect(sent.at(-1)).toMatchObject({ save: true, blanks: { shop: '', name: 'Bakery' } });
+    expect(sent.at(-1)?.repeat_key).not.toBe(saved?.repeat_key);
+});
+
+it('a shop that was saved with other values is corrected, and not made twice', async () => {
+    const mounted = mount(shopPage());
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: null });
     const { updated_at: _, ...saved } = CARWASH;
     const why = 'This was saved before, with other values. Nothing was changed.';
     await save(mounted, { answer: 'refused', why, receipt: { ...RECEIPT, blanks: saved } });

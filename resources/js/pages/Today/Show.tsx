@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Link, router, usePage } from '@inertiajs/react';
+import { useEffect, useState } from 'react';
+import { Link, usePage } from '@inertiajs/react';
 import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
 import { BIG_BUTTON } from '@/components/act/QuestionCard';
 import { SaveCard } from '@/components/act/SaveCard';
@@ -9,6 +9,9 @@ import { useCard } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
+
+/** How long the next card waits for the day. Without an answer it starts with the day that the page has. */
+export const DAY_WAIT_MS = 5_000;
 
 interface Named {
     id: string;
@@ -60,9 +63,47 @@ export default function TodayShow(props: TodayShowProps) {
     );
 }
 
+/**
+ * The day of the business, also when the page stays open past midnight.
+ *
+ * Decided: the page asks with a plain request and leaves every failure alone, because a visit to a page without a session
+ * would leave the card. The price is that the day stays the old one until the server answers.
+ */
+function useDay(today: string) {
+    const { workspace } = usePage<SharedProps>().props;
+    const [day, setDay] = useState(today);
+    const url = workspacePath(workspace?.slug ?? '', '/today');
+    const askForTheDay = async () => {
+        try {
+            const response = await fetch(url, {
+                headers: { Accept: 'application/json' },
+                // The browser would show a kept answer as the page.
+                cache: 'no-store',
+                redirect: 'error',
+                signal: AbortSignal.timeout(DAY_WAIT_MS),
+            });
+            const answer = (await response.json()) as { today?: unknown } | null;
+            if (response.ok && typeof answer?.today === 'string') setDay(answer.today);
+        } catch {
+            // The card goes on with the day that it has.
+        }
+    };
+
+    useEffect(() => {
+        const askWhenSeen = () => {
+            if (document.visibilityState === 'visible') void askForTheDay();
+        };
+        document.addEventListener('visibilitychange', askWhenSeen);
+        return () => document.removeEventListener('visibilitychange', askWhenSeen);
+    }, []);
+
+    return { day, askForTheDay };
+}
+
 function AddCost({ today, shops, people }: TodayShowProps) {
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
+    const { day, askForTheDay } = useDay(today);
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
     const empty = {
         amount: '',
@@ -70,13 +111,13 @@ function AddCost({ today, shops, people }: TodayShowProps) {
         shop: onlyShop?.id ?? '',
         paid_from: onlyShop?.drawer_id ?? '',
         who_got_it: '',
-        day: today,
+        day,
     };
     const card = useCard(
         'cost.save',
         { blanks: empty, filledFrom: '' },
         {
-            follows: { day: today },
+            follows: { day },
             choices: (blanks) => ({
                 shop: shops.map(({ id }) => id),
                 paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],
@@ -85,15 +126,6 @@ function AddCost({ today, shops, people }: TodayShowProps) {
         },
     );
     const { blanks, says } = card.view;
-
-    // The page can stay open past midnight.
-    useEffect(() => {
-        const askForTheDay = () => {
-            if (document.visibilityState === 'visible') router.reload({ only: ['today'] });
-        };
-        document.addEventListener('visibilitychange', askForTheDay);
-        return () => document.removeEventListener('visibilitychange', askForTheDay);
-    }, []);
 
     if (says?.kind === 'saved') {
         const saved = says.receipt.blanks;
@@ -108,12 +140,7 @@ function AddCost({ today, shops, people }: TodayShowProps) {
                     .join(' · ')}
                 hasUndo
                 nextLabel={t('Add a cost')}
-                onNext={() =>
-                    router.reload({
-                        only: ['today'],
-                        onFinish: () => card.act.next({ blanks: empty, filledFrom: '' }),
-                    })
-                }
+                onNext={() => void askForTheDay().then(() => card.act.next({ blanks: empty, filledFrom: '' }))}
             />
         );
     }

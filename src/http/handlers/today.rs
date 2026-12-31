@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use laravel::db;
-use laravel::http::Request;
+use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::inertia::{Inertia, Page, props};
 use laravel::lang;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::json;
 
 use crate::accounting::date_in_timezone;
 use crate::actions::Action;
@@ -49,9 +50,13 @@ struct LoadedShop {
     who_closes: String,
 }
 
-/// The card "Add a cost".
-pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Page> {
+/// The card "Add a cost". A page that is open already asks for JSON, and gets only the day.
+pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
+    let today = date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone);
+    if request.wants_json() {
+        return Ok(Json(json!({ "today": today })).into_response());
+    }
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         let people: Vec<Named<Uuid>> = db::query!(
@@ -73,12 +78,13 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Page> {
                 realtime => realtime,
                 canSave => Action::CostSave.listed().who.includes(role),
                 canSetUpShops => Action::ShopSave.listed().who.includes(role),
-                today => date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone),
+                today => today,
                 shops => shops,
                 people => people,
             },
         )
-        .with_view_data("page_language", lang::locale()))
+        .with_view_data("page_language", lang::locale())
+        .into_response())
 }
 
 /// The card of a shop.

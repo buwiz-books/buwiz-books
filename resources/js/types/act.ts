@@ -86,6 +86,8 @@ export interface ActView {
     blanks: Blanks;
     /** A press is on its way. */
     busy: boolean;
+    /** The answer to a save is missing, so nothing on the card can change. */
+    isLocked: boolean;
     /** What the door showed for exactly these blanks. */
     shown: Shown | null;
     says: Says | null;

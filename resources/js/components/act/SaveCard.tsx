@@ -33,9 +33,11 @@ export function SaveCard({
             }}
             className={CARD}
         >
-            {children}
+            <fieldset disabled={view.isLocked} className="min-w-0 space-y-5">
+                {children}
+            </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
-            <Note says={view.says} />
+            <Note says={view.says} isLocked={view.isLocked} />
             {view.says?.kind === 'question' ? (
                 <QuestionCard card={card} question={view.says.question} />
             ) : view.says?.kind === 'changed' ? (
@@ -44,7 +46,7 @@ export function SaveCard({
                 </button>
             ) : (
                 <button type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
-                    {view.busy ? t('One moment…') : t('Save')}
+                    {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
                 </button>
             )}
         </form>

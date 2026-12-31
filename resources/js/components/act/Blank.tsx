@@ -4,14 +4,14 @@ import type { Card } from '@/lib/act';
 
 const LABEL = 'mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-300';
 const BOX =
-    'min-h-12 w-full rounded-xl border bg-white px-3.5 text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/25 focus:outline-none dark:bg-slate-950 dark:text-slate-100 dark:scheme-dark';
+    'min-h-12 w-full rounded-xl border bg-white px-3.5 text-slate-900 focus:border-[#2a9d8f] focus:ring-2 focus:ring-[#2a9d8f]/25 focus:outline-none disabled:bg-slate-100 disabled:opacity-100 dark:bg-slate-950 dark:text-slate-100 dark:scheme-dark dark:disabled:bg-slate-800';
 const EDGE = 'border-slate-300 dark:border-slate-700';
 const EDGE_WRONG = 'border-red-500 dark:border-red-400';
 const PICKED =
     'has-checked:border-[var(--color-app-action-primary)] has-checked:bg-[var(--color-app-action-primary)] has-checked:text-white dark:has-checked:border-[var(--color-app-action-primary)] dark:has-checked:bg-[var(--color-app-action-primary)]';
-export const CHIP = `relative flex min-h-11 cursor-pointer items-center justify-center rounded-xl border bg-white px-4 text-base font-medium text-slate-800 has-focus-visible:ring-2 has-focus-visible:ring-[#2a9d8f] has-focus-visible:ring-offset-2 dark:bg-slate-950 dark:text-slate-100 dark:has-focus-visible:ring-offset-slate-900 ${PICKED}`;
+export const CHIP = `relative flex min-h-11 cursor-pointer items-center justify-center rounded-xl border bg-white px-4 text-base font-medium text-slate-800 has-focus-visible:ring-2 has-focus-visible:ring-[#2a9d8f] has-focus-visible:ring-offset-2 has-disabled:cursor-default has-disabled:not-has-checked:bg-slate-100 dark:bg-slate-950 dark:text-slate-100 dark:has-focus-visible:ring-offset-slate-900 dark:has-disabled:not-has-checked:bg-slate-800 ${PICKED}`;
 /** The browser's own box lies unseen over the whole chip, so it takes the tap and the keyboard. */
-export const CHIP_INPUT = 'absolute inset-0 m-0 size-full cursor-pointer opacity-0';
+export const CHIP_INPUT = 'absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default';
 
 interface BlankProps {
     card: Card;

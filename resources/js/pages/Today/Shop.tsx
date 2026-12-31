@@ -115,10 +115,7 @@ function EditShop({ shops, people }: TodayShopProps) {
                                 type="radio"
                                 name="shop"
                                 checked={blanks.shop === shop.shop}
-                                onChange={() => {
-                                    const { blanks, filledFrom } = fillingOf(shop);
-                                    card.act.change(blanks, filledFrom);
-                                }}
+                                onChange={() => card.act.load(fillingOf(shop))}
                                 className={CHIP_INPUT}
                             />
                             {shop.shop ? shop.name : t('New shop')}

@@ -62,6 +62,40 @@ async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::
 }
 
 #[laravel::test]
+async fn an_open_page_gets_only_the_day_of_the_business(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let url = "/w/carinderia/today";
+    let ws_id = jen.id;
+    // At noon in Manila it is still the day before in Pago Pago.
+    let mut days = Vec::new();
+    for timezone in ["Asia/Manila", "Pacific/Pago_Pago"] {
+        db::query!("UPDATE workspaces SET timezone = {timezone} WHERE id = {ws_id}")
+            .update()
+            .await?;
+        let page = jen.card_page(&jen.owner, "today").await?;
+        let day = app
+            .get(url)
+            .acting_as(&jen.owner)
+            .header("Accept", "application/json")
+            .await;
+        day.assert_status(200);
+        assert_eq!(day.json(), json!({ "today": page["today"] }));
+        days.push(page["today"].clone());
+    }
+    assert_ne!(days[0], days[1]);
+
+    let stranger = person("stranger@example.com").await?;
+    let json = ("Accept", "application/json");
+    app.get(url).header(json.0, json.1).await.assert_status(401);
+    app.get(url)
+        .acting_as(&stranger)
+        .header(json.0, json.1)
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_open_places_of_this_business_are_offered(app: Application) -> laravel::Result<()> {
     let (jen, carinderia) = Business::with_shop(&app, "carinderia").await?;
     let night_food = jen.save_shop("shop-key-2", shop("Night Food")).await;

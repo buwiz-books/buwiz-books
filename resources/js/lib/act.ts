@@ -40,6 +40,9 @@ interface Kept extends Filling {
     key: string;
     answers: Answers;
     picked: string[];
+    /** Of a save without an answer: the card comes back locked, with what the same request needs. */
+    isLocked: boolean;
+    shown: Shown | null;
 }
 
 export interface ActOptions {
@@ -59,6 +62,9 @@ export interface ActOptions {
  *
  * Decided: the key and the numbers stay on the phone from the first press until the door shows the receipt of that key,
  * because only then is it known what was saved. The price is that a card that was left open is there again next time.
+ *
+ * Decided: while the answer to a save is missing, the card is locked and offers only the same request again, because
+ * other blanks under its key would hide what was saved. The price is that without a connection no other card can start.
  */
 export class Act {
     view: ActView;
@@ -69,8 +75,6 @@ export class Act {
     /** The blanks that the person changed. */
     private picked: string[] = [];
     private offered: Offered = {};
-    /** A save went out, and the door has not said yet what became of it. */
-    private isWaiting = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
     private timer: ReturnType<typeof setTimeout> | undefined;
@@ -80,7 +84,7 @@ export class Act {
         this.options = options;
         this.key = options.ownKey ?? `card-${randomKey()}`;
         this.filledFrom = options.filledFrom ?? '';
-        this.view = { blanks: options.blanks, busy: false, shown: null, says: null };
+        this.view = { blanks: options.blanks, busy: false, isLocked: false, shown: null, says: null };
     }
 
     /** Brings back what was kept, and looks what became of it. */
@@ -92,8 +96,8 @@ export class Act {
             this.answers = kept.answers;
             this.filledFrom = kept.filledFrom;
             this.picked = kept.picked;
-            this.isWaiting = true;
-            this.set({ blanks: kept.blanks, says: { kind: 'no_answer' } });
+            const { blanks, isLocked, shown } = kept;
+            this.set({ blanks, isLocked, shown, says: isLocked ? { kind: 'no_answer' } : null });
         }
         if (kept || this.options.ownKey) void this.send('look');
     }
@@ -105,17 +109,12 @@ export class Act {
         this.show = () => {};
     }
 
-    /** With `filledFrom` the card becomes the one of another shop. */
-    change(blanks: Blanks, filledFrom?: string) {
-        if (this.view.busy) return;
+    change(blanks: Blanks) {
+        if (this.view.busy || this.view.isLocked) return;
         this.picked = [...new Set([...this.picked, ...Object.keys(blanks)])];
         const all = { ...this.view.blanks, ...blanks };
-        if (this.view.says?.kind === 'changed' && filledFrom === undefined) {
-            this.set({ blanks: all });
-            return;
-        }
-        this.filledFrom = filledFrom ?? this.filledFrom;
-        this.refill(all);
+        if (this.view.says?.kind === 'changed') this.set({ blanks: all });
+        else this.refill(all);
     }
 
     /** Takes over what the page has now. */
@@ -124,10 +123,11 @@ export class Act {
         this.catchUp();
     }
 
-    /** Fills the card with a shop as it is now. Nothing that was typed stays, on the card or on the phone. */
+    /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
     load({ blanks, filledFrom }: Filling) {
+        if (this.view.busy || this.view.isLocked) return;
         this.forget();
-        this.isWaiting = false;
+        this.key = `card-${randomKey()}`;
         this.picked = [];
         this.filledFrom = filledFrom;
         this.refill(blanks);
@@ -141,7 +141,8 @@ export class Act {
         const kind = this.view.says?.kind;
         if (this.view.busy || kind === 'saved' || kind === 'changed') return;
         clearTimeout(this.timer);
-        this.keep();
+        // A reload before the answer finds the card locked, when this press saves.
+        this.keep(this.view.shown !== null);
         this.set({ busy: true, says: null });
         await this.send('press');
     }
@@ -197,13 +198,9 @@ export class Act {
         this.timer = setTimeout(() => void this.send('look'), LOOK_AFTER_MS);
     }
 
-    /**
-     * Decided: while the answer to a save is missing, the card keeps what it sent, because other blanks under the same
-     * key would hide that it was saved. The price is that a day or a choice that is over goes only with the next answer.
-     */
     private catchUp() {
-        const { blanks, busy, says } = this.view;
-        if (this.isWaiting || busy || says?.kind === 'saved' || says?.kind === 'changed') return;
+        const { blanks, busy, isLocked, says } = this.view;
+        if (isLocked || busy || says?.kind === 'saved' || says?.kind === 'changed') return;
         const now = asOffered(blanks, this.offered, this.picked);
         if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill(now);
     }
@@ -211,7 +208,6 @@ export class Act {
     private async send(why: 'look' | 'press') {
         const mine = ++this.newest;
         const seenHash = why === 'press' ? this.view.shown?.seen_hash : undefined;
-        this.isWaiting ||= seenHash !== undefined;
         const outcome = await knock(this.options.url, {
             action: this.options.action,
             version: 1,
@@ -222,9 +218,16 @@ export class Act {
             answers: this.answers,
         });
         if (mine !== this.newest) return;
-        this.isWaiting &&= !isOfTheDoor(outcome);
+        if (seenHash !== undefined || this.view.isLocked) this.lock(outcome, seenHash !== undefined);
         this.take(outcome, why === 'press');
         this.catchUp();
+    }
+
+    /** Locks the card when the answer to a save is missing, and opens it when it is known what was saved. */
+    private lock(outcome: Outcome, isSave: boolean) {
+        const isLocked = this.view.isLocked ? !isAfterTheReceipt(outcome, isSave) : outcome.answer === 'none';
+        this.set({ isLocked });
+        if (this.kept()?.key === this.key) this.keep(isLocked);
     }
 
     /**
@@ -234,6 +237,7 @@ export class Act {
     private take(outcome: Outcome, isPressed: boolean) {
         switch (outcome.answer) {
             case 'ready':
+                if (this.view.isLocked) return;
                 if (this.isChanged(outcome)) return this.changed();
                 this.set({ busy: false, shown: outcome, says: isPressed ? { kind: 'check' } : this.view.says });
                 return;
@@ -250,7 +254,9 @@ export class Act {
                 }
                 return;
             case 'needs_blank':
-                if (isPressed) {
+                if (isPressed && this.view.isLocked) {
+                    this.set({ busy: false, says: { kind: 'no_answer' } });
+                } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'needs_blank', blanks: outcome.blanks } });
                 }
                 return;
@@ -301,10 +307,11 @@ export class Act {
         this.show(this.view);
     }
 
-    private keep() {
+    private keep(isLocked: boolean) {
         const { keepAs } = this.options;
         const { key, answers, filledFrom, picked } = this;
-        const kept: Kept = { key, blanks: this.view.blanks, answers, filledFrom, picked };
+        const { blanks, shown } = this.view;
+        const kept: Kept = { key, blanks, answers, filledFrom, picked, isLocked, shown: isLocked ? shown : null };
         if (keepAs) phoneStorage.set(keepAs, kept);
     }
 
@@ -324,17 +331,22 @@ function asOffered(blanks: Blanks, { follows = {}, choices }: Offered, picked: s
     return now;
 }
 
-/** Whether the door itself answered, so that it is known what became of the save. */
-function isOfTheDoor({ answer }: Outcome): boolean {
-    switch (answer) {
-        case 'ready':
+/**
+ * Whether the door gave this answer after it looked for the receipt of the key, so that it is known what was saved. A
+ * look does not wait for a save that is still on its way: only the receipt itself counts there.
+ */
+function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
+    switch (outcome.answer) {
         case 'done':
         case 'already_done':
         case 'already_taken_back':
-        case 'needs_blank':
-        case 'question':
-        case 'refused':
             return true;
+        case 'refused':
+            return isSave || outcome.receipt !== undefined;
+        case 'question':
+            return isSave;
+        case 'ready':
+        case 'needs_blank':
         case 'none':
         case 'signed_out':
         case 'stopped':
@@ -370,11 +382,16 @@ async function knock(url: string, body: object): Promise<Outcome> {
     const answer: unknown = await response.json().catch(() => null);
     // The sign-in page of a public network answers 200 too.
     if (response.status === 200) return isAnswer(answer) ? answer : { answer: 'none' };
-    if (response.status === 401) return { answer: 'signed_out' };
+    if (response.status === 401 || isWithoutSession(response)) return { answer: 'signed_out' };
     if (response.status >= 400 && response.status < 500) {
         return { answer: 'stopped', why: (answer as { message?: string } | null)?.message ?? null };
     }
     return { answer: 'none' };
+}
+
+/** The token of the page is gone together with its session. */
+function isWithoutSession({ status, headers }: Response): boolean {
+    return status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch';
 }
 
 function isAnswer(value: unknown): value is Answer {

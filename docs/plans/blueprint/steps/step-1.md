@@ -429,7 +429,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
 
-**Routes.** GET /w/{slug}/today. GET /w/{slug}/shop.
+**Routes.** GET /w/{slug}/today, which gives only the day to a request for JSON. GET /w/{slug}/shop.
 
 **What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, and the phone keeps the key and the numbers exactly until a receipt of that key is on the card.
 
@@ -443,28 +443,30 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | question another_one, closed_month | The question. Yes looks again with the answer, No goes back. | kept, with the answer |
 | question look_again | The question and the new lines. Its Save saves these. | kept |
 | refused | The sentence of the door | kept |
-| No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Your numbers are kept. Press again." | kept |
-| 401 | "You are signed out. Your numbers are kept." and Sign in | kept |
-| 403, 409, 422 | The sentence of the server | kept |
+| No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Save again.", and the card is locked. After a press that only looked: "No answer yet. Your numbers are kept. Press again.", and the card is open. | kept |
+| 401, or 403 with `X-CSRF-Error: token-mismatch` | "You are signed out. Your numbers are kept." and Sign in | kept |
+| Every other 403, 409, 422 | The sentence of the server | kept |
 
 What a card does when something around it changes. Each row has its test in `act.test`, `cards.test` or `Today.test`.
 
 | When | The card | Key and numbers on the phone |
 |---|---|---|
-| A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after a lost answer and after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
-| The business has a new day (the page asks when it is seen again, and before the next card) | A day that nobody touched becomes the new one. A day that the person picked stays. | kept |
-| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save | dropped when it is loaded again. The key was never saved, so it stays. |
+| A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
+| The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
+| The business has a new day (the page asks when it is seen again, and before the next card) | A day that nobody touched becomes the new one. A day that the person picked stays. The question is a plain request for JSON: when it fails, also without a session, the card stays as it is. | kept |
+| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save | dropped when it is loaded again, with a new key |
 | A person, a place or a shop is not offered any more | That choice is empty, and nothing is said. | kept, without the choice |
-| The answer to a save is still missing | The day and the choices stay as they were sent, until the door answers. | kept |
+| The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The one thing offered is the same request again: "No answer yet. Save again." | kept, with the lock |
+| A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |
 | The page is on plain http | The key comes from `crypto.getRandomValues`. | kept |
 | The storage of the phone is full or blocked | Works as always. | only in memory, so a reload forgets them |
 | An amount has more digits than the currency | Every digit that is not zero shows: 90.555, 0.001, 90.00. | kept |
 
 - The shop of a shop card is what the card is about and no choice, so it is never emptied: the door says when it is closed.
-
+- Without a connection nobody can start another card of the same kind before the first one has its answer.
 - A press saves only what the door showed for exactly these blanks. The card looks by itself when the person stops typing, so one press is the rule and a fast thumb presses twice.
 - A look without a press shows only what is ready or saved. A number that is half typed is no mistake yet.
-- The phone keeps a card from its first press. After a reload the card looks with the same key: a save that landed comes back as the saved card.
+- The phone keeps a card from its first press. After a reload the card looks with the same key: a save that landed comes back as the saved card, and else a locked card stays locked.
 - A second press on the way sends nothing.
 - The key of an Undo is the ID of the receipt, so the phone keeps nothing for it. A shop has no Undo.
 - A place is offered for a shop only when `cost.save` takes it. `tests/support/act_page.rs` asks the door about every place each time a test opens the page.
@@ -475,6 +477,8 @@ What a card does when something around it changes. Each row has its test in `act
 - `act.test: a reload before the answer sends the same key`. `act.test: a new key comes only after done`. `act.test: a double tap sends one request`.
 - `cards.test: the server's amount is shown`: 90.00 from the receipt, also when the box says 95.
 - `cards.test: a refused save keeps what was typed`.
+- `act.test: a locked card sends the same request again`: every answer, and which of them opens the card.
+- `act_page::an_open_page_gets_only_the_day_of_the_business`.
 - `act_page::the_page_opens_for_a_person_who_may_book`: a bookkeeper and a viewer see no Save.
 - `act_page::only_open_places_of_this_business_are_offered`.
 - `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `practice_stays_practice`: the settings can not change it.
