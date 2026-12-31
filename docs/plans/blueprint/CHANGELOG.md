@@ -5,7 +5,7 @@ Newest first. One line for each change: what changed, in which file, and why. A 
 ## 2026-12-31
 
 - **A fix or an Undo takes the old entry back in full and posts the new one in full** (BP-38), in [engine.md](engine.md#9-undo-and-fixing), [spec.md](spec.md), [example.md](example.md) and [steps/step-1.md](steps/step-1.md). So a fix lands on the right day and month, the tax summary nets it, and a bank file finds it.
-- **Bank matching decides for each line, not for the whole entry** (BP-39), in [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards). So a bank check of a closed month keeps its matches after a fix, and a transfer follows the check of each bank account.
+- **Bank matching decides for each line, not for the whole entry** (BP-39), in [steps/step-1.md](steps/step-1.md#3-the-journal-is-ready-for-cards). A new line with the same amount and date stands in for the old one. Lines that cancel on one day are left out. So a bank check keeps its matches after a fix in a closed month, and a transfer follows the check of each bank account.
 
 ## 2026-12-25
 

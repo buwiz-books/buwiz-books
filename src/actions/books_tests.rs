@@ -13,7 +13,7 @@ use crate::accounting::bank_reference::{RepeatCandidate, find_possible_duplicate
 use crate::accounting::journal::DoorLine;
 use crate::accounting::{
     AccountService, CoaPreset, CreateFinancialAccountInput, CreateReconciliationInput, FinancialAccountService,
-    PeriodCloseService, ReconciliationService, StatementLineInput, TaxExportService, apply_coa_preset,
+    JournalService, PeriodCloseService, ReconciliationService, StatementLineInput, TaxExportService, apply_coa_preset,
 };
 use crate::models::{User, WorkspaceRole};
 use crate::tenancy::with_workspace_context;
@@ -781,6 +781,90 @@ async fn a_match_of_a_closed_month_stays_when_only_the_cost_changes(app: Applica
         assert_eq!(books.offered(&app, next).await?, Vec::<String>::new());
         assert_eq!(books.open_sum(next).await?, amount("0"));
     }
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn a_match_stays_on_the_day_that_the_bank_shows(app: Application) -> laravel::Result<()> {
+    app.travel_to("2027-02-10T04:00:00Z".parse::<Timestamp>()?);
+    let books = Carinderia::open("2027-01-20").await?;
+    let owner = books.owner;
+    let saved = books.save(1, vec![books.between(COSTS, BANK, "1500").await?]).await?[0];
+    let check = books.bank_check_of(BANK, ["2027-01-15", "2027-02-14"], "-1500").await?;
+    books.match_bank(&check, saved).await?;
+    books
+        .run(async |id| PeriodCloseService::close_period(id, day("2027-01-31"), owner).await)
+        .await?;
+
+    let fixed = books.save(2, vec![books.between(RENT, BANK, "1500").await?]).await?;
+    let line = books.bank_line(saved).await?;
+    assert_eq!(books.matched(&check).await?, [line]);
+    assert_eq!(books.offered(&app, check.id).await?, [line.to_string()]);
+    assert_eq!(books.open_sum(check.id).await?, amount("0"));
+    for entry in fixed {
+        let refused = books.match_bank(&check, entry).await.expect_err("it is left out");
+        assert!(refused.to_string().contains("This entry was corrected"), "{refused}");
+    }
+    assert_eq!(books.matched(&check).await?, [line]);
+    Ok(())
+}
+
+#[laravel::test(app = crate::testing::create)]
+async fn equal_lines_follow_the_bank_check_of_each(app: Application) -> laravel::Result<()> {
+    let books = Carinderia::open("2027-01-18").await?;
+    let (id, owner, shop) = (books.id, books.owner, str::uuid());
+    db::query!(
+        "INSERT INTO dimensions (id, workspace_id, dimension_type, code, name)
+         VALUES ({shop}, {id}, 'location', 'SHOP', 'Shop')"
+    )
+    .insert()
+    .await?;
+    let two_payments = async |account: &str| {
+        laravel::Result::<Part>::Ok(Part {
+            name: "cost".into(),
+            lines: vec![
+                books.line(account, "200", None).await?,
+                books.line(BANK, "-100", None).await?,
+                books.line(BANK, "-100", Some(shop)).await?,
+            ],
+        })
+    };
+    let bank_lines = async |entry: Uuid| {
+        books
+            .run(async |id| {
+                let entry = JournalService::get_journal(id, entry).await?;
+                Ok([entry.lines[1].id, entry.lines[2].id])
+            })
+            .await
+    };
+    let saved = books.save(1, vec![two_payments(COSTS).await?]).await?[0];
+    let [first, second] = bank_lines(saved).await?;
+    let finished = books.bank_check("-100").await?;
+    let february = books.check_after(&finished, FEBRUARY).await?;
+    books
+        .run(async |id| {
+            ReconciliationService::match_statement_line(id, owner, finished.id, finished.line, vec![first]).await?;
+            let line = StatementLineInput {
+                transaction_date: day("2027-02-01"),
+                description: "Rice".into(),
+                reference: None,
+                amount: amount("-100"),
+                external_id: None,
+                bbox: None,
+                page: None,
+            };
+            let line = ReconciliationService::add_statement_lines(id, february, vec![line]).await?[0].id;
+            ReconciliationService::match_statement_line(id, owner, february, line, vec![second]).await?;
+            Ok(())
+        })
+        .await?;
+    books.finish(&finished).await?;
+
+    let fixed = books.save(2, vec![two_payments(RENT).await?]).await?[1];
+    let [_, moved] = bank_lines(fixed).await?;
+    assert_eq!(books.matched(&finished).await?, [first]);
+    assert_eq!(books.offered(&app, february).await?, [moved.to_string()]);
+    assert_eq!(books.open_sum(february).await?, amount("0"));
     Ok(())
 }
 

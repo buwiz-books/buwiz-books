@@ -84,8 +84,9 @@ impl Books {
 
 /// Makes the books show exactly `parts` for this version of the record, and returns the entries that it posted. A part
 /// that is the same on the same day posts nothing. A part that changed is taken back in full, and then posted again in
-/// full. A part that is not in `parts` is only taken back. A bank match goes along when the new entry has the same amount
-/// on the same account. It stays where it is in a finished bank check, or when the take-back has a later date.
+/// full. A part that is not in `parts` is only taken back. When the take-back has the date of the old entry, its bank
+/// match goes along to a new line with the same amount on the same account, or is removed when there is none. When the
+/// take-back has a later date, the match stays where it is, and so it does in a finished bank check.
 ///
 /// The caller holds the record, so that no other save of it runs, and writes the receipt `receipt_id` in the same
 /// transaction.
@@ -130,12 +131,14 @@ pub(crate) async fn show(
         }
 
         standing.dedup_by_key(|line| line.journal_id);
-        let mut taken_back_entries = Vec::new();
+        let mut taken_back_on_their_day = Vec::new();
         let replaces = standing.first().map(|line| line.journal_id);
         for entry in standing {
             let (entry_date, tax_day) = books.days(entry.entry_date, entry.counts_on())?;
             let old = JournalService::get_journal(workspace_id, entry.journal_id).await?;
-            taken_back_entries.push((old, entry_date > entry.entry_date));
+            if entry_date == entry.entry_date {
+                taken_back_on_their_day.push(old);
+            }
             let taken_back = JournalService::take_back_door_entry(
                 workspace_id,
                 actor_user_id,
@@ -162,15 +165,9 @@ pub(crate) async fn show(
             posted.push((entry.header.id, name, false));
             new_entry = Some(entry);
         }
-        for (old, taken_back_later) in taken_back_entries {
-            ReconciliationService::move_or_release_matches(
-                workspace_id,
-                actor_user_id,
-                &old.lines,
-                new_entry.as_ref(),
-                taken_back_later,
-            )
-            .await?;
+        for old in taken_back_on_their_day {
+            ReconciliationService::move_or_release_matches(workspace_id, actor_user_id, &old.lines, new_entry.as_ref())
+                .await?;
         }
     }
 

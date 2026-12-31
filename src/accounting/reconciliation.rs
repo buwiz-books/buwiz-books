@@ -290,21 +290,33 @@ struct CorrectedLine {
     /// The entry before it in the correction: the one that it takes back, or the take-back of the one that it replaces.
     follows: Option<Uuid>,
     entry_date: Date,
+    /// The currency and the signed amount that the bank account counts in.
     currency_code: String,
-    debit: Decimal,
-    credit: Decimal,
-    foreign_debit: Decimal,
-    foreign_credit: Decimal,
+    amount: Decimal,
     is_matched: bool,
 }
 
 impl CorrectedLine {
-    fn cancels(&self, other: &Self) -> bool {
-        self.entry_date == other.entry_date
-            && self.currency_code == other.currency_code
-            && (&self.debit, &self.credit) == (&other.credit, &other.debit)
-            && (&self.foreign_debit, &self.foreign_credit) == (&other.foreign_credit, &other.foreign_debit)
+    fn stands_in_for(&self, old: &Self) -> bool {
+        self.entry_date == old.entry_date && self.currency_code == old.currency_code && self.amount == old.amount
     }
+
+    fn cancels(&self, other: &Self) -> bool {
+        self.currency_code == other.currency_code && self.amount == -other.amount.clone()
+    }
+
+    fn cancels_on_the_same_day(&self, other: &Self) -> bool {
+        self.entry_date == other.entry_date && self.cancels(other)
+    }
+}
+
+/// Takes the first line that fits out of `lines`.
+fn take_line<'a>(
+    lines: &mut Vec<&'a CorrectedLine>,
+    fits: impl Fn(&CorrectedLine) -> bool,
+) -> Option<&'a CorrectedLine> {
+    let position = lines.iter().position(|line| fits(line))?;
+    Some(lines.remove(position))
 }
 
 #[derive(db::FromRow)]
@@ -660,7 +672,7 @@ impl ReconciliationService {
             .await?;
             let uncleared = Self::compute_uncleared_total(
                 workspace_id,
-                fa.account_id,
+                &fa,
                 rec.statement_end_date,
                 &acct.normal_balance,
                 use_foreign.then_some(fa.currency_code.as_str()),
@@ -1169,7 +1181,7 @@ impl ReconciliationService {
         let expected_positive = statement_amount > Decimal::from(0);
         let mut matched_signed_sum = Decimal::from(0);
         let mut resolved: Vec<(Uuid, Decimal)> = Vec::with_capacity(journal_line_ids.len());
-        let left_out = Self::left_out_lines(workspace_id, fa.account_id).await?;
+        let left_out = Self::left_out_lines(workspace_id, fa.id).await?;
 
         for jl_id in &journal_line_ids {
             let jl: Option<CandidateJournalLine> = db::query!(
@@ -1374,20 +1386,18 @@ impl ReconciliationService {
     }
 
     /// Moves the matches of an entry that a card took back to the entry that the card posted instead. A statement line
-    /// whose match fits no line of it, or has no such entry, is open again, unless `keep_others`: the bank still shows
-    /// the money on the day of the original entry when its take-back has a later one. A finished reconciliation keeps
-    /// its matches. The caller holds the lock of the original entry.
+    /// whose match fits no line of it, or has no such entry, is open again. A finished reconciliation keeps its matches.
+    /// The caller holds the lock of the original entry.
     pub(crate) async fn move_or_release_matches(
         workspace_id: Uuid,
         actor_user_id: i64,
         original_lines: &[JournalLine],
         replacement: Option<&JournalWithLines>,
-        keep_others: bool,
     ) -> laravel::Result<()> {
         let matches = Self::fit_matches(workspace_id, original_lines, replacement).await?;
         let released: BTreeSet<(Uuid, Uuid)> = matches
             .iter()
-            .filter(|(_, new_line)| new_line.is_none() && !keep_others)
+            .filter(|(_, new_line)| new_line.is_none())
             .map(|(matched, _)| (matched.reconciliation_id, matched.statement_line_id))
             .collect();
         for (matched, new_line) in &matches {
@@ -1405,20 +1415,34 @@ impl ReconciliationService {
         Ok(())
     }
 
-    /// The lines of an account that no bank line can be matched to, because they come in pairs that cancel: a line of an
-    /// entry and one of its take-back, or a line of a take-back and one of the entry that is posted instead. Both lines
-    /// of a pair have the same date, and none is matched. Every other line can be matched.
-    pub(crate) async fn left_out_lines(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<HashSet<Uuid>> {
+    /// The lines on a bank account that no bank line can be matched to. For each correction the first of these holds:
+    ///
+    /// 1. The new line has the amount and the date of the old one, so it stands in for it: the old line and its
+    ///    take-back are left out, whatever the date of the take-back.
+    /// 2. The old line and its take-back have the same date: these two are left out.
+    /// 3. The take-back and the new line cancel on the same date: these two are left out.
+    ///
+    /// A matched line is never left out. Every line that is not left out can be matched.
+    pub(crate) async fn left_out_lines(
+        workspace_id: Uuid,
+        financial_account_id: Uuid,
+    ) -> laravel::Result<HashSet<Uuid>> {
         let lines: Vec<CorrectedLine> = db::query!(
             "SELECT jl.id, jh.id AS journal_id,
                     COALESCE(jh.reverses_journal_id, replaced.reversed_by_journal_id) AS follows,
-                    jh.entry_date, jl.currency_code, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit,
+                    jh.entry_date,
+                    CASE WHEN fa.currency_code <> w.functional_currency THEN jl.currency_code
+                         ELSE w.functional_currency END AS currency_code,
+                    CASE WHEN fa.currency_code <> w.functional_currency THEN jl.foreign_debit - jl.foreign_credit
+                         ELSE jl.debit - jl.credit END AS amount,
                     EXISTS (SELECT 1 FROM reconciliation_matches rm WHERE rm.journal_line_id = jl.id) AS is_matched
-             FROM journal_lines jl
+             FROM financial_accounts fa
+             INNER JOIN workspaces w ON w.id = fa.workspace_id
+             INNER JOIN journal_lines jl ON jl.workspace_id = fa.workspace_id AND jl.account_id = fa.account_id
              INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
              LEFT JOIN journal_headers replaced ON replaced.id = jh.replaces_journal_id
-             WHERE jl.workspace_id = {workspace_id}
-               AND jl.account_id = {account_id}
+             WHERE fa.workspace_id = {workspace_id}
+               AND fa.id = {financial_account_id}
                AND jh.status = 'posted'
                AND (jh.reverses_journal_id IS NOT NULL
                     OR jh.reversed_by_journal_id IS NOT NULL
@@ -1437,29 +1461,47 @@ impl ReconciliationService {
             .filter_map(|line| Some((line.follows?, line.journal_id)))
             .collect();
         let mut left_out = HashSet::new();
-        // An entry can be corrected again and again. Each line cancels one other line at most, and the oldest go first,
-        // so that the line that is left over is the one of the entry that stands.
         for (first, entry) in &entries {
             if entry[0].follows.is_some_and(|before| entries.contains_key(&before)) {
                 continue;
             }
-            let mut open: Vec<&CorrectedLine> = Vec::new();
-            let mut next = Some(*first);
-            while let Some(journal_id) = next {
-                let mut still_open = Vec::new();
-                for line in entries
-                    .get(&journal_id)
-                    .into_iter()
-                    .flatten()
-                    .filter(|line| !line.is_matched)
-                {
-                    match open.iter().position(|before| before.cancels(line)) {
-                        Some(position) => left_out.extend([open.remove(position).id, line.id]),
-                        None => still_open.push(*line),
+            // An entry can be corrected again and again. The oldest correction goes first, and a line that it leaves out
+            // has no part in the next one.
+            let mut old = entry.clone();
+            let mut next = followers.get(first);
+            while let Some(take_back) = next {
+                let new_entry = followers.get(take_back);
+                let mut back = entries[take_back].clone();
+                let mut new = new_entry.map(|id| entries[id].clone()).unwrap_or_default();
+                next = new_entry.and_then(|id| followers.get(id));
+                let mut following = new.clone();
+                old.retain(|line| !line.is_matched);
+                back.retain(|line| !line.is_matched);
+
+                old.retain(|line| {
+                    let Some(position) = back.iter().position(|back| back.cancels(line)) else {
+                        return true;
+                    };
+                    // The new line that took over the match comes before an equal one.
+                    let stands_in = take_line(&mut new, |new| new.is_matched && new.stands_in_for(line))
+                        .or_else(|| take_line(&mut new, |new| new.stands_in_for(line)));
+                    if stands_in.is_some() {
+                        left_out.extend([line.id, back.remove(position).id]);
+                    }
+                    stands_in.is_none()
+                });
+                for line in old {
+                    if let Some(back) = take_line(&mut back, |back| back.cancels_on_the_same_day(line)) {
+                        left_out.extend([line.id, back.id]);
                     }
                 }
-                open = still_open;
-                next = followers.get(&journal_id).copied();
+                for line in back {
+                    if let Some(new) = take_line(&mut new, |new| !new.is_matched && new.cancels_on_the_same_day(line)) {
+                        left_out.extend([line.id, new.id]);
+                    }
+                }
+                following.retain(|line| !left_out.contains(&line.id));
+                old = following;
             }
         }
         Ok(left_out)
@@ -1837,7 +1879,7 @@ impl ReconciliationService {
 
         let uncleared_total = Self::compute_uncleared_total(
             workspace_id,
-            fa.account_id,
+            &fa,
             rec.statement_end_date,
             &acct.normal_balance,
             use_foreign.then_some(fa.currency_code.as_str()),
@@ -2138,25 +2180,28 @@ impl ReconciliationService {
         Ok(total)
     }
 
-    /// What the lines without a match come to. The pairs of [`Self::left_out_lines`] add nothing to it.
+    /// What the lines that can still be matched come to.
     async fn compute_uncleared_total(
         workspace_id: Uuid,
-        account_id: Uuid,
+        fa: &FinancialAccount,
         as_of: Date,
         normal_balance: &str,
         foreign_currency_filter: Option<&str>,
     ) -> laravel::Result<Decimal> {
         #[derive(db::FromRow)]
         struct DebitCreditRow {
+            id: Uuid,
             debit: Decimal,
             credit: Decimal,
             foreign_debit: Decimal,
             foreign_credit: Decimal,
         }
 
+        let account_id = fa.account_id;
+        let left_out = Self::left_out_lines(workspace_id, fa.id).await?;
         let rows: Vec<DebitCreditRow> = if let Some(ccy) = foreign_currency_filter {
             db::query!(
-                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+                "SELECT jl.id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
                  FROM journal_lines jl
                  INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
                  LEFT JOIN reconciliation_matches rm ON rm.journal_line_id = jl.id
@@ -2171,7 +2216,7 @@ impl ReconciliationService {
             .await?
         } else {
             db::query!(
-                "SELECT jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
+                "SELECT jl.id, jl.debit, jl.credit, jl.foreign_debit, jl.foreign_credit
                  FROM journal_lines jl
                  INNER JOIN journal_headers jh ON jh.id = jl.journal_header_id
                  LEFT JOIN reconciliation_matches rm ON rm.journal_line_id = jl.id
@@ -2187,7 +2232,7 @@ impl ReconciliationService {
 
         let use_foreign = foreign_currency_filter.is_some();
         let mut total = Decimal::from(0);
-        for row in rows {
+        for row in rows.into_iter().filter(|row| !left_out.contains(&row.id)) {
             total += if use_foreign {
                 signed_impact(normal_balance, row.foreign_debit, row.foreign_credit)
             } else {

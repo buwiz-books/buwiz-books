@@ -536,7 +536,7 @@ pub async fn show(
             .await?
         };
 
-        let left_out = ReconciliationService::left_out_lines(ws_id, acct_id).await?;
+        let left_out = ReconciliationService::left_out_lines(ws_id, fa_id).await?;
         ledger_rows.retain(|row| !left_out.contains(&row.journal_line_id));
 
         let matched_entries: Vec<MatchedEntryRow> = db::query!(
@@ -1703,7 +1703,7 @@ async fn load_ledger_candidates_for_reconciliation(
         .await?
     };
 
-    let left_out = ReconciliationService::left_out_lines(ws_id, acct_id).await?;
+    let left_out = ReconciliationService::left_out_lines(ws_id, fa_id).await?;
     Ok(rows
         .into_iter()
         .filter(|row| !left_out.contains(&row.journal_line_id))

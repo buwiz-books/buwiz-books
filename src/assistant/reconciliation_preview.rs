@@ -511,7 +511,7 @@ async fn resolve_match_candidate(
     let expected_positive = statement_amount > Decimal::from(0);
     let mut matched_signed_sum = Decimal::from(0);
     let mut resolved_lines = Vec::with_capacity(journal_line_ids.len());
-    let left_out = ReconciliationService::left_out_lines(workspace_id, fa.account_id).await?;
+    let left_out = ReconciliationService::left_out_lines(workspace_id, fa_id).await?;
 
     for &jl_id in journal_line_ids {
         let jl: Option<CandidateJournalLineDetail> = db::query!(
