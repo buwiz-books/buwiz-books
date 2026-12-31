@@ -4,6 +4,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -467,7 +468,29 @@ impl Server {
         stand_in(&server.tools, "runuser", "shift 3\nexec \"$@\"\n")?;
         provide_flock(&server.tools)?;
         server.on_upload("cp \"$4\" \"$bucket/\"\n")?;
+        server.free_space(1 << 40)?;
         Ok(server)
+    }
+
+    /// The PostgreSQL server of the tests can be on another machine, so its disk is never asked.
+    fn free_space(&self, kilobytes: u64) -> laravel::Result<()> {
+        stand_in(
+            &self.tools,
+            "df",
+            &format!(
+                "echo 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho 'disk 0 0 {kilobytes} 0% /'\n"
+            ),
+        )
+    }
+
+    /// How many checking databases it has.
+    async fn checking_databases(&self) -> laravel::Result<i64> {
+        let mut connection = raw::PgConnection::connect(&database_url("postgres")?).await?;
+        let count = raw::query_scalar("SELECT count(*) FROM pg_database WHERE starts_with(datname::text, $1)")
+            .bind(self.checks.clone())
+            .fetch_one(&mut connection)
+            .await?;
+        Ok(count)
     }
 
     fn path(&self, path: &str) -> PathBuf {
@@ -833,12 +856,96 @@ async fn a_check_removes_what_a_stopped_check_left() -> laravel::Result<()> {
             left.0
         )
     );
+    assert_eq!(server.checking_databases().await?, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_needs_room_for_its_database() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "")?;
+    let folder = copy(&books.database);
     let mut connection = raw::PgConnection::connect(&database_url("postgres")?).await?;
-    let databases: i64 = raw::query_scalar("SELECT count(*) FROM pg_database WHERE starts_with(datname::text, $1)")
-        .bind(server.checks.clone())
+    let size: i64 = raw::query_scalar("SELECT pg_database_size($1::text::name) / 1024")
+        .bind(books.database.0.clone())
         .fetch_one(&mut connection)
         .await?;
-    assert_eq!(databases, 0);
+    let size = u64::try_from(size).unwrap();
+
+    server.free_space(size * 5 / 4)?;
+    let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
+    assert!(!same, "{text}");
+    assert!(text.starts_with("The check needs "), "{text}");
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(server.checking_databases().await?, 0);
+
+    server.free_space(size * 2)?;
+    let checked = run(server.command("restore-check.sh").arg(&folder.0));
+    assert_eq!(checked, (true, "Same\n".into()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_rule_that_postgresql_prints_in_another_way_is_the_same() -> laravel::Result<()> {
+    let books = books().await?;
+    change(
+        &books.database,
+        "CREATE TABLE printed (status VARCHAR(10));
+         ALTER TABLE printed ENABLE ROW LEVEL SECURITY;
+         CREATE POLICY printed_rule ON printed FOR SELECT TO app_runtime USING (status IN ('x', 'y'))",
+    )
+    .await?;
+    let folder = copy(&books.database);
+    assert!(
+        folder
+            .totals()
+            .contains("row rule public.printed.printed_rule|SELECT|app_runtime\n"),
+        "{}",
+        folder.totals()
+    );
+    assert_eq!(restore_check(&folder), (true, "Same\n".into()));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_is_stored_when_its_count_takes_too_long() -> laravel::Result<()> {
+    let books = books().await?;
+    let url = database_url(&books.database.0)?;
+    let server = Server::new(&books.database, "SELECT count(*) FROM users;\n")?;
+    let script = server.installed.0.join("bin/books-copy");
+    let text = fs::read_to_string(&script)?;
+    assert!(text.contains("lock_timeout = '30s'") && text.contains("statement_timeout = '15min'"));
+    fs::write(&script, text.replace("'30s'", "'1s'").replace("'15min'", "'3s'"))?;
+
+    // Somebody locks a table as soon as the copy is made...
+    stand_in(
+        &server.tools,
+        "pg_dump",
+        &format!(
+            "PATH=${{PATH#*:}}
+pg_dump \"$@\"
+psql -Xq -d '{url}' -c 'BEGIN; LOCK TABLE users; SELECT pg_sleep(60)' > /dev/null 2>&1 &
+for _ in {{1..200}}; do [[ $(psql -XAt -d '{url}' -c \"SELECT count(*) FROM pg_locks
+    WHERE granted AND mode = 'AccessExclusiveLock' AND relation = 'users'::regclass\") == 1 ]] && break; sleep 0.05; done
+"
+        ),
+    )?;
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(10), "{text}");
+    assert!(text.contains("lock timeout"), "{text}");
+    assert_eq!(
+        server.stored(),
+        ["database.dump", "files.tar.gz", "live.env", "totals.sql"]
+    );
+
+    fs::remove_file(server.tools.0.join("pg_dump"))?;
+    fs::write(
+        server.installed.0.join("share/books/totals.sql"),
+        "SELECT pg_sleep(30);\n",
+    )?;
+    let (code, text) = server.back_up();
+    assert_eq!(code, Some(10), "{text}");
+    assert!(text.contains("statement timeout"), "{text}");
     Ok(())
 }
 
@@ -887,71 +994,137 @@ async fn a_check_names_the_database_that_it_could_not_remove() -> laravel::Resul
     Ok(())
 }
 
-/// Releases build-2 to a live copy that runs build-1, with a backup that ends with `code`.
-/// Returns whether that succeeded, what it said, the version that runs, and how build-2 is marked.
-fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, PathBuf, Vec<&'static str>)> {
-    let (server, bundle, tools) = (Folder::new(), Folder::new(), Folder::new());
-    let root = server.0.display();
-    for folder in ["etc/books", "run", "srv/books/test/passed", "srv/books/live/passed"] {
-        fs::create_dir_all(server.0.join(folder))?;
-    }
-    fs::create_dir_all(server.0.join("srv/books/live/failed"))?;
-    fs::create_dir_all(server.0.join("srv/books/live/releases/build-1"))?;
-    fs::write(server.0.join("srv/books/test/passed/build-2"), "")?;
-    fs::write(server.0.join("etc/books/server.conf"), "RELEASES_URL=releases\n")?;
-    fs::write(server.0.join("etc/books/live.env"), "SERVER_PORT=8000\n")?;
-    let current = server.0.join("srv/books/live/current");
-    std::os::unix::fs::symlink("releases/build-1", &current)?;
+/// A live copy that runs build-1 and can get build-2, with stand-ins for the backup and the server.
+struct Release {
+    server: Folder,
+    tools: Folder,
+}
 
-    stand_in(&bundle, "books", "")?;
-    let archive = server.0.join("books.tar.gz");
-    let (packed, text) = run(command("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&bundle.0)
-        .arg("."));
-    assert!(packed, "{text}");
+impl Release {
+    fn new(backup: &str) -> laravel::Result<Self> {
+        let (server, bundle, tools) = (Folder::new(), Folder::new(), Folder::new());
+        let root = server.0.display();
+        for folder in ["etc/books", "run", "srv/books/test/passed", "srv/books/live/passed"] {
+            fs::create_dir_all(server.0.join(folder))?;
+        }
+        fs::create_dir_all(server.0.join("srv/books/live/failed"))?;
+        fs::create_dir_all(server.0.join("srv/books/live/releases/build-1"))?;
+        fs::write(server.0.join("srv/books/test/passed/build-2"), "")?;
+        fs::write(server.0.join("etc/books/server.conf"), "RELEASES_URL=releases\n")?;
+        fs::write(server.0.join("etc/books/live.env"), "SERVER_PORT=8000\n")?;
+        let current = server.0.join("srv/books/live/current");
+        std::os::unix::fs::symlink("releases/build-1", &current)?;
 
-    stand_in(&tools, "books-backup", &format!("echo \"backup $*\"\nexit {code}\n"))?;
-    stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
-    for quiet in ["flock", "psql", "systemctl", "sha256sum", "find"] {
-        stand_in(&tools, quiet, "")?;
-    }
-    stand_in(
-        &tools,
-        "curl",
-        &format!(
-            "case \"$*\" in
+        stand_in(&bundle, "books", "")?;
+        let archive = server.0.join("books.tar.gz");
+        let (packed, text) = run(command("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&bundle.0)
+            .arg("."));
+        assert!(packed, "{text}");
+
+        stand_in(&tools, "books-backup", backup)?;
+        stand_in(&tools, "runuser", "shift 3\nexec \"$@\"\n")?;
+        for quiet in ["flock", "psql", "systemctl", "sha256sum", "find"] {
+            stand_in(&tools, quiet, "")?;
+        }
+        stand_in(
+            &tools,
+            "curl",
+            &format!(
+                "case \"$*\" in
     *channels/live*) echo build-2 {} ;;
     *books.tar.gz*) cp '{}' \"${{@: -1}}\" ;;
 esac
 ",
-            "0".repeat(64),
-            archive.display()
-        ),
-    )?;
-    // Only GNU's mv can replace a link to a folder...
-    stand_in(
-        &tools,
-        "mv",
-        "[[ $1 == -T ]] || exec /bin/mv \"$@\"\nrm \"$3\"\nexec /bin/mv \"$2\" \"$3\"\n",
-    )?;
-    let release = fs::read_to_string(script("bin/books-release"))?
-        .replace("/etc/books", &format!("{root}/etc/books"))
-        .replace("/srv/books", &format!("{root}/srv/books"))
-        .replace("\"/run/", &format!("\"{root}/run/"));
-    fs::write(tools.0.join("books-release"), release)?;
+                "0".repeat(64),
+                archive.display()
+            ),
+        )?;
+        // Only GNU's mv can replace a link to a folder...
+        stand_in(
+            &tools,
+            "mv",
+            "[[ $1 == -T ]] || exec /bin/mv \"$@\"\nrm \"$3\"\nexec /bin/mv \"$2\" \"$3\"\n",
+        )?;
+        let release = fs::read_to_string(script("bin/books-release"))?
+            .replace("/etc/books", &format!("{root}/etc/books"))
+            .replace("/srv/books", &format!("{root}/srv/books"))
+            .replace("\"/run/", &format!("\"{root}/run/"));
+        fs::write(tools.0.join("books-release"), release)?;
 
-    let (released, text) = run(command("bash")
-        .env("PATH", path_with(&[&tools.0]))
-        .arg(tools.0.join("books-release"))
-        .arg("live"));
-    let marks = ["passed", "failed"].into_iter().filter(|mark| {
-        let marked = server.0.join("srv/books/live").join(mark).join("build-2");
-        marked.exists()
-    });
-    Ok((released, text, fs::read_link(current)?, marks.collect()))
+        Ok(Self { server, tools })
+    }
+
+    fn command(&self) -> Command {
+        let mut command = command("bash");
+        command
+            .env("PATH", path_with(&[&self.tools.0]))
+            .arg(self.tools.0.join("books-release"))
+            .arg("live");
+        command
+    }
+
+    /// Starts the release and stops it like systemd does, once a stand-in says that it is held open.
+    fn stop_when_held(&self) -> laravel::Result<()> {
+        let mut release = self.command().stdout(Stdio::piped()).process_group(0).spawn()?;
+        let output = BufReader::new(release.stdout.take().unwrap());
+        let held = output.lines().any(|line| line.unwrap() == "held");
+        assert!(held, "the release was not held open");
+        // The script hears it first, and then everything that it started...
+        for target in [release.id().to_string(), format!("-{}", release.id())] {
+            run(Command::new("kill").args(["-TERM", "--", &target]));
+        }
+        assert!(!release.wait()?.success());
+        Ok(())
+    }
+
+    fn running(&self) -> PathBuf {
+        fs::read_link(self.server.0.join("srv/books/live/current")).unwrap()
+    }
+
+    /// How build-2 is marked.
+    fn marks(&self) -> Vec<&'static str> {
+        let live = self.server.0.join("srv/books/live");
+        let marks = ["passed", "failed"].into_iter();
+        marks.filter(|mark| live.join(mark).join("build-2").exists()).collect()
+    }
+}
+
+/// Returns whether the release succeeded, what it said, the version that runs, and how build-2 is marked.
+fn release_after_backup_ends_with(code: i32) -> laravel::Result<(bool, String, PathBuf, Vec<&'static str>)> {
+    let release = Release::new(&format!("echo \"backup $*\"\nexit {code}\n"))?;
+    let (released, text) = run(&mut release.command());
+    Ok((released, text, release.running(), release.marks()))
+}
+
+#[laravel::test]
+async fn a_release_that_is_stopped_is_not_started_again() -> laravel::Result<()> {
+    let release = Release::new("echo held\nexec sleep 60\n")?;
+    release.stop_when_held()?;
+    assert_eq!(release.marks(), ["failed"]);
+    assert_eq!(release.running(), Path::new("releases/build-1"));
+
+    assert_eq!(run(&mut release.command()), (true, String::new()));
+    assert_eq!(release.running(), Path::new("releases/build-1"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_release_that_is_stopped_after_the_switch_is_finished_later() -> laravel::Result<()> {
+    let release = Release::new("")?;
+    stand_in(&release.tools, "systemctl", "echo held\nexec sleep 60\n")?;
+    release.stop_when_held()?;
+    assert!(release.marks().is_empty(), "{:?}", release.marks());
+    assert_eq!(release.running(), Path::new("releases/build-2"));
+
+    stand_in(&release.tools, "systemctl", "")?;
+    let (released, text) = run(&mut release.command());
+    assert!(released, "{text}");
+    assert_eq!(release.marks(), ["passed"]);
+    Ok(())
 }
 
 #[laravel::test]
@@ -1027,9 +1200,12 @@ fn a_backup_or_a_release_that_hangs_is_stopped() {
     assert!(unit.lines().any(|line| line == "TimeoutStartSec=3h"), "{unit}");
 
     let unit = fs::read_to_string(script("systemd/books-backup.service")).unwrap();
-    assert!(unit.lines().any(|line| line == "TimeoutStartSec=5h"), "{unit}");
+    assert!(unit.lines().any(|line| line == "TimeoutStartSec=6h 15min"), "{unit}");
     let backup = fs::read_to_string(script("bin/books-backup")).unwrap();
-    assert!(backup.contains("flock -w 7200 9"), "the wait is two hours: {backup}");
+    assert!(
+        backup.contains("flock -w 11700 9"),
+        "the wait is 3 hours and 15 minutes: {backup}"
+    );
 }
 
 #[laravel::test]

@@ -13,6 +13,9 @@ BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv snapshot :snapshot
 \! pg_dump --format=custom --snapshot="$snapshot" --file="$folder/unfinished.dump" --dbname="$database" && mv "$folder/unfinished.dump" "$folder/database.dump"
+-- A count that waits or runs too long ends without totals. The copy is already made.
+SET lock_timeout = '30s';
+SET statement_timeout = '15min';
 \o :output
 \i :totals
 \o

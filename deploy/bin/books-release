@@ -62,6 +62,8 @@ give_up() {
     exit 1
 }
 trap 'give_up "line $LINENO failed"' ERR
+# A build that already runs is finished by the next run instead.
+$unfinished || trap 'give_up "the release was stopped"' TERM
 
 release=$root/releases/$build
 if ! $unfinished; then
@@ -98,6 +100,7 @@ GRANT app_runtime, app_assistant_readonly TO books_${copy}_app;
 GRANT app_runtime TO books_${copy}_admin;
 SQL
 
+trap - TERM
 switch_to "releases/$build"
 if ! is_healthy; then
     if [[ -n $previous ]]; then

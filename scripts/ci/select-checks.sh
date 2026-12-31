@@ -55,7 +55,7 @@ case "$area" in
         high_risk=false
         # tests/assistant_page_contract.rs compares contract.json with the replies of the server...
         # tests/backup_restore.rs runs the scripts that copy and check a database...
-        if matches_any '^(database/|tests/|src/|deploy/(bin/books-(alert|backup|copy|release)|(restore(-check)?|setup)\.sh|server\.conf\.example|share/|systemd/books-(backup|release@)\.service)|resources/js/components/assistant/contract\.json)'; then
+        if matches_any '^(database/|tests/|src/|deploy/(bin/books-(alert|backup|copy|release)|(restore(-check)?|setup)\.sh|server\.conf\.example|share/|systemd/books-(backup|release@)\.service)|scripts/ci/install-postgres-client\.sh|resources/js/components/assistant/contract\.json)'; then
             high_risk=true
         fi
 

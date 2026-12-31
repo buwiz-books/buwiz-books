@@ -14,7 +14,8 @@ if [[ ${1:-} != --locked ]]; then
     exec 9> /run/books-release-live.lock
     flock -n 9 || {
         echo "Waiting until the release, backup, restore, check or setup that runs now is done."
-        flock -w 7200 9 || { echo "It was not done after two hours, so there is no backup." >&2; exit 1; }
+        # A bit longer than systemd lets a release run.
+        flock -w 11700 9 || { echo "It was not done after 3 hours and 15 minutes, so there is no backup." >&2; exit 1; }
     }
 fi
 

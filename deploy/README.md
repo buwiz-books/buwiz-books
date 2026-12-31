@@ -55,7 +55,7 @@ To restore, download `database.dump`, `files.tar.gz` and `live.env` of one backu
 sudo /opt/books-setup/deploy/restore.sh /path/to/folder
 ```
 
-A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later. A release that isn't done after three hours, or a daily backup after five, is stopped and counts as failed. A restore, a check and a setup are run by a person at the keyboard, who can stop them. The restore also refuses a `live.env` without an `APP_KEY`. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
+A backup, a release, a restore, a check and a setup never run at the same time: a restore refuses while another one runs, and the daily backup, a check and a setup wait. A release tries again a minute later. A release that isn't done after three hours, or a daily backup after six hours and 15 minutes, is stopped and counts as failed. A restore, a check and a setup are run by a person at the keyboard, who can stop them. The restore also refuses a `live.env` without an `APP_KEY`. It updates the restored database to the version that runs now. The replaced database and files are kept, and the command prints their names, so you can remove them later.
 
 ### Check that a backup comes back
 
@@ -65,7 +65,7 @@ Do this once a month. Put `database.dump`, `totals.txt` and `totals.sql` of one 
 sudo /opt/books-setup/deploy/restore-check.sh /path/to/folder
 ```
 
-It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. The disk needs room for a second database while it runs.
+It restores the copy into a new database, counts again and removes that database, or prints its name if it can't. The live copy isn't touched. It needs free space for one and a half times the live database, and stops before it starts when there is less.
 
 `Same` means that these are equal in the backup and in what came back:
 
@@ -73,10 +73,10 @@ It restores the copy into a new database, counts again and removes that database
 - the number of posted entries of each business, and the sums of their debit and credit
 - the number of stored papers in each column that holds them, and their size in bytes
 - for each table, whether its row rules are on and forced
-- the command, the roles and the text of each row rule
-- the text of each trigger, and whether it is on
+- the table, the name, the command and the roles of each row rule
+- the table and the name of each trigger, and whether it is on
 
-Nothing else is compared: not what is in the rows, and not `files.tar.gz` or `live.env`. When a line differs, the check shows it and ends with exit code 1. When only lines for row rules or triggers differ, right after a version that changed them, that can come from the way PostgreSQL prints a rule after a copy: check again with a copy made after that version.
+Nothing else is compared: not what is in the rows, not the text of a row rule or a trigger, and not `files.tar.gz` or `live.env`. When a line differs, the check shows it and ends with exit code 1.
 
 `totals.txt` is made in the same moment as the copy, and holds no names. `totals.sql` is how it was counted, so the check counts the same way later. If only the totals fail, the backup is still stored, without `totals.txt`, and the founders get one email that says why. A new version that makes such a backup is still installed. Remove the folder afterwards.
 
