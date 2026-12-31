@@ -1365,46 +1365,47 @@ async fn build_preset_plan(
             Some(PlannedAccountTarget::Existing(id)) => existing_accounts.iter().find(|a| a.id == *id),
             _ => None,
         };
-        // A sales account on the number of a line has labels to check also when the line does not use it.
+        // A sales account on the number of a line has labels to check also when the line does not use it, except an
+        // account on the number of VAT-Exempt Sales that stays as it is.
         let on_number = by_number
             .get(spec.number)
             .copied()
-            .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type);
+            .filter(|a| a.is_active && spec.account_type == "revenue" && a.account_type == spec.account_type)
+            .filter(|a| !keeps_exempt_sales_out(a, spec));
         line.into_iter().chain(on_number).map(move |account| (spec, account))
     });
     for (spec, account) in labelled {
-        let warning = if spec.vat_classification.is_some()
+        let keeps_vat_label = spec.vat_classification.is_some()
             && account.vat_classification.is_some()
-            && account.vat_classification.as_deref() != spec.vat_classification
-        {
+            && account.vat_classification.as_deref() != spec.vat_classification;
+        let vat_label = keeps_vat_label.then(|| {
             format!(
                 "{} ({}) keeps its VAT label. Change it on the account if the business changed its VAT registration.",
                 account.name, account.account_number
             )
-        } else if spec.account_type == "revenue"
-            && let Some(code) = spec.default_atc_code
-            && account.default_atc_code.as_deref().is_none_or(|c| c.trim().is_empty())
+        });
+        let account_code = account.default_atc_code.as_deref().map_or("", str::trim);
+        let tax_code = if spec.account_type != "revenue" {
+            None
+        } else if let Some(code) = spec.default_atc_code
+            && account_code.is_empty()
         {
-            format!(
+            Some(format!(
                 "{} ({}) has no tax code. Add {code} on the account if the business pays the 3% percentage tax.",
                 account.name, account.account_number
-            )
-        } else if preset == CoaPreset::PhilippinesSmbEightPercent
-            && account
-                .default_atc_code
-                .as_deref()
-                .is_some_and(|c| c.trim().eq_ignore_ascii_case("PT010"))
-            && spec.account_type == "revenue"
-        {
-            format!(
+            ))
+        } else if preset == CoaPreset::PhilippinesSmbEightPercent && account_code.eq_ignore_ascii_case("PT010") {
+            Some(format!(
                 "{} ({}) keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
                 account.name, account.account_number
-            )
+            ))
         } else {
-            continue;
+            None
         };
-        if !warnings.contains(&warning) {
-            warnings.push(warning);
+        for warning in vat_label.into_iter().chain(tax_code) {
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
         }
     }
 

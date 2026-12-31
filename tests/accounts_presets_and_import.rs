@@ -2976,3 +2976,61 @@ async fn every_list_checks_the_labels_of_the_sales_accounts_on_its_numbers(app: 
     }
     Ok(())
 }
+
+#[laravel::test]
+async fn an_account_that_keeps_vat_exempt_sales_out_gets_no_label_sentence(app: Application) -> laravel::Result<()> {
+    let slug = "delivery-label";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET name = 'Delivery Income', subtype = 'sales_revenue', vat_classification = 'vatable'
+             WHERE account_number = '40300' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb").await;
+    assert_eq!(
+        preview["warnings"],
+        json!(["40300 Delivery Income stays as it is, so VAT-Exempt Sales is not added."])
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_preview_checks_the_vat_label_and_the_tax_code_separately(app: Application) -> laravel::Result<()> {
+    for (slug, preset, code, sentence) in [
+        (
+            "vatable-without-code",
+            "philippines_smb_non_vat",
+            None,
+            "has no tax code. Add PT010 on the account if the business pays the 3% percentage tax.",
+        ),
+        (
+            "vatable-with-code",
+            "philippines_smb_8_percent",
+            Some("PT010"),
+            "keeps the 3% tax code PT010. Remove it if the business uses the 8% income tax rate.",
+        ),
+    ] {
+        let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+        with_admin_context(async move || {
+            db::query!(
+                "UPDATE accounts SET default_atc_code = {code}
+                 WHERE account_number = '40100' AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+            )
+            .update()
+            .await
+        })
+        .await?;
+        let preview = preview_preset(&app, &owner, slug, preset).await;
+        for sentence in ["keeps its VAT label.", sentence] {
+            assert!(
+                warns_about(&preview, &format!("Sales Revenue - Vatable (40100) {sentence}")),
+                "{sentence}: {preview}"
+            );
+        }
+    }
+    Ok(())
+}
