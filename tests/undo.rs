@@ -594,3 +594,87 @@ async fn a_receipt_without_an_entry_is_no_problem_when_it_says_so(app: Applicati
     }
     Ok(())
 }
+
+/// Writes 300 receipts by SQL. One after the other says 0, 1 and 2 entries, and has them.
+async fn many_receipts(jen: &Business) -> laravel::Result<()> {
+    let (id, owner, hash) = (jen.id, jen.owner.id as i64, "a".repeat(64));
+    db::query!(
+        "WITH made AS MATERIALIZED (
+             SELECT n, n % 3 AS entries, gen_random_uuid() AS id FROM generate_series(1, 300) n
+         ),
+         posted AS MATERIALIZED (
+             SELECT made.id AS receipt_id, gen_random_uuid() AS id
+             FROM made CROSS JOIN LATERAL generate_series(1, made.entries)
+         ),
+         receipts AS (
+             INSERT INTO action_receipts (
+                 id, workspace_id, action, action_version, effect, repeat_key, request_hash, blanks, records, actor_id
+             )
+             SELECT id, {id}::uuid, 'cost.save', 1, 'book', 'many-key-' || n, {hash}::text, jsonb_build_object(),
+                    jsonb_build_array(jsonb_build_object('type', 'cost', 'entries', entries)), {owner}::bigint
+             FROM made
+         ),
+         entries AS (
+             INSERT INTO journal_headers (
+                 id, workspace_id, entry_date, transaction_type, status, description, currency_code, created_by, source
+             )
+             SELECT id, {id}::uuid, DATE '2027-01-18', 'journal', 'draft', 'Many', 'PHP', {owner}::bigint, 'system'
+             FROM posted
+         )
+         INSERT INTO entry_sources (
+             id, workspace_id, journal_id, receipt_id, record_type, record_id, version, part
+         )
+         SELECT gen_random_uuid(), {id}::uuid, id, receipt_id, 'cost', gen_random_uuid(), 1, 'cost' FROM posted"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+/// How many entries and how many receipts of the business do not fit.
+async fn misfits_of(jen: &Business) -> laravel::Result<(usize, usize)> {
+    let found = misfits().await?;
+    let of_kind = |kind: &str| {
+        let own = found
+            .iter()
+            .filter(|one| one.workspace_id == jen.id && one.kind == kind);
+        own.count()
+    };
+    Ok((of_kind("entry"), of_kind("receipt")))
+}
+
+#[laravel::test]
+async fn the_check_counts_many_receipts_of_each_business_on_their_own(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let luz = Business::without_vat(&app, "carwash").await?;
+    many_receipts(&jen).await?;
+    many_receipts(&luz).await?;
+    assert_eq!(jen.counts().await?[4..], [300, 300]);
+    assert_eq!(misfits().await?, []);
+
+    // Three receipts of the Carinderia say one entry more than they have: with 0, with 1 and with 2.
+    let (jen_id, luz_id) = (jen.id, luz.id);
+    db::query!(
+        "UPDATE action_receipts
+         SET records = jsonb_build_array(jsonb_build_object('entries', (records->0->>'entries')::int + 1))
+         WHERE workspace_id = {jen_id} AND repeat_key IN ('many-key-3', 'many-key-4', 'many-key-5')"
+    )
+    .update()
+    .await?;
+    assert_eq!(misfits_of(&jen).await?, (0, 3));
+    assert_eq!(misfits_of(&luz).await?, (0, 0));
+
+    // Two receipts of the Carwash lose their bridge rows: one row of the first, and two of the second.
+    db::query!(
+        "DELETE FROM entry_sources
+         WHERE receipt_id IN (
+             SELECT id FROM action_receipts
+             WHERE workspace_id = {luz_id} AND repeat_key IN ('many-key-1', 'many-key-2')
+         )"
+    )
+    .delete()
+    .await?;
+    assert_eq!(misfits_of(&jen).await?, (0, 3));
+    assert_eq!(misfits_of(&luz).await?, (3, 2));
+    Ok(())
+}
