@@ -1230,6 +1230,9 @@ async fn build_preset_plan(
         PERCENTAGE_TAX_WITHHELD_HINT
     };
     let assigned = assign_accounts(preset, &specs, &links, &existing_accounts);
+    // Accounts that only a mapping or a tax code gives to a line, each with the name of one line that uses it.
+    let mut linked_without_subtype: Vec<(&ExistingAccountRow, &str)> = Vec::new();
+    let mut explained_subtypes: HashSet<Uuid> = HashSet::new();
 
     for (idx, spec) in specs.iter().enumerate() {
         // The account on a tax-payable number can belong to VAT, so its sentence gives no advice to rename it.
@@ -1249,6 +1252,13 @@ async fn build_preset_plan(
                     subtype: spec.subtype.to_string(),
                 });
                 fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
+            }
+            if existing.is_active && lacks_subtype && !is_the_line {
+                match linked_without_subtype.iter_mut().find(|(a, _)| a.id == existing.id) {
+                    Some(entry) if existing.account_number == spec.number => entry.1 = spec.name,
+                    Some(_) => {}
+                    None => linked_without_subtype.push((existing, spec.name)),
+                }
             }
             let is_unrelated = lacks_subtype && other_use;
             let is_counted = will_reuse
@@ -1293,6 +1303,7 @@ async fn build_preset_plan(
                         existing.name, existing.account_number, spec.name
                     );
                     warnings.push(without_account(spec, sentence));
+                    explained_subtypes.insert(existing.id);
                 }
                 explained_numbers.insert(spec.number);
                 continue;
@@ -1408,6 +1419,15 @@ async fn build_preset_plan(
                 create_specs.push((idx, spec.number.to_string()));
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(spec.number.to_string()));
             }
+        }
+    }
+
+    for (account, line_name) in linked_without_subtype {
+        if !explained_subtypes.contains(&account.id) && fill_subtype_ids.iter().all(|(id, _)| *id != account.id) {
+            warnings.push(format!(
+                "{} ({}) is not {line_name} from the template, so it gets no subtype. Choose its subtype if it is the same kind of account.",
+                account.name, account.account_number
+            ));
         }
     }
 

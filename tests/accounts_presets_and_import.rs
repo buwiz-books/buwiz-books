@@ -3031,14 +3031,14 @@ async fn the_preview_checks_the_vat_label_and_the_tax_code_separately(app: Appli
 
 #[laravel::test]
 async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(app: Application) -> laravel::Result<()> {
-    for (slug, preset, key, name, number, account_type, label) in [
+    for (slug, preset, key, name, number, (account_type, subtype), label) in [
         (
             "own-exempt-sales",
             "philippines_smb_non_vat",
             "default_revenue",
             "Exempt Sales",
             "40900",
-            "revenue",
+            ("revenue", "sales"),
             "vat_exempt",
         ),
         (
@@ -3047,12 +3047,13 @@ async fn a_mapped_account_with_another_name_and_number_gets_no_label_sentence(ap
             "default_expense",
             "Salaries",
             "60900",
-            "expense",
+            ("expense", "operating_expense"),
             "non_vat",
         ),
     ] {
         let owner = workspace_with_preset(&app, slug, preset).await?;
-        let rows = json!([{ "name": name, "account_number": number, "account_type": account_type }]);
+        let rows =
+            json!([{ "name": name, "account_number": number, "account_type": account_type, "subtype": subtype }]);
         import_rows(&app, &owner, slug, rows).await;
         remap(slug, key, number).await?;
         with_admin_context(async move || {
@@ -3561,5 +3562,59 @@ async fn two_lines_can_share_an_account_by_a_mapping_and_by_its_number(app: Appl
         assert_eq!(preview["warnings"], json!([]), "{on_conflict}");
         assert_eq!(preview["is_noop"], true, "{on_conflict}: {preview}");
     }
+    Ok(())
+}
+
+async fn clear_subtype(slug: &str, number: &str) -> laravel::Result<()> {
+    let (slug, number) = (slug.to_string(), number.to_string());
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET subtype = NULL
+             WHERE account_number = {number} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_preview_asks_for_the_subtype_of_an_account_that_a_line_uses(app: Application) -> laravel::Result<()> {
+    let slug = "bank-without-subtype";
+    let preset = "philippines_smb";
+    let owner = workspace_with_preset(&app, slug, preset).await?;
+    rename_account(slug, "10200", "BDO Savings").await?;
+    clear_subtype(slug, "10200").await?;
+    let sentence = "BDO Savings (10200) is not Cash in Bank from the template, so it gets no subtype. Choose its subtype if it is the same kind of account.";
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert_eq!(preview["warnings"], json!([sentence]));
+    assert_eq!(preview["will_fill_subtype"], json!([]));
+
+    remap(slug, "default_cash", "10200").await?;
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert_eq!(preview["warnings"], json!([sentence]), "two lines share the account");
+
+    rename_account(slug, "10200", "Cash in Bank").await?;
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert_eq!(preview["warnings"], json!([]));
+    assert_eq!(
+        preview["will_fill_subtype"],
+        json!([{ "name": "Cash in Bank", "subtype": "bank" }])
+    );
+
+    let slug = "code-without-subtype";
+    let preset = "philippines_smb_non_vat";
+    let owner = workspace_with_preset(&app, slug, preset).await?;
+    rename_account(slug, "21300", "3% tax").await?;
+    clear_subtype(slug, "21300").await?;
+    assert_eq!(tax_code_account(slug, "NON-VAT-3").await?.as_deref(), Some("3% tax"));
+    let preview = preview_preset(&app, &owner, slug, preset).await;
+    assert_eq!(
+        preview["warnings"],
+        json!([
+            "3% tax (21300) is not Percentage Tax Payable from the template, so it gets no subtype. Choose its subtype if it is the same kind of account."
+        ])
+    );
     Ok(())
 }
