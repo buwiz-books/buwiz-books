@@ -1,4 +1,5 @@
 use laravel::config::Section;
+use laravel::numeric::Decimal;
 
 #[derive(Debug, Clone, Section)]
 pub struct Sentry {
@@ -14,6 +15,15 @@ pub struct Assistant {
     pub planning_enabled: bool,
     #[env("BOOKS_ASSISTANT_DRAFT_WRITES", default = false)]
     pub draft_writes_enabled: bool,
+    #[env("BOOKS_ASSISTANT_CHAT")]
+    pub chat: Option<bool>,
+}
+
+#[derive(Debug, Clone, Section)]
+pub struct AiLimits {
+    /// The most that the AI may cost all businesses of this server together in one day.
+    #[env("BOOKS_AI_SERVER_DAILY_LIMIT_USD", default = Decimal::from(5))]
+    pub server_daily_usd: Decimal,
 }
 
 #[derive(Debug, Clone, Section)]

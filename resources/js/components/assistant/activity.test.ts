@@ -18,6 +18,7 @@ import {
     type ActivityRequest,
     type ServerReview,
 } from './activity';
+import { AI_DAY_IS_USED } from '@/types/ai';
 import { parseReply } from './catalog';
 import {
     newThread,
@@ -744,6 +745,8 @@ describe('Books activity', () => {
         ['refused', 'The AI model declined this request. Try asking it in another way.'],
         ['unsupported', general],
         ['budget', 'The workspace AI budget is exhausted.'],
+        ['daily_limit', AI_DAY_IS_USED],
+        ['server_limit', AI_DAY_IS_USED],
         ['provider', general],
         ['planning_off', 'Books can’t work out this question here. Choose an activity in guided chat.'],
         ['not_released', 'This activity isn’t available here. Choose another one in guided chat.'],

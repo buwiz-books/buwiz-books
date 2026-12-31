@@ -63,8 +63,10 @@ export interface AiSettingsPayload {
     defaults: Record<AiCapability, string[]>;
     task_overrides: Record<string, string[]>;
     tasks: AiTaskSpec[];
-    budget: { monthly_budget_usd: string | null; monthly_request_cap: number | null };
+    budget: { daily_budget_usd: string; monthly_budget_usd: string | null; monthly_request_cap: number | null };
     usage: { requests: number; known_cost_usd: string; calls_without_cost: number };
+    /** Known costs of today, and estimates for the calls whose cost is not known. */
+    used_today_usd: string;
     provider_kinds: AiProviderKindOption[];
     capabilities: AiCapability[];
     verification?: { model_id: string; capability: AiCapability; passed: boolean; error: string | null };
@@ -110,6 +112,9 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
     embeddings: { label: 'Embeddings', hint: 'Similarity search', verifiable: false },
 };
 
+export const AI_DAY_IS_USED =
+    'The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow.';
+
 export const AI_ERROR_MESSAGES: Record<string, string> = {
     unconfigured: 'No AI model is set up for this.',
     turned_off: 'This use of AI is turned off for this workspace.',
@@ -122,7 +127,9 @@ export const AI_ERROR_MESSAGES: Record<string, string> = {
     unsupported: 'This provider does not list its models. Add model IDs by hand.',
     schema_invalid: 'The provider answered in an unexpected format.',
     budget: 'The workspace monthly AI limit has been reached.',
-    no_price: 'A budget is set and this model has no price yet. Add both token prices first.',
+    daily_limit: AI_DAY_IS_USED,
+    server_limit: AI_DAY_IS_USED,
+    no_price: 'This model has no price yet. Add both token prices first.',
     provider: 'The provider returned an error.',
     wrong_answer: 'The model answered, but got the check wrong.',
     truncated: 'The model reached its answer limit before it finished.',

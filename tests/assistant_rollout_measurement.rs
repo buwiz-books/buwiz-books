@@ -82,8 +82,9 @@ async fn connect_planner_model(workspace_id: str::Uuid) -> laravel::Result<()> {
         .insert()
         .await?;
         db::query!(
-            "INSERT INTO ai_models (id, workspace_id, connection_id, model_id, capabilities)
-             VALUES ({id}, {workspace_id}, {id}, 'gpt-4o-mini', '[\"text\"]')"
+            "INSERT INTO ai_models
+                 (id, workspace_id, connection_id, model_id, capabilities, input_price_per_mtok, output_price_per_mtok)
+             VALUES ({id}, {workspace_id}, {id}, 'gpt-4o-mini', '[\"text\"]', 0.5, 2)"
         )
         .insert()
         .await?;

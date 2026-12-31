@@ -12,8 +12,8 @@ import { AssistantNavSlot, Registry, type AssistantSource, type Register } from 
 import { Assistant } from './Assistant';
 
 export function AssistantLayout({ children }: { children: ReactNode }) {
-    const { auth, workspace } = usePage<SharedProps>().props;
-    if (!auth?.user || !workspace || !canDraftJournals(workspace.role)) return children;
+    const { auth, workspace, chat_open: chatOpen } = usePage<SharedProps>().props;
+    if (!chatOpen || !auth?.user || !workspace || !canDraftJournals(workspace.role)) return children;
     const identity = `${auth.user.id}:${workspace.id}:${workspace.slug}`;
     return (
         <Session key={identity} workspace={workspace}>

@@ -207,8 +207,20 @@ Generate a dedicated production key (`./target/release/books key:generate --show
 | `REVERB_HOST`, `REVERB_PORT`, `REVERB_SCHEME` | Public WebSocket endpoint (`443` / `https` behind TLS) |
 | `MAIL_MAILER`, `MAIL_FROM_ADDRESS`, `RESEND_API_KEY` | Transactional email (email confirmation, Email OTP, password links & workspace invitations). Set `MAIL_MAILER` to `resend` or `ses`: without it, nobody gets an email, and new people can't create or join a workspace. `MAIL_FROM_ADDRESS` must use a domain or address that you verified at Resend or SES. `ses` needs `AWS_DEFAULT_REGION`, and `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` unless the server has an IAM role |
 | `BOOKS_FOUNDERS` | The email addresses of the people who run the server, with commas between them. They can create an account without an invitation, at `/register`, and only they can create a workspace. Without it, nobody can open the first workspace |
-| `BOOKS_SIGN_UP` | Optional. A live server only lets invited people create an account. `open` lets anyone create an account and workspaces |
-| `BOOKS_QUICKBOOKS_MIGRATION` | Optional. `true` offers the move from QuickBooks. Leave it out: the move stays hidden until it is finished |
+
+These switches are optional. Leave them out for step 1 of the [plan](docs/plans/blueprint/steps/step-1.md):
+
+| Switch | What it does | In step 1, on a live server |
+| --- | --- | --- |
+| `BOOKS_SIGN_UP` | `open` lets anyone create an account and workspaces | Only invited people can create an account |
+| `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00 | `5` |
+| `BOOKS_ASSISTANT_CHAT` | `true` opens the chat, `false` closes it. It is open on a local machine | Closed |
+| `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |
+| `BOOKS_ASSISTANT_DRAFT_WRITES` | `true` lets the chat save drafts and matches after an approval | Off |
+| `BOOKS_ACTIVITY_PILOT` | `true` tries unreleased chat activities. It only works on a local machine | Off |
+| `BOOKS_QUICKBOOKS_MIGRATION` | `true` offers the move from QuickBooks | Hidden, until the move is finished |
+
+A workspace can also turn off each AI job for itself in the AI settings. The AI only calls models with both token prices, so add the prices from the provider's price page there.
 
 Put the connection settings in the URLs, including the host and the user name, such as `?sslmode=verify-full&sslrootcert=/etc/ssl/db-ca.pem`. Without a host, the app connects to `localhost` over TCP; for a Unix socket, name its folder, such as `postgres:///books?host=/run/postgresql&user=books_app`. The app ignores a setting it doesn't know, such as `ssl-ca`, `hostaddr` or `options[...]`, without a warning. It doesn't read `PGSSLMODE`, other `PG*` variables, or `.pgpass`.
 

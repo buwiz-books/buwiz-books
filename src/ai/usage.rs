@@ -1,13 +1,42 @@
 use laravel::db::{self, DatabaseError};
+use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 
 use crate::ai::errors::AiError;
+use crate::config::services::AiLimits;
 use crate::tenancy::with_admin_context;
 
 #[derive(db::FromRow)]
 struct LimitsRow {
     requests_left: Option<i64>,
     over_spend: bool,
+    over_day: bool,
+}
+
+#[derive(db::FromRow)]
+struct ReservedModel {
+    name: String,
+    estimated_cost: Option<Decimal>,
+}
+
+/// The most tokens that one request is expected to use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenEstimate {
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+}
+
+impl TokenEstimate {
+    const TOKENS_PER_PICTURE: usize = 5_000;
+
+    /// Counts letters in bytes, because a letter outside the Latin alphabet takes more tokens.
+    pub(crate) fn new(letters: usize, pictures: usize, longest_answer: usize) -> Self {
+        let count = |tokens: usize| i64::try_from(tokens).unwrap_or(i64::MAX);
+        Self {
+            tokens_in: count(letters.div_ceil(3) + pictures * Self::TOKENS_PER_PICTURE),
+            tokens_out: count(longest_answer),
+        }
+    }
 }
 
 /// The reservation of one call to one model. The row is committed before the provider call so concurrent
@@ -21,16 +50,20 @@ pub struct Reservation<'a> {
     pub model_id: Uuid,
     /// Tells apart the versions of our own prompt. It never covers what a user wrote.
     pub prompt_fingerprint: Option<&'a str>,
+    pub estimate: TokenEstimate,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReservationOutcome {
     Reserved {
         invocation_id: Uuid,
         /// How often this call may be sent before the workspace reaches its request cap.
         requests_left: Option<u32>,
     },
-    Rejected(Uuid),
+    /// A limit is reached. The error says which one.
+    Rejected(AiError),
+    /// The model has no price for its tokens, so nobody can say what the call may cost.
+    Unpriced,
     /// The model or its connection was deleted after the caller read it.
     ModelGone,
     /// Another transaction held the workspace for longer than `LOCK_WAIT`.
@@ -51,6 +84,10 @@ fn waited_too_long(error: &laravel::Error) -> bool {
 /// is already at the workspace's request cap or dollar budget. The cap counts HTTP requests, so
 /// a call that was sent three times uses three.
 ///
+/// It also rejects a call that could take today's money past the limit of the workspace, whose day starts at
+/// its own midnight, or past the limit that all workspaces of the server share, whose day starts at midnight
+/// UTC. A call counts with its estimate until its real cost is known.
+///
 /// Reservations of one workspace wait for each other with the `ai-usage` token, only for the short
 /// count-and-insert transaction. They do not lock the workspace row, so an import that holds it does not hold
 /// them up. Provider calls happen after that transaction commits; a `reserved` row left behind by cancellation or process
@@ -62,8 +99,10 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         user_id,
         connection_id,
         model_id,
+        estimate: TokenEstimate { tokens_in, tokens_out },
         ..
     } = reservation;
+    let server_limit = laravel::config().section::<AiLimits>().server_daily_usd.clone();
     let task = reservation.task.to_string();
     let capability = reservation.capability.to_string();
     let prompt_fingerprint = reservation.prompt_fingerprint.map(str::to_string);
@@ -81,15 +120,25 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         )
         .scalar()
         .await?;
-        let model_name: Option<String> = db::query!(
-            "SELECT model_id FROM ai_models
+        let model: Option<ReservedModel> = db::query!(
+            "SELECT model_id AS name,
+                    round(({tokens_in}::numeric * input_price_per_mtok
+                         + {tokens_out}::numeric * output_price_per_mtok) / 1000000, 8) AS estimated_cost
+             FROM ai_models
              WHERE workspace_id = {workspace_id} AND id = {model_id}
              FOR KEY SHARE"
         )
-        .scalar()
+        .select_one_as()
         .await?;
-        let (Some(kind), Some(model_name)) = (kind, model_name) else {
+        let (Some(kind), Some(model)) = (kind, model) else {
             return Ok(ReservationOutcome::ModelGone);
+        };
+        let ReservedModel {
+            name: model_name,
+            estimated_cost: Some(estimated_cost),
+        } = model
+        else {
+            return Ok(ReservationOutcome::Unpriced);
         };
         let lock_key = format!("ai-usage:{workspace_id}");
         db::query!("SELECT pg_advisory_xact_lock(hashtextextended({lock_key}, 0))")
@@ -103,7 +152,8 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
         let limits: Option<LimitsRow> = db::query!(
             "SELECT
                  w.ai_monthly_request_cap - usage.requests AS requests_left,
-                 COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend
+                 COALESCE(w.ai_monthly_budget_usd <= usage.spend, false) AS over_spend,
+                 today.spend + {estimated_cost}::numeric > w.ai_daily_budget_usd AS over_day
              FROM workspaces w
              CROSS JOIN LATERAL (
                  SELECT COALESCE(SUM(http_attempts), 0)::bigint AS requests, COALESCE(SUM(cost_usd), 0) AS spend
@@ -112,36 +162,71 @@ pub async fn reserve(reservation: Reservation<'_>) -> laravel::Result<Reservatio
                    AND i.status <> 'rejected'
                    AND i.created_at >= date_trunc('month', {reserved_at}::timestamptz)
              ) usage
+             CROSS JOIN LATERAL (
+                 SELECT COALESCE(SUM(COALESCE(cost_usd, estimated_cost_usd)), 0) AS spend
+                 FROM ai_invocations i
+                 WHERE i.workspace_id = w.id
+                   AND i.status <> 'rejected'
+                   AND i.created_at >= date_trunc('day', {reserved_at}::timestamptz,
+                                                  COALESCE(NULLIF(w.timezone, ''), 'UTC'))
+             ) today
              WHERE w.id = {workspace_id}"
         )
         .select_one_as()
         .await?;
 
         let requests_left = limits.as_ref().and_then(|limits| limits.requests_left);
-        let rejected = requests_left.is_some_and(|left| left <= 0) || limits.is_some_and(|limits| limits.over_spend);
+        let over_month =
+            requests_left.is_some_and(|left| left <= 0) || limits.as_ref().is_some_and(|limits| limits.over_spend);
+        let reached = if over_month {
+            Some(AiError::Budget)
+        } else {
+            limits.filter(|limits| limits.over_day).map(|_| AiError::DailyLimit)
+        };
+        let rejected = reached.is_some();
         let status = if rejected { "rejected" } else { "reserved" };
-        let error_class = rejected.then(|| AiError::Budget.class().to_string());
+        let error_class = reached.as_ref().map(|error| error.class().to_string());
         let latency_ms = rejected.then_some(0);
         let http_attempts = i32::from(!rejected);
 
         db::query!(
             "INSERT INTO ai_invocations
                  (id, workspace_id, user_id, task, capability, connection_id, model_id, provider_kind, model_name,
-                  prompt_fingerprint, status, error_class, http_attempts, latency_ms, created_at)
+                  prompt_fingerprint, status, error_class, http_attempts, latency_ms, estimated_cost_usd,
+                  created_at)
              VALUES ({id}, {workspace_id}, {user_id}, {task}, {capability}, {connection_id}, {model_id}, {kind},
                      {model_name}, {prompt_fingerprint}, {status}, {error_class}, {http_attempts}, {latency_ms},
-                     {reserved_at}::timestamptz)"
+                     {estimated_cost}, {reserved_at}::timestamptz)"
         )
         .insert()
         .await?;
+        if let Some(error) = reached {
+            return Ok(ReservationOutcome::Rejected(error));
+        }
 
-        Ok(if rejected {
-            ReservationOutcome::Rejected(id)
-        } else {
-            ReservationOutcome::Reserved {
-                invocation_id: id,
-                requests_left: requests_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
-            }
+        // The row is saved first, so nothing waits for another workspace while the token of the server is held.
+        db::query!("SELECT pg_advisory_xact_lock(hashtextextended('ai-usage-server', 0))")
+            .statement()
+            .await?;
+        let over_server = db::query!(
+            "UPDATE ai_invocations SET status = 'rejected', error_class = 'server_limit', http_attempts = 0, latency_ms = 0
+             WHERE id = {id}
+               AND {server_limit}::numeric < (
+                   SELECT SUM(COALESCE(cost_usd, estimated_cost_usd))
+                   FROM ai_invocations
+                   WHERE status <> 'rejected'
+                     AND created_at >= date_trunc('day', {reserved_at}::timestamptz, 'UTC')
+               )"
+        )
+        .update()
+        .await?;
+        if over_server > 0 {
+            return Ok(ReservationOutcome::Rejected(AiError::ServerLimit));
+        }
+
+        Ok(ReservationOutcome::Reserved {
+            invocation_id: id,
+            requests_left: requests_left.map(|left| u32::try_from(left).unwrap_or(u32::MAX)),
         })
     })
     .await;
@@ -176,7 +261,7 @@ struct FinalizedRow {
 
 /// Finalizes the reservation's single telemetry row in place. Replaying the exact same
 /// finalization is idempotent. The cost stays NULL, which means unknown, unless the provider
-/// reported both token counts and the model has both prices.
+/// reported both token counts and the model has both prices. Until then the estimate counts for the day.
 pub async fn finalize(finalization: Finalization<'_>) -> laravel::Result<Uuid> {
     let Finalization {
         invocation_id,
@@ -262,16 +347,6 @@ pub async fn close_abandoned() -> laravel::Result<()> {
     .await
 }
 
-/// Whether the workspace has a money limit, so that a model needs both token prices. Reads in the
-/// caller's transaction.
-pub async fn has_money_limit(workspace_id: Uuid) -> laravel::Result<bool> {
-    let limited: Option<bool> =
-        db::query!("SELECT ai_monthly_budget_usd IS NOT NULL FROM workspaces WHERE id = {workspace_id}")
-            .scalar()
-            .await?;
-    Ok(limited.unwrap_or(false))
-}
-
 #[derive(db::FromRow, serde::Serialize)]
 pub struct MonthUsage {
     pub requests: i64,
@@ -293,4 +368,20 @@ pub async fn this_month(workspace_id: Uuid) -> laravel::Result<MonthUsage> {
     .select_one_as()
     .await?;
     usage.ok_or_else(|| laravel::Error::msg("AI usage missing"))
+}
+
+/// What counts for the daily limit of the workspace so far: the known costs, and the estimates of the other
+/// calls. Reads in the caller's transaction.
+pub async fn used_today(workspace_id: Uuid) -> laravel::Result<String> {
+    let used: Option<String> = db::query!(
+        "SELECT trim_scale(COALESCE(SUM(COALESCE(i.cost_usd, i.estimated_cost_usd)), 0))::text
+         FROM ai_invocations i
+         INNER JOIN workspaces w ON w.id = i.workspace_id
+         WHERE i.workspace_id = {workspace_id}
+           AND i.status <> 'rejected'
+           AND i.created_at >= date_trunc('day', now(), COALESCE(NULLIF(w.timezone, ''), 'UTC'))"
+    )
+    .scalar()
+    .await?;
+    used.ok_or_else(|| laravel::Error::msg("AI usage missing"))
 }

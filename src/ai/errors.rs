@@ -28,6 +28,10 @@ pub enum AiError {
     Unsupported,
     #[error("This workspace has used its AI budget for the month")]
     Budget,
+    #[error("The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow")]
+    DailyLimit,
+    #[error("The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow")]
+    ServerLimit,
     #[error(
         "This workspace has a money limit for AI, and no model for this has both token prices. Add them in the AI settings"
     )]
@@ -54,6 +58,8 @@ impl AiError {
             Self::Refused => "refused",
             Self::Unsupported => "unsupported",
             Self::Budget => "budget",
+            Self::DailyLimit => "daily_limit",
+            Self::ServerLimit => "server_limit",
             Self::NoPrice => "no_price",
             Self::InTransaction => "in_transaction",
             Self::Provider(_) => "provider",
@@ -64,7 +70,13 @@ impl AiError {
     pub fn falls_back(&self) -> bool {
         !matches!(
             self,
-            Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
+            Self::Unconfigured(_)
+                | Self::TurnedOff
+                | Self::Budget
+                | Self::DailyLimit
+                | Self::ServerLimit
+                | Self::NoPrice
+                | Self::InTransaction
         )
     }
 

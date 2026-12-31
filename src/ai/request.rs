@@ -5,6 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::ai::usage::TokenEstimate;
+
 /// A short name for one version of a prompt.
 pub(crate) fn fingerprint(prompt: &str) -> String {
     hex::encode(&Sha256::digest(prompt)[..8])
@@ -206,6 +208,39 @@ impl AiRequest {
         fingerprint(&json!([self.system, schema, tools]).to_string())
     }
 
+    /// What the request may use when its answer has `longest_answer` tokens. A file counts as a picture.
+    pub(crate) fn estimate(&self, longest_answer: u32) -> TokenEstimate {
+        let mut letters = self.system.len();
+        let mut pictures = 0;
+        if let Some(schema) = &self.schema {
+            letters += schema.name.len() + schema.schema.to_string().len();
+        }
+        for tool in &self.tools {
+            letters += tool.name.len() + tool.description.len() + tool.parameters.to_string().len();
+        }
+        for message in &self.messages {
+            match message {
+                AiMessage::User(parts) => {
+                    for part in parts {
+                        match part {
+                            Part::Text(text) => letters += text.len(),
+                            Part::Image { .. } | Part::File { .. } => pictures += 1,
+                        }
+                    }
+                }
+                AiMessage::Assistant { content, tool_calls } => {
+                    letters += content.as_ref().map_or(0, String::len);
+                    letters += tool_calls
+                        .iter()
+                        .map(|call| call.name.len() + call.arguments.len())
+                        .sum::<usize>();
+                }
+                AiMessage::ToolResult { content, .. } => letters += content.len(),
+            }
+        }
+        TokenEstimate::new(letters, pictures, longest_answer as usize)
+    }
+
     /// The system prompt with the schema spelled out, for providers or servers without native
     /// structured output.
     pub(crate) fn system_with_schema_instructions(&self) -> String {
@@ -223,5 +258,24 @@ impl AiRequest {
             Some(AiMessage::User(parts)) => parts.push(part),
             _ => self.messages.push(AiMessage::User(vec![part])),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_estimate_counts_letters_pictures_and_the_longest_answer() {
+        let words = AiRequest::new("a".repeat(1_000)).text("b".repeat(2_000));
+        assert_eq!(
+            words.estimate(1_024),
+            TokenEstimate {
+                tokens_in: 1_000,
+                tokens_out: 1_024
+            }
+        );
+        let pictures = words.image("image/png", vec![0; 9]).image("image/png", vec![0; 9]);
+        assert_eq!(pictures.estimate(1_024).tokens_in, 11_000);
     }
 }

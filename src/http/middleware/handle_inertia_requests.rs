@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
+use crate::assistant;
 use crate::migration;
 use crate::models::User;
 use crate::sign_up;
@@ -133,6 +134,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             workspace => workspace_prop,
             realtime => realtime_prop,
             can_open_migration => can_open_migration,
+            chat_open => assistant::chat_is_open(),
             sign_up_open => sign_up::is_open(),
             can_create_workspace => user.as_ref().is_some_and(sign_up::may_create_workspace),
         })

@@ -3,6 +3,7 @@ import { ScanLine } from 'lucide-react';
 import { postWorkspaceJson } from '@/components/review/api';
 import { AiModelMissing, AiTurnedOff } from '@/components/shared/AiNotice';
 import { formatMoney } from '@/lib/money';
+import { AI_DAY_IS_USED } from '@/types/ai';
 import { button, field, listText, muted, nameOf, surface } from './presentation';
 import type { RuleIndexResponse } from './types';
 
@@ -276,6 +277,8 @@ export function Scan({ slug, data }: Props) {
                                             AI notes are turned off for this workspace. The rule result above still
                                             applies.
                                         </AiTurnedOff>
+                                    ) : ai.error === 'daily_limit' || ai.error === 'server_limit' ? (
+                                        `${AI_DAY_IS_USED} The rule result above still applies.`
                                     ) : (
                                         `AI explanation unavailable (${ai.error.replaceAll('_', ' ')}). The rule result above still applies.`
                                     )}

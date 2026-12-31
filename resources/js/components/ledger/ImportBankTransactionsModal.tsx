@@ -19,6 +19,7 @@ import { Combobox } from '@/components/ui/Combobox';
 import { Modal } from '@/components/ui/Modal';
 import { getJsonHeaders } from '@/lib/csrf';
 import { parseCsv, readCsvText, triggerBlobDownload } from '@/lib/csv';
+import { AI_DAY_IS_USED } from '@/types/ai';
 import type { AccountItem } from '@/types/books';
 import { workspacePath } from '@/types/books';
 import { hasReferenceConflict, isPossibleRepeat, selectedAfterValidation } from './bankImportSelection';
@@ -180,6 +181,8 @@ const DATE_FORMATS = [
 const AI_STOPPED: Record<string, ReactNode> = {
     provider_auth:
         'The AI provider refused the API key. Suggestions come back when an admin saves a working key in the AI settings.',
+    ai_daily_limit: AI_DAY_IS_USED,
+    ai_server_limit: AI_DAY_IS_USED,
     ai_no_price: 'No AI model has a price yet. Suggestions come back when an admin adds the prices in the AI settings.',
     ai_unconfigured: (
         <>

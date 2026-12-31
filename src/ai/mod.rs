@@ -26,6 +26,7 @@ pub use switches::AiSwitch;
 use crate::models::{AiCapability, AiProviderKind};
 use crate::tenancy::with_admin_context;
 use providers::{HttpAttempts, ProviderDecisionReply, ProviderReply, ProviderTarget};
+use usage::TokenEstimate;
 
 /// Every use of AI in the app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +216,13 @@ impl CandidateRow {
         request.schema.is_some().then(|| repair_request(request, &reply.text))
     }
 
+    fn estimate(&self, request: &AiRequest) -> TokenEstimate {
+        let longest_answer = AiProviderKind::parse(&self.kind).map_or(request.max_tokens, |kind| {
+            providers::output_limit(kind, &self.model_id, request.max_tokens)
+        });
+        request.estimate(longest_answer)
+    }
+
     fn serves(&self, capability: AiCapability) -> bool {
         AiProviderKind::parse(&self.kind).is_some_and(|kind| providers::serves(kind, &self.model_id, capability))
     }
@@ -355,7 +363,13 @@ impl Ai {
                 };
                 let reserved = tokio::time::timeout(
                     remaining,
-                    self.reserve(task, capability, &candidate, Some(&fingerprint)),
+                    self.reserve(
+                        task,
+                        capability,
+                        &candidate,
+                        Some(&fingerprint),
+                        candidate.estimate(&attempt_request),
+                    ),
                 )
                 .await
                 .unwrap_or(Ok(Err(AiError::Timeout)))?;
@@ -516,7 +530,13 @@ impl Ai {
                     return Ok(Err(AiError::Timeout));
                 }
                 let reserved = self
-                    .before_deadline(self.reserve(task, capability, candidate, Some(&fingerprint)))
+                    .before_deadline(self.reserve(
+                        task,
+                        capability,
+                        candidate,
+                        Some(&fingerprint),
+                        candidate.estimate(&attempt_request),
+                    ))
                     .await?;
                 let slot = match reserved {
                     Ok(Some(slot)) => slot,
@@ -609,7 +629,7 @@ impl Ai {
                 }
             };
             let reserved = self
-                .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref()))
+                .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref(), request.estimate()))
                 .await?;
             let slot = match reserved {
                 Ok(Some(slot)) => slot,
@@ -740,6 +760,7 @@ impl Ai {
         capability: AiCapability,
         candidate: &CandidateRow,
         prompt_fingerprint: Option<&str>,
+        estimate: TokenEstimate,
     ) -> laravel::Result<Result<Option<Slot>, AiError>> {
         // A second request or a fallback can come minutes after the chain was read.
         let workspace_id = self.workspace_id;
@@ -754,6 +775,7 @@ impl Ai {
             connection_id: candidate.connection_id,
             model_id: candidate.model_row_id,
             prompt_fingerprint,
+            estimate,
         })
         .await?;
         Ok(match outcome {
@@ -764,7 +786,8 @@ impl Ai {
                 invocation_id,
                 attempts: HttpAttempts::up_to(requests_left),
             })),
-            usage::ReservationOutcome::Rejected(_) => Err(AiError::Budget),
+            usage::ReservationOutcome::Rejected(error) => Err(error),
+            usage::ReservationOutcome::Unpriced => Err(AiError::NoPrice),
             usage::ReservationOutcome::ModelGone => Ok(None),
             usage::ReservationOutcome::Busy => Err(AiError::Timeout),
         })
@@ -804,7 +827,8 @@ impl Ai {
 
 /// The task override's usable models if one exists and yields at least one usable candidate for
 /// `capabilities`, else the capability default's usable models, in order, with the connections whose
-/// key was refused at the end. With a money limit, only models with both token prices are usable.
+/// key was refused at the end. Every workspace has a money limit for the day, so only models with both token
+/// prices are usable.
 /// Reads in the caller's transaction.
 async fn candidates(
     workspace_id: Uuid,
@@ -814,7 +838,6 @@ async fn candidates(
     let Some(capability) = capabilities.first().copied() else {
         return Ok(Err(AiError::Unconfigured("")));
     };
-    let needs_price = usage::has_money_limit(workspace_id).await?;
     let mut left_out_for_price = false;
     let task_name = task.as_str();
     let capability_name = capability.as_str();
@@ -859,7 +882,7 @@ async fn candidates(
             if let Some(index) = rows.iter().position(|row| row.model_row_id == id) {
                 let row = rows.swap_remove(index);
                 if row.usable_for(capabilities) && row.serves(capability) {
-                    if needs_price && !row.priced {
+                    if !row.priced {
                         left_out_for_price = true;
                     } else {
                         ordered.push(row);

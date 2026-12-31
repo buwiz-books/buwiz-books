@@ -819,7 +819,10 @@ async fn assert_a_silent_check_is_recorded_as_timed_out(
     let resp = app
         .post(format!("/w/{slug}/ai/models"))
         .acting_as(&owner)
-        .json(json!({ "connection_id": connection_id, "model_id": model, "capabilities": [capability] }))
+        .json(
+            json!({ "connection_id": connection_id, "model_id": model, "capabilities": [capability],
+            "input_price_per_mtok": "0.40", "output_price_per_mtok": "1.60" }),
+        )
         .await;
     resp.assert_status(201);
     let model_id: Uuid = resp.json()["model_id"].as_str().unwrap().parse().unwrap();
@@ -1316,6 +1319,8 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
             "model_id": "gpt-4.1-mini",
             "display_name": "Fast Mini",
             "capabilities": ["text"],
+            "input_price_per_mtok": "0.40",
+            "output_price_per_mtok": "1.60",
         }))
         .await;
     fast_resp.assert_status(201);
@@ -1329,6 +1334,8 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
             "model_id": "o3-mini",
             "display_name": "Reasoning O3",
             "capabilities": ["text"],
+            "input_price_per_mtok": "1.10",
+            "output_price_per_mtok": "4.40",
         }))
         .await;
     reasoning_resp.assert_status(201);
@@ -1433,6 +1440,8 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
             "model_id": "gpt-4o",
             "display_name": "Vision Model",
             "capabilities": ["vision"],
+            "input_price_per_mtok": "2.50",
+            "output_price_per_mtok": "10.00",
             "enabled": true
         }))
         .await;
@@ -1722,7 +1731,7 @@ async fn a_limit_that_is_left_out_keeps_its_value_and_null_removes_it(app: Appli
         saved.assert_status(200);
         assert_eq!(
             saved.json()["budget"],
-            json!({ "monthly_budget_usd": budget, "monthly_request_cap": cap })
+            json!({ "daily_budget_usd": "1.00", "monthly_budget_usd": budget, "monthly_request_cap": cap })
         );
     }
     Ok(())
@@ -1809,9 +1818,7 @@ async fn a_workspace_has_at_most_20_connections_and_100_models(app: Application)
 }
 
 #[laravel::test]
-async fn a_check_needs_prices_under_a_money_limit_and_the_page_shows_the_month(
-    app: Application,
-) -> laravel::Result<()> {
+async fn a_check_needs_prices_and_the_page_shows_the_month(app: Application) -> laravel::Result<()> {
     let owner = make_user("Owner", "owner@ai-month.test").await?;
     create_workspace(&app, &owner, "ai-month").await;
     let connection_id = add_openai(&app, &owner, "ai-month").await;
@@ -1832,8 +1839,6 @@ async fn a_check_needs_prices_under_a_money_limit_and_the_page_shows_the_month(
         checked.assert_status(200);
         checked.json()
     };
-    patch(String::new(), json!({ "monthly_budget_usd": "5" })).await;
-
     let http = client::fake()
         .with("api.openai.com/*", openai_reply(r#"{"code":"wrong"}"#))
         .prevent_stray_requests();

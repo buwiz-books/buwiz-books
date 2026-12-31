@@ -104,7 +104,10 @@ impl<'a> Books<'a> {
     async fn model(&self, connection_id: &Value, model_id: &str, capabilities: Value) -> Value {
         self.post(
             "/ai/models",
-            json!({ "connection_id": connection_id, "model_id": model_id, "capabilities": capabilities }),
+            json!({
+                "connection_id": connection_id, "model_id": model_id, "capabilities": capabilities,
+                "input_price_per_mtok": "0.50", "output_price_per_mtok": "2.00",
+            }),
         )
         .await["model_id"]
             .take()

@@ -181,6 +181,8 @@ describe('aiErrorText', () => {
         'refused',
         'unsupported',
         'budget',
+        'daily_limit',
+        'server_limit',
         'no_price',
         'provider',
     ])('has its own text for %s', (reason) => {

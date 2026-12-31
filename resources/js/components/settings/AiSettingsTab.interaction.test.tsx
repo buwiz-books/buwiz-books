@@ -51,8 +51,9 @@ const settings: AiSettingsPayload = {
     },
     task_overrides: { assistant_plan: ['embedder', 'writer'] },
     tasks: [{ name: 'assistant_plan', capability: 'text', label: 'Planning', hint: '' }],
-    budget: { monthly_budget_usd: null, monthly_request_cap: null },
+    budget: { daily_budget_usd: '1.00', monthly_budget_usd: null, monthly_request_cap: null },
     usage: { requests: 12, known_cost_usd: '0.041200', calls_without_cost: 1 },
+    used_today_usd: '0.009548',
     provider_kinds: [],
     capabilities: ['text', 'embeddings'],
 };
@@ -156,7 +157,32 @@ describe('A model whose provider cannot do the work', () => {
     });
 });
 
-describe('Monthly limits', () => {
+describe('Limits', () => {
+    it('shows what was used today and saves the limit for one day', async () => {
+        expect(document.body.textContent).toContain('Used today: $0.0095');
+        const field = [...document.querySelectorAll('label')].find((label) =>
+            label.textContent?.includes('Most money for one day (USD)'),
+        )!;
+        const input = field.querySelector('input')!;
+        expect(input.value).toBe('1.00');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '2.50');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await press([...document.querySelectorAll('button')].find((b) => b.textContent === 'Save limits')!);
+        expect(vi.mocked(fetch).mock.lastCall).toMatchObject([
+            '/w/demo/ai',
+            {
+                method: 'PATCH',
+                body: '{"daily_budget_usd":"2.50","monthly_budget_usd":null,"monthly_request_cap":null}',
+            },
+        ]);
+    });
+
+    it('says which models have no price', () => {
+        expect(modelRow('writer').textContent).toContain('No price yet');
+    });
+
     it('shows what was used this month', () => {
         expect(document.body.textContent).toContain(
             'This month: 12 requests. Known cost: $0.0412. No known cost: 1 call.',

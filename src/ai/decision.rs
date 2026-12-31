@@ -2,6 +2,8 @@ use std::time::Duration;
 
 use typesafe_sdk::{JsonContent, Question};
 
+use crate::ai::usage::TokenEstimate;
+
 #[derive(Clone, Debug)]
 pub struct DecisionImage {
     /// The placeholder that appears in `state`, question instructions, or criteria, such as `<photo>`.
@@ -71,5 +73,15 @@ impl DecisionRequest {
 
     pub fn has_images(&self) -> bool {
         !self.images.is_empty()
+    }
+
+    /// What the request may use. The answers only repeat names and options of the questions, so they are
+    /// not longer than the questions.
+    pub(crate) fn estimate(&self) -> TokenEstimate {
+        // A question that can't be written down is refused before anything is sent.
+        let letters = |json: serde_json::Result<String>| json.map_or(0, |json| json.len());
+        let questions = letters(serde_json::to_string(&self.questions));
+        let state = letters(serde_json::to_string(&self.state));
+        TokenEstimate::new(state + questions, self.images.len(), questions.div_ceil(3))
     }
 }

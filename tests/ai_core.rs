@@ -34,6 +34,11 @@ const DECIDE: AiTask = AiTask {
     capability: AiCapability::Decision,
 };
 
+const ESTIMATE: usage::TokenEstimate = usage::TokenEstimate {
+    tokens_in: 1_000,
+    tokens_out: 1_024,
+};
+
 #[derive(Debug, Deserialize, PartialEq)]
 struct Suggestion {
     category: String,
@@ -701,6 +706,7 @@ async fn concurrent_reservations_fail_closed_at_the_exact_monthly_cap_without_cr
                             connection_id,
                             model_id,
                             prompt_fingerprint: None,
+                            estimate: ESTIMATE,
                         })
                         .await
                     });
@@ -827,6 +833,7 @@ async fn reservation_finalization_replay_and_interruption_lifecycle_are_counted_
             connection_id: conn,
             model_id,
             prompt_fingerprint: None,
+            estimate: ESTIMATE,
         })
     };
     let released_id = match reserve().await? {
@@ -1843,7 +1850,7 @@ async fn a_reply_without_token_counts_has_an_unknown_cost(app: Application) -> l
 }
 
 #[laravel::test]
-async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Application) -> laravel::Result<()> {
+async fn a_model_without_prices_is_passed_over(app: Application) -> laravel::Result<()> {
     let ws_id = workspace(&app, "ai-no-price").await?;
     let openai = connection(ws_id, "openai", None, true).await?;
     let anthropic = connection(ws_id, "anthropic", None, true).await?;
@@ -1856,7 +1863,6 @@ async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Applicatio
     })
     .await?;
     set_default(ws_id, "text", &[unpriced, priced]).await?;
-    set_limits(ws_id, Some("5"), None).await?;
 
     let http = client::fake()
         .with("api.openai.com/*", openai_reply(r#"{"category":"Meals"}"#))
@@ -1881,13 +1887,6 @@ async fn with_a_money_limit_a_model_without_prices_is_not_called(app: Applicatio
     assert_eq!(error, AiError::NoPrice);
     assert!(error.to_string().contains("Add them in the AI settings"));
     http.assert_sent_count(1);
-
-    set_limits(ws_id, None, None).await?;
-    let outcome = ai
-        .json::<Suggestion>(CATEGORIZE, &suggestion_request())
-        .await?
-        .expect("answer");
-    assert_eq!(outcome.value.category, "Meals");
     Ok(())
 }
 
@@ -2171,6 +2170,7 @@ async fn an_import_that_holds_the_workspace_does_not_hold_up_a_reservation(_app:
                 connection_id,
                 model_id,
                 prompt_fingerprint: None,
+                estimate: ESTIMATE,
             })
             .await;
             let _ = release_tx.send(());
