@@ -481,7 +481,10 @@ const PAGES: &[(&str, &str)] = &[
     ("api-tokens", "Forms"),
     ("transactions", "Second Bank"),
     ("transactions/create", "Second Bank"),
-    ("transactions/export.csv", "Parking"),
+    (
+        "transactions/export.csv?date_from=2026-10-01&date_to=2026-12-31",
+        "Parking",
+    ),
     ("accounts", "Second Bank"),
     ("category-mappings", "account_id"),
     ("reference", "Ayala"),
