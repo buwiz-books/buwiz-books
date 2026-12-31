@@ -1051,6 +1051,64 @@ fn vat_label_sentence(account: &ExistingAccountRow) -> String {
     )
 }
 
+/// The income categories that an account can have, as the category form lists them.
+enum IncomeCategory {
+    SalesOfGoodsAndServices,
+    GrossSalesGoods,
+    GrossReceiptsServices,
+    ProfessionalAndServiceFees,
+    RentalIncome,
+    ExemptSales,
+    ExemptIncome,
+    IncomeUnderFinalTax,
+    CapitalGains,
+    OtherTaxableIncome,
+}
+
+impl IncomeCategory {
+    fn from_label(label: &str) -> Option<Self> {
+        Some(match label {
+            "sales_of_goods_and_services" => Self::SalesOfGoodsAndServices,
+            "gross_sales_goods" => Self::GrossSalesGoods,
+            "gross_receipts_services" => Self::GrossReceiptsServices,
+            "professional_and_service_fees" => Self::ProfessionalAndServiceFees,
+            "rental_income" => Self::RentalIncome,
+            "exempt_sales" => Self::ExemptSales,
+            "exempt_income" => Self::ExemptIncome,
+            "income_under_final_tax" => Self::IncomeUnderFinalTax,
+            "capital_gains" => Self::CapitalGains,
+            "other_taxable_income" => Self::OtherTaxableIncome,
+            _ => return None,
+        })
+    }
+
+    fn is_ordinary_sales(&self) -> bool {
+        match self {
+            Self::SalesOfGoodsAndServices
+            | Self::GrossSalesGoods
+            | Self::GrossReceiptsServices
+            | Self::ProfessionalAndServiceFees
+            | Self::RentalIncome => true,
+            Self::ExemptSales
+            | Self::ExemptIncome
+            | Self::IncomeUnderFinalTax
+            | Self::CapitalGains
+            | Self::OtherTaxableIncome => false,
+        }
+    }
+}
+
+/// Whether the account holds sales that the 3% percentage tax is on when the business is not registered for VAT: a
+/// revenue account that is not VAT-exempt, with an ordinary sales or service category or with none. An import can bring
+/// a category that is not in the list, and that one does not count.
+fn takes_percentage_tax(account: &ExistingAccountRow) -> bool {
+    let category = account.bir_income_category.as_deref().map_or("", str::trim);
+    account.account_type == "revenue"
+        && !account.is_vat_exempt
+        && account.vat_classification.as_deref() != Some("vat_exempt")
+        && (category.is_empty() || IncomeCategory::from_label(category).is_some_and(|c| c.is_ordinary_sales()))
+}
+
 /// The sentences about the VAT label and the tax code of a sales account. `docs/buwiz-forms-export.md` has them as a
 /// table, under "What the preview says about the labels of an account".
 fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow) -> Vec<String> {
@@ -1065,19 +1123,14 @@ fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow
         CoaPreset::PhilippinesSmbNonVat | CoaPreset::PhilippinesSmbEightPercent => &["non_vat"],
     };
     let label = account.vat_classification.as_deref();
-    let is_exempt = account.is_vat_exempt
-        || label == Some("vat_exempt")
-        || matches!(
-            account.bir_income_category.as_deref(),
-            Some("exempt_sales" | "exempt_income")
-        );
+    let takes_percentage_tax = takes_percentage_tax(account);
     let code = account.default_atc_code.as_deref().map_or("", str::trim);
 
     let mut sentences = Vec::new();
     if label.is_some_and(|label| !list_labels.contains(&label)) {
         sentences.push(vat_label_sentence(account));
     }
-    if preset == CoaPreset::PhilippinesSmbNonVat && code.is_empty() && !is_exempt {
+    if preset == CoaPreset::PhilippinesSmbNonVat && code.is_empty() && takes_percentage_tax {
         sentences.push(format!(
             "{} ({}) has no tax code. Add PT010 on the account if the business pays the 3% percentage tax.",
             account.name, account.account_number
@@ -1087,7 +1140,9 @@ fn label_sentences(preset: CoaPreset, number: &str, account: &ExistingAccountRow
     let reason_to_remove = match preset {
         CoaPreset::PhilippinesSmb => Some("the business is registered for VAT"),
         CoaPreset::PhilippinesSmbEightPercent => Some("the business uses the 8% income tax rate"),
-        _ => is_exempt.then_some("its sales are VAT-exempt"),
+        _ => (!takes_percentage_tax).then_some(
+            "its income does not take the 3% percentage tax, such as VAT-exempt sales, interest or capital gains",
+        ),
     };
     if let Some(reason) = reason_to_remove.filter(|_| code.eq_ignore_ascii_case("PT010")) {
         sentences.push(format!(

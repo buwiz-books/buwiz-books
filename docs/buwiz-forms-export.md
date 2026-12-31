@@ -86,7 +86,7 @@ line. One exception: when the VAT list leaves an account with another name on 40
 - **Label**: the account keeps its VAT label. Change it if the business changed its VAT registration.
 - **Add**: the account has no tax code. Add PT010 if the business pays the 3% percentage tax.
 - **Remove**: the account keeps PT010. The reason to remove it depends on the list: the business is registered for VAT (VAT
-  list), its sales are VAT-exempt (3% list), or the business uses the 8% income tax rate (8% list).
+  list), its income does not take the 3% tax (3% list), or the business uses the 8% income tax rate (8% list).
 
 | VAT label | PT010 | VAT list, 40100 and 40200 | VAT list, 40300 | 3% list, 40100 and 40200 | 3% list, 40300 | 8% list, 40100 and 40200 | 8% list, 40300 |
 |---|---|---|---|---|---|---|---|
@@ -98,13 +98,28 @@ line. One exception: when the VAT list leaves an account with another name on 40
 | VAT-exempt | yes | Label, Remove | Remove | Label, Remove | Remove | Label, Remove | Remove |
 | Non-VAT | no | Label | Label | Add | Add | - | - |
 | Non-VAT | yes | Label, Remove | Label, Remove | - | - | Remove | Remove |
+| Non-VAT, but not sales that the 3% tax is on | no | Label | Label | - | - | - | - |
+| Non-VAT, but not sales that the 3% tax is on | yes | Label, Remove | Label, Remove | Remove | Remove | Remove | Remove |
 | None | no | - | - | Add | Add | - | - |
 | None | yes | Remove | Remove | - | - | Remove | Remove |
 
-**Add** never comes for an account that is marked VAT-exempt or has an exempt income category, whatever its label. In the
-3% list, such an account with PT010 gets **Remove**. An
-account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels, so
-it gives none of these sentences.
+The income category says whether an account holds sales that the 3% tax is on:
+
+| Income category | Sales that the 3% tax is on |
+|---|---|
+| Sales of Goods and Services, Gross Sales, Gross Receipts, Professional and Service Fees, Rental Income | yes |
+| no category | yes |
+| Exempt Sales, Tax-Exempt Income | no |
+| Income Under Final Tax (bank interest, dividends) | no |
+| Capital Gains | no |
+| Other Taxable Income (exchange gains) | no |
+| any other text, for example from an import | no |
+
+An account with the label VAT-exempt or the VAT-exempt mark is never such sales, whatever its category. In the 3% list, an
+account that is not such sales never gets **Add**, whatever its label, and it gets **Remove** when it has PT010.
+
+An account with another code than PT010 counts as "no", but **Add** does not come for it. The general list has no labels,
+so it gives none of these sentences.
 
 **Other lines of the list that carry a VAT label.** The account that such a line uses gets **Label** when it has a label
 that differs from the label of the line, and it is on the number of the line or has the name of the line. An account that

@@ -3784,7 +3784,7 @@ async fn the_3_percent_list_adds_pt010_to_ordinary_sales_on_the_exempt_number(ap
     assert!(
         warns_about(
             &preview,
-            "Delivery Income (40300) keeps the 3% tax code PT010. Remove it if its sales are VAT-exempt."
+            "Delivery Income (40300) keeps the 3% tax code PT010. Remove it if its income does not take the 3% percentage tax, such as VAT-exempt sales, interest or capital gains."
         ),
         "{preview}"
     );
@@ -3806,5 +3806,110 @@ async fn the_vat_list_asks_to_remove_pt010_after_the_label_is_changed(app: Appli
         ),
         "{preview}"
     );
+    Ok(())
+}
+
+async fn set_income_category(slug: &str, number: &str, category: Option<&str>) -> laravel::Result<()> {
+    let (slug, number, category) = (slug.to_string(), number.to_string(), category.map(str::to_string));
+    with_admin_context(async move || {
+        db::query!(
+            "UPDATE accounts SET bir_income_category = {category}
+             WHERE account_number = {number} AND workspace_id = (SELECT id FROM workspaces WHERE slug = {slug})"
+        )
+        .update()
+        .await?;
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn the_income_category_says_whether_pt010_belongs_on_an_account(app: Application) -> laravel::Result<()> {
+    // Whether the 3% tax is on the category. The table is in docs/buwiz-forms-export.md.
+    let categories = [
+        ("sales_of_goods_and_services", true),
+        ("gross_sales_goods", true),
+        ("gross_receipts_services", true),
+        ("professional_and_service_fees", true),
+        ("exempt_sales", false),
+        ("rental_income", true),
+        ("other_taxable_income", false),
+        ("capital_gains", false),
+        ("income_under_final_tax", false),
+        ("exempt_income", false),
+    ];
+    let form = include_str!("../resources/js/lib/coa.ts");
+    let options = form
+        .split("const BIR_INCOME_OPTIONS")
+        .nth(1)
+        .and_then(|rest| rest.split("];").next())
+        .expect("income categories of the form");
+    let of_the_form: Vec<&str> = options
+        .split("value: '")
+        .skip(1)
+        .filter_map(|option| option.split('\'').next())
+        .collect();
+    assert_eq!(of_the_form, categories.map(|(category, _)| category));
+
+    let slug = "category-table";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb").await?;
+    let others = [(None, true), (Some("Grants"), false)];
+    let categories = categories.map(|(category, takes_tax)| (Some(category), takes_tax));
+    for (category, takes_tax) in categories.into_iter().chain(others) {
+        for code in [None, Some("PT010")] {
+            for number in ["40100", "40300"] {
+                label_account(slug, number, Some("non_vat"), code).await?;
+                set_income_category(slug, number, category).await?;
+            }
+            let has_code = code.is_some();
+            let in_3_percent_list = match (takes_tax, has_code) {
+                (true, false) => vec!["Add"],
+                (false, true) => vec!["Remove"],
+                _ => vec![],
+            };
+            for (list, expected) in [
+                (
+                    "philippines_smb",
+                    if has_code {
+                        vec!["Label", "Remove"]
+                    } else {
+                        vec!["Label"]
+                    },
+                ),
+                ("philippines_smb_non_vat", in_3_percent_list),
+                (
+                    "philippines_smb_8_percent",
+                    if has_code { vec!["Remove"] } else { vec![] },
+                ),
+                ("general_small_business", vec![]),
+            ] {
+                let preview = preview_preset(&app, &owner, slug, list).await;
+                for number in ["40100", "40300"] {
+                    assert_eq!(
+                        label_warnings(&preview, number),
+                        expected,
+                        "{list} {number} {category:?} {code:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_3_percent_list_keeps_pt010_off_bank_interest(app: Application) -> laravel::Result<()> {
+    let slug = "bank-interest";
+    let owner = workspace_with_preset(&app, slug, "philippines_smb_non_vat").await?;
+    let rows = json!([
+        { "name": "Bank Interest", "account_number": "40300", "account_type": "revenue", "subtype": "sales_revenue" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    for (code, expected) in [(None, vec![]), (Some("PT010"), vec!["Remove"])] {
+        label_account(slug, "40300", Some("non_vat"), code).await?;
+        set_income_category(slug, "40300", Some("income_under_final_tax")).await?;
+        let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+        assert_eq!(label_warnings(&preview, "40300"), expected, "{preview}");
+    }
     Ok(())
 }
