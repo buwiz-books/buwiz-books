@@ -213,7 +213,7 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | Switch | What it does | In step 1, on a live server |
 | --- | --- | --- |
 | `BOOKS_SIGN_UP` | `open` lets anyone create an account and workspaces | Only invited people can create an account |
-| `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00. The lowest limit holds | `5` |
+| `BOOKS_AI_SERVER_DAILY_LIMIT_USD` | The most that the AI may cost all workspaces together in one day, which starts at midnight UTC. Each workspace also has its own daily limit in the AI settings, which starts at 1.00. The lowest limit holds. A model whose estimate does not fit is skipped and the next model of the job is asked, so a model with prices of 0 still answers | `5` |
 | `BOOKS_AI_BUSINESS_DAILY_MAX_USD` | The most that the AI may cost one workspace in one day, whatever its admins type in the AI settings. The day starts at midnight in the time zone of the workspace. In one UTC day a workspace reserves at most twice this amount, and it counts for the limit of the server with at most twice this amount | `1.00` |
 | `BOOKS_ASSISTANT_CHAT` | `true` opens the chat, `false` closes it: its messages, threads, runs, memories, reports, name search and draft entries. The items to review on the overview and the approval of a bank match work either way. It is open on a local machine | Closed |
 | `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |

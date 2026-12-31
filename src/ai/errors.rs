@@ -83,13 +83,13 @@ impl AiError {
         Self::DAY_LIMITS.contains(&self.class())
     }
 
-    /// Whether the next model in the fallback chain is worth trying.
+    /// Whether the next model in the fallback chain is worth trying. After a limit for one day, a cheaper one
+    /// may still fit.
     pub fn falls_back(&self) -> bool {
-        !self.is_day_limit()
-            && !matches!(
-                self,
-                Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
-            )
+        !matches!(
+            self,
+            Self::Unconfigured(_) | Self::TurnedOff | Self::Budget | Self::NoPrice | Self::InTransaction
+        )
     }
 
     pub(crate) fn from_status(status: u16) -> Self {

@@ -540,11 +540,11 @@ impl StatementReading {
             return Ok(result);
         }
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
-        let model_so_far = pages
+        let mut model_so_far = pages
             .iter()
             .find(|page| page.status == "completed")
             .and_then(|page| page.model.clone());
-        let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).asking_first(model_so_far);
+        let mut day_limit: Option<AiError> = None;
 
         let already_rejected = first_page_rejected(&pages);
         for page in pages
@@ -557,6 +557,8 @@ impl StatementReading {
                 height: page.height as u32,
             };
             let request = page_request(&image, page.page_index, extraction.page_count);
+            // An import needs all pages from one model.
+            let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).staying_with(model_so_far.clone());
             match ai.json::<PageReading>(STATEMENT_EXTRACTION, &request).await? {
                 Ok(outcome) => {
                     let outcome_model = outcome.model_label;
@@ -572,35 +574,45 @@ impl StatementReading {
                     .await?;
                     page.status = "completed".to_string();
                     page.result = Some(Json(outcome.value));
+                    model_so_far.get_or_insert_with(|| outcome_model.clone());
                     page.model = Some(outcome_model);
                     if page.page_index == 0 && not_statement {
                         break;
                     }
                 }
+                Err(error) if retryable_provider_error(&error) => {
+                    return Err(laravel::Error::new(500, TransientProviderError(error)));
+                }
+                // The page stays unread. A read that starts later takes over the finished pages and reads this one.
+                Err(_) if let Some(limit) = ai.day_limit() => {
+                    day_limit.get_or_insert_with(|| limit.clone());
+                }
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
                     | AiError::Budget
-                    | AiError::DailyLimit
-                    | AiError::ServerLimit
-                    | AiError::OverDailyLimit
-                    | AiError::OverServerLimit
                     | AiError::NoPrice
                     | AiError::Auth
                     | AiError::KeyUnreadable),
                 ) => {
+                    if day_limit.is_some() {
+                        break;
+                    }
                     let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
                     Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
                     return Ok(failed);
-                }
-                Err(error) if retryable_provider_error(&error) => {
-                    return Err(laravel::Error::new(500, TransientProviderError(error)));
                 }
                 Err(error) => {
                     Self::store_page(workspace_id, extraction_id, page.page_index, "failed", None, None).await?;
                     page.status = format!("failed:{}", error.class());
                 }
             }
+        }
+
+        if let Some(error) = day_limit {
+            let failed = StatementExtraction::failed(format!("{error}. Enter the statement details manually."));
+            Self::finish(workspace_id, extraction_id, &failed, Some(error.class())).await?;
+            return Ok(failed);
         }
 
         let completed_page_model = consistent_completed_page_model(&pages);

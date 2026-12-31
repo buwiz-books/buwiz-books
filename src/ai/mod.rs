@@ -10,6 +10,7 @@ pub mod request;
 pub mod switches;
 pub mod usage;
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use laravel::db::{self, Json};
@@ -172,6 +173,31 @@ struct CandidateRow {
     priced: bool,
 }
 
+/// The models of a chain that were not asked, because a limit for one day has no room for their estimate.
+#[derive(Default)]
+struct Skipped {
+    limit: Option<AiError>,
+    /// Whether the day had room for one of the models.
+    fits: bool,
+}
+
+impl Skipped {
+    /// Keeps the limit that ends with the day before one that needs a cheaper model.
+    fn add(&mut self, limit: AiError) {
+        if matches!(
+            self.limit,
+            None | Some(AiError::OverDailyLimit | AiError::OverServerLimit)
+        ) {
+            self.limit = Some(limit);
+        }
+    }
+
+    /// The limit when no model fits, else how the last model that was asked failed.
+    fn or(self, last_error: AiError) -> AiError {
+        self.limit.filter(|_| !self.fits).unwrap_or(last_error)
+    }
+}
+
 /// A call that is reserved and may be sent.
 struct Slot {
     invocation_id: Uuid,
@@ -246,6 +272,7 @@ pub struct Ai {
     user_id: Option<i64>,
     deadline: Option<Instant>,
     first_model: Option<String>,
+    day_limit: OnceLock<AiError>,
 }
 
 impl Ai {
@@ -255,13 +282,25 @@ impl Ai {
             user_id,
             deadline: None,
             first_model: None,
+            day_limit: OnceLock::new(),
         }
     }
 
-    /// Asks the model with this label before the others of a chain that has it.
-    pub fn asking_first(mut self, model_label: Option<String>) -> Self {
+    /// Asks the model with this label before the others of a chain that has it, and none of the others when a
+    /// limit for one day has no room for it.
+    pub fn staying_with(mut self, model_label: Option<String>) -> Self {
         self.first_model = model_label;
         self
+    }
+
+    /// The limit for one day that first refused a request of `json`, `text` or `complete`, also when the answer
+    /// was another error or came from another model.
+    pub fn day_limit(&self) -> Option<&AiError> {
+        self.day_limit.get()
+    }
+
+    fn stays_with(&self, candidate: &CandidateRow) -> bool {
+        self.first_model.as_deref() == Some(candidate.label().as_str())
     }
 
     /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
@@ -341,6 +380,7 @@ impl Ai {
         };
 
         let mut last_error = AiError::Timeout;
+        let mut skipped = Skipped::default();
         let mut with_keys = Vec::with_capacity(candidates.len());
         for candidate in candidates {
             match candidate.api_key() {
@@ -382,15 +422,20 @@ impl Ai {
                 .await
                 .unwrap_or(Ok(Err(AiError::Timeout)))?;
                 let slot = match reserved {
-                    Ok(Some(slot)) => slot,
+                    Ok(Some(slot)) => {
+                        skipped.fits = true;
+                        slot
+                    }
                     Ok(None) => {
                         if budget.http_attempts_used() == 0 {
                             last_error = AiError::Unconfigured(capability.as_str());
                         }
                         break;
                     }
-                    // The cut-off reply is about this request, and a smaller one may still fit in the day.
-                    Err(error) if cut_off && error.is_day_limit() => return Ok(Err(last_error)),
+                    Err(error) if error.is_day_limit() => {
+                        skipped.add(error);
+                        break;
+                    }
                     Err(error) => return Ok(Err(error)),
                 };
 
@@ -478,7 +523,7 @@ impl Ai {
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     pub async fn text(&self, task: AiTask, request: &AiRequest) -> laravel::Result<Result<AiOutcome<String>, AiError>> {
@@ -523,6 +568,7 @@ impl Ai {
 
         let fingerprint = request.fingerprint();
         let mut last_error = AiError::Unconfigured(capability.as_str());
+        let mut skipped = Skipped::default();
         for candidate in &candidates {
             let api_key = match candidate.api_key() {
                 Ok(api_key) => api_key,
@@ -549,10 +595,19 @@ impl Ai {
                     ))
                     .await?;
                 let slot = match reserved {
-                    Ok(Some(slot)) => slot,
+                    Ok(Some(slot)) => {
+                        skipped.fits = true;
+                        slot
+                    }
                     Ok(None) => break,
-                    // The cut-off reply is about this request, and a smaller one may still fit in the day.
-                    Err(error) if cut_off && error.is_day_limit() => return Ok(Err(last_error)),
+                    Err(error) if error.is_day_limit() => {
+                        self.day_limit.get_or_init(|| error.clone());
+                        skipped.add(error);
+                        if self.stays_with(candidate) {
+                            return Ok(Err(skipped.or(last_error)));
+                        }
+                        break;
+                    }
                     Err(error) => return Ok(Err(error)),
                 };
 
@@ -595,7 +650,11 @@ impl Ai {
                         if error == AiError::Auth {
                             mark_connection_invalid(self.workspace_id, candidate.connection_id).await?;
                         }
-                        let falls_back = error.falls_back();
+                        let mut falls_back = error.falls_back();
+                        if error.is_day_limit() {
+                            self.day_limit.get_or_init(|| error.clone());
+                            falls_back = !self.stays_with(candidate);
+                        }
                         last_error = after_cut_off(cut_off, error);
                         if !falls_back {
                             return Ok(Err(last_error));
@@ -605,7 +664,7 @@ impl Ai {
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     /// Runs typed System One questions on a native decision provider. The chain leaves out models
@@ -627,6 +686,7 @@ impl Ai {
 
         let fingerprint = request.prompt.map(request::fingerprint);
         let mut last_error = AiError::Unconfigured(capability.as_str());
+        let mut skipped = Skipped::default();
         for candidate in &candidates {
             if self.out_of_time() {
                 return Ok(Err(AiError::Timeout));
@@ -644,8 +704,15 @@ impl Ai {
                 .before_deadline(self.reserve(task, capability, candidate, fingerprint.as_deref(), request.estimate()))
                 .await?;
             let slot = match reserved {
-                Ok(Some(slot)) => slot,
+                Ok(Some(slot)) => {
+                    skipped.fits = true;
+                    slot
+                }
                 Ok(None) => continue,
+                Err(error) if error.is_day_limit() => {
+                    skipped.add(error);
+                    continue;
+                }
                 Err(error) => return Ok(Err(error)),
             };
 
@@ -686,7 +753,7 @@ impl Ai {
                 }
             }
         }
-        Ok(Err(last_error))
+        Ok(Err(skipped.or(last_error)))
     }
 
     async fn call_with_budget(

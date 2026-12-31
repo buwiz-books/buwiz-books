@@ -1553,30 +1553,101 @@ async fn a_read_that_a_fallback_model_started_goes_on_with_that_model(app: Appli
     Ok(())
 }
 
+/// Moves the calls and reads so far to the day before.
+async fn a_day_later(ws_id: Uuid) -> laravel::Result<()> {
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_invocations SET created_at = created_at - interval '1 day' WHERE workspace_id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn statuses(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<String>> {
+    let pages = page_statuses(ws_id, extraction_id).await?;
+    Ok(pages.into_iter().map(|(_, status)| status).collect())
+}
+
 #[laravel::test]
-async fn a_cut_off_page_whose_larger_request_is_over_the_day_fails_alone(app: Application) -> laravel::Result<()> {
+async fn a_page_that_the_day_limit_stopped_is_the_only_one_read_the_next_day(app: Application) -> laravel::Result<()> {
     let (ws_id, owner) = configured_reader(&app, "statement-cut-off-page").await?;
     let _queue = queue::fake();
     let mut cut_off = openai_reply("{");
     cut_off["choices"][0]["finish_reason"] = json!("length");
+    let mut second_page = november_page();
+    second_page["lines"] = json!([]);
     let http = client::fake()
         .with(
             "api.openai.com/v1/chat/completions",
             client::sequence()
                 .push(cut_off)
+                .push(openai_reply(&second_page.to_string()))
                 .push(openai_reply(&november_page().to_string())),
         )
         .prevent_stray_requests();
     // A page is estimated at a little more than 0.029, and at 0.045 with twice the room for the answer.
     set_daily_limit(ws_id, "0.04").await?;
+    let stopped = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, stopped).await?;
+    http.assert_sent_count(2);
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    assert!(
+        result.reasons[0].starts_with("This is more than the AI may cost in one day here."),
+        "{:?}",
+        result.reasons
+    );
+    assert_eq!(statuses(ws_id, stopped).await?, ["pending", "completed"]);
+
+    a_day_later(ws_id).await?;
+    let read = start_two_pages(ws_id, owner).await?;
+    assert_eq!(statuses(ws_id, read).await?, ["pending", "completed"]);
+    let result = StatementReading::run(ws_id, read).await?;
+    http.assert_sent_count(3);
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    assert!(result.pages.iter().all(|page| page.read));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_read_waits_for_the_model_of_its_finished_pages(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-stays").await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let free = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {free}")
+            .update()
+            .await?;
+        db::query!(
+            "UPDATE ai_capability_defaults SET model_ids = model_ids || jsonb_build_array({free}::text)
+             WHERE workspace_id = {ws_id}"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            openai_reply(&november_page().to_string()),
+        )
+        .prevent_stray_requests();
+    // One page fits in this day.
+    set_daily_limit(ws_id, "0.03").await?;
+    let stopped = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, stopped).await?;
+    http.assert_sent_count(1);
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    assert!(result.reasons[0].starts_with("The AI has used its money for today."));
+
+    a_day_later(ws_id).await?;
     let read = start_two_pages(ws_id, owner).await?;
     let result = StatementReading::run(ws_id, read).await?;
     http.assert_sent_count(2);
     assert_eq!(result.status, ExtractionStatus::Completed);
-    assert_eq!(
-        result.pages.iter().map(|page| page.read).collect::<Vec<_>>(),
-        [false, true]
-    );
+    let model = result.model.expect("all pages have one model");
+    assert!(model.ends_with("gpt-4.1-mini"), "{model}");
     Ok(())
 }
 

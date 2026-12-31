@@ -673,7 +673,7 @@ pub async fn classify_bank_import_rows(
             }
             Ok(Err(native_error)) => {
                 decision_path.record(Some(&native_error));
-                if native_error.is_day_limit() || matches!(native_error, AiError::Budget | AiError::TurnedOff) {
+                if matches!(native_error, AiError::Budget | AiError::TurnedOff) {
                     for row in chunk {
                         suggestions.insert(row.row, error_suggestion(&native_error));
                     }

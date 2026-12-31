@@ -596,6 +596,41 @@ async fn a_used_up_day_is_named_before_a_missing_price(app: Application) -> lara
         assert_eq!(response.json()["rows"][0]["category_suggestion"]["reason"], reason);
     }
     http.assert_nothing_sent();
+
+    // The decision model does not fit the day, and the text model costs nothing.
+    let free_decider = connection(ws_id, "subq", None).await?;
+    let free_decider = model(ws_id, free_decider, "subq-snap-free", json!(["decision"])).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 1, output_price_per_mtok = 1 WHERE id = {decider}")
+            .update()
+            .await?;
+        db::query!(
+            "UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0
+             WHERE id IN ({writer}, {free_decider})"
+        )
+        .update()
+        .await
+    })
+    .await?;
+    let ask = async || {
+        app.post("/w/bank-ai-day/transactions/import/bank/validate")
+            .acting_as(&owner)
+            .json(import_payload(bank_id, expense_id, json!([row(1, "Office supplies")])))
+            .await
+            .assert_status(200);
+    };
+    let http = client::fake().with("api.openai.com/*", 400).prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.openai.com/"));
+
+    // The next decision model costs nothing.
+    set_default(ws_id, "decision", &[decider, free_decider]).await?;
+    let http = client::fake()
+        .with("api.subq.ai/*", 400)
+        .with("api.openai.com/*", 400)
+        .prevent_stray_requests();
+    ask().await;
+    http.assert_sent(|request| request.url().starts_with("https://api.subq.ai/"));
     Ok(())
 }
 
