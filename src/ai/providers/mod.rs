@@ -168,8 +168,12 @@ impl HttpAttempts {
 
     fn record_failure(&self, error: &client::Error) {
         if costs_nothing(error) {
-            self.free.fetch_add(1, Ordering::AcqRel);
+            self.record_free();
         }
+    }
+
+    fn record_free(&self) {
+        self.free.fetch_add(1, Ordering::AcqRel);
     }
 
     fn may_send(&self) -> bool {
@@ -181,11 +185,17 @@ impl HttpAttempts {
     }
 }
 
+/// Whether a provider that answers with this status clearly refused the request.
+fn refuses_for_free(status: u16) -> bool {
+    matches!(status, 400..=407 | 409..=499 | 503 | 529)
+}
+
 /// Whether the provider clearly refused the request or never got it. After any other failure the work may be done
 /// and paid for on the other side.
 fn costs_nothing(error: &client::Error) -> bool {
     match error {
-        client::Error::Status(response) => matches!(response.status().as_u16(), 400..=407 | 409..=499 | 503 | 529),
+        client::Error::Status(response) => refuses_for_free(response.status().as_u16()),
+        client::Error::Invalid(_) => true,
         client::Error::Connection(error) => match error.source() {
             Some(source) => source
                 .downcast_ref::<client::reqwest::Error>()

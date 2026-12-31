@@ -1481,6 +1481,105 @@ async fn a_read_that_goes_on_with_another_model_reads_all_pages_with_it(app: App
     Ok(())
 }
 
+async fn set_daily_limit(ws_id: Uuid, usd: &str) -> laravel::Result<()> {
+    let usd = usd.to_string();
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET ai_daily_budget_usd = {usd}::numeric WHERE id = {ws_id}")
+            .update()
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+async fn start_two_pages(ws_id: Uuid, owner: i64) -> laravel::Result<Uuid> {
+    let started = StatementReading::start_with_file_outcome(
+        ws_id,
+        owner,
+        "two-pages.png",
+        "image/png",
+        vec![normalize_image(&png(800, 600))?, normalize_image(&png(800, 601))?],
+        Some(png(800, 600)),
+        false,
+    )
+    .await?;
+    Ok(started.expect("vision is configured").extraction_id)
+}
+
+#[laravel::test]
+async fn a_read_that_a_fallback_model_started_goes_on_with_that_model(app: Application) -> laravel::Result<()> {
+    let ws_id = workspace(&app, "statement-fallback-model").await?;
+    let owner = owner_id(ws_id).await?;
+    let conn = connection(ws_id, "openai", None, true).await?;
+    let first_model = model(ws_id, conn, "gpt-4.1-mini", json!(["vision"])).await?;
+    let second_model = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
+    set_default(ws_id, "vision", &[first_model, second_model]).await?;
+    let _queue = queue::fake();
+    let mut refusal = openai_reply("");
+    refusal["choices"][0]["message"]["refusal"] = json!("No");
+    refusal["usage"] = json!({ "prompt_tokens": 0, "completion_tokens": 0 });
+    let mut second_page = november_page();
+    second_page["lines"] = json!([]);
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(refusal)
+                .push(openai_reply(&november_page().to_string()))
+                .push(openai_reply(&second_page.to_string())),
+        )
+        .prevent_stray_requests();
+
+    // One page fits in this day.
+    set_daily_limit(ws_id, "0.03").await?;
+    let stopped = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, stopped).await?;
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    http.assert_sent_count(2);
+
+    set_daily_limit(ws_id, "1").await?;
+    let read = start_two_pages(ws_id, owner).await?;
+    let statuses: Vec<String> = page_statuses(ws_id, read)
+        .await?
+        .into_iter()
+        .map(|(_, status)| status)
+        .collect();
+    assert_eq!(statuses, ["completed", "pending"]);
+    let result = StatementReading::run(ws_id, read).await?;
+    http.assert_sent_count(3);
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    let model = result.model.expect("all pages have one model");
+    assert!(model.ends_with("gpt-4.1"), "{model}");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cut_off_page_whose_larger_request_is_over_the_day_fails_alone(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-cut-off-page").await?;
+    let _queue = queue::fake();
+    let mut cut_off = openai_reply("{");
+    cut_off["choices"][0]["finish_reason"] = json!("length");
+    let http = client::fake()
+        .with(
+            "api.openai.com/v1/chat/completions",
+            client::sequence()
+                .push(cut_off)
+                .push(openai_reply(&november_page().to_string())),
+        )
+        .prevent_stray_requests();
+    // A page is estimated at a little more than 0.029, and at 0.045 with twice the room for the answer.
+    set_daily_limit(ws_id, "0.04").await?;
+    let read = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, read).await?;
+    http.assert_sent_count(2);
+    assert_eq!(result.status, ExtractionStatus::Completed);
+    assert_eq!(
+        result.pages.iter().map(|page| page.read).collect::<Vec<_>>(),
+        [false, true]
+    );
+    Ok(())
+}
+
 /// The status of each page, and whether its picture and the file of the read are still stored.
 async fn kept_pages(ws_id: Uuid, extraction_id: Uuid) -> laravel::Result<Vec<String>> {
     with_admin_context(async move || {

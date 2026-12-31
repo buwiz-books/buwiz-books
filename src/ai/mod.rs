@@ -245,6 +245,7 @@ pub struct Ai {
     workspace_id: Uuid,
     user_id: Option<i64>,
     deadline: Option<Instant>,
+    first_model: Option<String>,
 }
 
 impl Ai {
@@ -253,7 +254,14 @@ impl Ai {
             workspace_id,
             user_id,
             deadline: None,
+            first_model: None,
         }
+    }
+
+    /// Asks the model with this label before the others of a chain that has it.
+    pub fn asking_first(mut self, model_label: Option<String>) -> Self {
+        self.first_model = model_label;
+        self
     }
 
     /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
@@ -381,6 +389,8 @@ impl Ai {
                         }
                         break;
                     }
+                    // The cut-off reply is about this request, and a smaller one may still fit in the day.
+                    Err(error) if cut_off && error.is_day_limit() => return Ok(Err(last_error)),
                     Err(error) => return Ok(Err(error)),
                 };
 
@@ -541,6 +551,8 @@ impl Ai {
                 let slot = match reserved {
                     Ok(Some(slot)) => slot,
                     Ok(None) => break,
+                    // The cut-off reply is about this request, and a smaller one may still fit in the day.
+                    Err(error) if cut_off && error.is_day_limit() => return Ok(Err(last_error)),
                     Err(error) => return Ok(Err(error)),
                 };
 
@@ -743,13 +755,17 @@ impl Ai {
     ) -> laravel::Result<Result<Vec<CandidateRow>, AiError>> {
         let workspace_id = self.workspace_id;
         let capabilities = capabilities.to_vec();
-        with_admin_context(async move || {
+        let mut chain = with_admin_context(async move || {
             if !task.name.switch().is_on(workspace_id).await? {
                 return Ok(Err(AiError::TurnedOff));
             }
             candidates(workspace_id, task.name, &capabilities).await
         })
-        .await
+        .await?;
+        if let (Some(first), Ok(candidates)) = (&self.first_model, &mut chain) {
+            candidates.sort_by_key(|candidate| candidate.label() != *first);
+        }
+        Ok(chain)
     }
 
     /// Reserves a call to `candidate`, or returns `None` when an admin has deleted the model since the
@@ -943,10 +959,10 @@ fn unusable_reply_error(reply: &ProviderReply) -> AiError {
     }
 }
 
-/// A cut-off reply stays the reason when the larger request after it takes too long or asks for more
-/// than the model can write.
+/// A cut-off reply stays the reason when the larger request after it takes too long, asks for more than the
+/// model can write, or reaches a limit for one day.
 fn after_cut_off(cut_off: bool, error: AiError) -> AiError {
-    if cut_off && matches!(error, AiError::Timeout | AiError::Unsupported) {
+    if cut_off && (error.is_day_limit() || matches!(error, AiError::Timeout | AiError::Unsupported)) {
         AiError::Truncated
     } else {
         error

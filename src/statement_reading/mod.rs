@@ -334,12 +334,11 @@ impl StatementReading {
             hex::encode(hasher.finalize())
         };
 
-        let model = with_admin_context(async move || {
+        let models = with_admin_context(async move || {
             model_labels(workspace_id, STATEMENT_EXTRACTION.name, STATEMENT_EXTRACTION.capability).await
         })
         .await?
-        .ok()
-        .and_then(|labels| labels.into_iter().next());
+        .unwrap_or_default();
 
         let id = str::uuid();
         let filename = filename.to_string();
@@ -390,7 +389,7 @@ impl StatementReading {
             for (index, page) in (0..).zip(pages) {
                 Self::insert_page(workspace_id, id, index, page, "pending").await?;
             }
-            Self::copy_paid_pages(workspace_id, id, &file_sha256, model, force_re_read).await?;
+            Self::copy_paid_pages(workspace_id, id, &file_sha256, models, force_re_read).await?;
             Ok(None)
         })
         .await?;
@@ -416,22 +415,20 @@ impl StatementReading {
     /// Gives a new read the pages that earlier reads of the same file finished before a limit for one day
     /// stopped them, so the new read goes on from the first page that nobody has read. A forced read goes on only
     /// from reads that started after the last finished one: somebody wants that result read again.
-    /// Only pages that `model`, the first model of the new read, has read are given: an import needs all pages from
-    /// one model.
+    /// An import needs all pages from one model, so the pages are those of the first of `models`, the chain of the
+    /// new read, that has finished any. The new read asks that model first.
     async fn copy_paid_pages(
         workspace_id: Uuid,
         extraction_id: Uuid,
         file_sha256: &str,
-        model: Option<String>,
+        models: Vec<String>,
         force_re_read: bool,
     ) -> laravel::Result<()> {
         let prompt_version = PROMPT_VERSION;
-        let day_limits = Json(AiError::DAY_LIMITS);
+        let (day_limits, models) = (Json(AiError::DAY_LIMITS), Json(models));
         db::query!(
-            "UPDATE statement_extraction_pages page
-             SET status = 'completed', result = paid.result, model = paid.model, updated_at = now()
-             FROM (
-                 SELECT DISTINCT ON (earlier.page_index) earlier.page_index, earlier.result, earlier.model
+            "WITH finished_pages AS (
+                 SELECT earlier.page_index, earlier.result, earlier.model, stopped.created_at AS started_at
                  FROM statement_extraction_pages earlier
                  INNER JOIN statement_extractions stopped
                      ON stopped.workspace_id = earlier.workspace_id AND stopped.id = earlier.extraction_id
@@ -439,14 +436,27 @@ impl StatementReading {
                    AND stopped.prompt_version = {prompt_version}
                    AND stopped.status = 'failed' AND {day_limits}::jsonb @> to_jsonb(stopped.error)
                    AND stopped.expires_at > now()
-                   AND earlier.status = 'completed' AND earlier.model = {model}
+                   AND earlier.status = 'completed'
                    AND NOT ({force_re_read} AND EXISTS (
                        SELECT 1 FROM statement_extractions finished
                        WHERE finished.workspace_id = {workspace_id} AND finished.file_sha256 = {file_sha256}
                          AND finished.status IN ('completed', 'rejected')
                          AND finished.created_at >= stopped.created_at
                    ))
-                 ORDER BY earlier.page_index, stopped.created_at DESC
+             ), chosen AS (
+                 SELECT chain.model
+                 FROM jsonb_array_elements_text({models}::jsonb) WITH ORDINALITY AS chain (model, place)
+                 WHERE chain.model IN (SELECT model FROM finished_pages)
+                 ORDER BY chain.place
+                 LIMIT 1
+             )
+             UPDATE statement_extraction_pages page
+             SET status = 'completed', result = paid.result, model = paid.model, updated_at = now()
+             FROM (
+                 SELECT DISTINCT ON (finished_pages.page_index) finished_pages.*
+                 FROM finished_pages
+                 INNER JOIN chosen ON chosen.model = finished_pages.model
+                 ORDER BY finished_pages.page_index, finished_pages.started_at DESC
              ) paid
              WHERE page.workspace_id = {workspace_id} AND page.extraction_id = {extraction_id}
                AND page.page_index = paid.page_index"
@@ -529,8 +539,12 @@ impl StatementReading {
         {
             return Ok(result);
         }
-        let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
+        let model_so_far = pages
+            .iter()
+            .find(|page| page.status == "completed")
+            .and_then(|page| page.model.clone());
+        let ai = Ai::for_workspace(workspace_id, extraction.uploaded_by).asking_first(model_so_far);
 
         let already_rejected = first_page_rejected(&pages);
         for page in pages

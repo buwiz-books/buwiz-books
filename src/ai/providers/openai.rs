@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::{
     MAX_MODEL_LIST_BYTES, MAX_REPLY_BYTES, ProviderModel, ProviderReply, ProviderTarget, endpoint, json_body,
-    model_names, send, status_error, token_count,
+    model_names, refuses_for_free, send, status_error, token_count,
 };
 use crate::ai::errors::AiError;
 use crate::ai::request::{AiMessage, AiRequest, AiToolCall, Part};
@@ -94,13 +94,18 @@ async fn call(target: &ProviderTarget<'_>, request: &AiRequest, native_schema: b
 }
 
 /// Some compatible gateways answer 200 with an error object in place of the choices. Its code counts
-/// like the same HTTP status.
+/// like the same HTTP status, also for the money.
 fn reported_error(target: &ProviderTarget<'_>, error: &Value) -> AiError {
     error["code"]
         .as_u64()
         .and_then(|code| u16::try_from(code).ok())
         .filter(|status| (400..600).contains(status))
-        .map_or(AiError::Provider(200), |status| status_error(target, status))
+        .map_or(AiError::Provider(200), |status| {
+            if refuses_for_free(status) {
+                target.attempts.record_free();
+            }
+            status_error(target, status)
+        })
 }
 
 pub(crate) fn chat_body(kind: AiProviderKind, model_id: &str, request: &AiRequest, native_schema: bool) -> Value {

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, usage};
+use app::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, RequestBudget, usage};
 use app::models::{AiCapability, User, WorkspaceRole, encrypt_api_key, mask_api_key};
 use app::tenancy::with_admin_context;
 use laravel::db;
@@ -182,7 +182,7 @@ impl Shop {
         let ws_id = self.ws_id;
         with_admin_context(async move || {
             db::query!(
-                "UPDATE workspaces SET timezone = 'X+' || to_char(clock_timestamp() AT TIME ZONE 'UTC', 'HH24:MI:SS')
+                "UPDATE workspaces SET timezone = 'X+' || to_char(now() AT TIME ZONE 'UTC', 'HH24:MI:SS')
                  WHERE id = {ws_id}"
             )
             .update()
@@ -419,6 +419,59 @@ async fn a_timeout_and_a_broken_reply_keep_the_estimate(app: Application) -> lar
     }
     let (error, used) = cost_of(shop, "{\"choices\": [").await?;
     assert_eq!((error, used.as_str()), (AiError::SchemaInvalid, "0.002548"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_refusal_inside_a_reply_costs_what_its_status_costs(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-inside").await?, "day-inside").await?;
+    for (code, cost) in [(400, "0"), (429, "0"), (503, "0"), (408, "0.002548"), (500, "0.002548")] {
+        let reply = json!({ "error": { "code": code, "message": "No" } });
+        let (error, used) = cost_of(shop, reply).await?;
+        assert_eq!(used, cost, "{code}: {error}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cut_off_reply_stays_the_reason_when_the_larger_request_is_over_the_day(
+    app: Application,
+) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-cut-off").await?, "day-cut-off").await?;
+    // One request is estimated at 0.002548, and at 0.004596 with twice the room for the answer.
+    shop.has_used("0.996", 0).await?;
+    let mut cut_off = openai_reply();
+    cut_off["choices"][0]["finish_reason"] = json!("length");
+    cut_off["choices"][0]["message"]["content"] = json!("{");
+    let http = client::fake()
+        .with("api.openai.com/*", cut_off)
+        .prevent_stray_requests();
+    let request = question().schema("answer", json!({ "type": "object" }));
+    let budget = RequestBudget::new(3, Duration::from_secs(20));
+    let answer = Ai::for_workspace(shop.ws_id, None)
+        .json_strict_bounded::<Value>(CHAT, &request, &budget)
+        .await?;
+    assert_eq!(answer.map(|outcome| outcome.value), Err(AiError::Truncated));
+    http.assert_sent_count(1);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_request_that_cannot_be_built_costs_nothing(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-unbuilt").await?, "day-unbuilt").await?;
+    let (connection_id, key) = (shop.connection_id, encrypt_api_key("sk-test\n0123456789")?);
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_connections SET api_key_encrypted = {key} WHERE id = {connection_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.openai.com/*", openai_reply())
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Err(AiError::Unsupported));
+    http.assert_sent_count(0);
+    assert_eq!(shop.used_today().await?, "0");
     Ok(())
 }
 
@@ -916,6 +969,63 @@ async fn a_new_day_starts_at_midnight_where_the_business_is(app: Application) ->
         shop.reserve().await?,
         usage::ReservationOutcome::Rejected(AiError::DailyLimit)
     );
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_day_starts_at_midnight_utc_when_the_time_zone_is_unknown(app: Application) -> laravel::Result<()> {
+    let owner = make_user("day-unknown").await?;
+    let shop = Shop::open(&app, &owner, "day-unknown").await?;
+    let ws_id = shop.ws_id;
+    with_admin_context(async move || {
+        db::query!("UPDATE workspaces SET timezone = 'Etc/Unknown' WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    shop.used_at("0.5", -1).await?;
+    shop.used_at("0.25", 0).await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    http.assert_sent_count(2);
+    let settings = app.get("/w/day-unknown/ai").acting_as(&owner).await;
+    settings.assert_status(200);
+    assert_eq!(settings.json()["used_today_usd"], "0.253748");
+    Ok(())
+}
+
+#[laravel::test(app = small_server)]
+async fn a_call_that_costs_nothing_passes_every_money_limit(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-free").await?, "day-free").await?;
+    let (ws_id, model_id) = (shop.ws_id, shop.model_id);
+    shop.limit("0.01").await?;
+    shop.has_used("2.01", 0).await?;
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_invocations SET created_at = now() WHERE workspace_id = {ws_id}")
+            .update()
+            .await?;
+        db::query!("UPDATE workspaces SET ai_monthly_budget_usd = 1 WHERE id = {ws_id}")
+            .update()
+            .await
+    })
+    .await?;
+    assert_eq!(
+        shop.reserve().await?,
+        usage::ReservationOutcome::Rejected(AiError::Budget)
+    );
+    with_admin_context(async move || {
+        db::query!("UPDATE ai_models SET input_price_per_mtok = 0, output_price_per_mtok = 0 WHERE id = {model_id}")
+            .update()
+            .await
+    })
+    .await?;
+    let http = client::fake()
+        .with("api.openai.com/*", client::sequence().push(500).push(openai_reply()))
+        .prevent_stray_requests();
+    assert_eq!(shop.ask().await?, Ok("Rent".to_string()));
+    http.assert_sent_count(2);
     Ok(())
 }
 

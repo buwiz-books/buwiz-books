@@ -23,6 +23,21 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
+    // The time zone in which the day of a workspace starts: UTC when PostgreSQL does not know its name.
+    db::query!(
+        tx,
+        "CREATE FUNCTION ai_day_zone(zone TEXT) RETURNS TEXT STABLE LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM now() AT TIME ZONE zone;
+             RETURN zone;
+         EXCEPTION WHEN invalid_parameter_value THEN
+             RETURN 'UTC';
+         END;
+         $$"
+    )
+    .statement()
+    .await?;
+
     db::query!(
         tx,
         "CREATE INDEX idx_ai_invocations_created ON ai_invocations (created_at)"
