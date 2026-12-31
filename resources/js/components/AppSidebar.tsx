@@ -23,6 +23,7 @@ import {
     Settings,
     ShieldCheck,
     Sun,
+    UserRound,
     Users,
     X,
 } from 'lucide-react';
@@ -337,6 +338,20 @@ export function AppSidebar() {
                     <ThemeIcon className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
                     {!effectiveCollapsed && <span>Theme: {themeLabel}</span>}
                 </button>
+
+                {auth.user && (
+                    <Link
+                        href="/account"
+                        onClick={() => setMobileOpen(false)}
+                        title={effectiveCollapsed ? 'My account' : undefined}
+                        className={`mb-2 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white ${
+                            effectiveCollapsed ? 'justify-center px-2' : ''
+                        }`}
+                    >
+                        <UserRound className="h-4 w-4 shrink-0 text-slate-500 dark:text-slate-400" />
+                        {!effectiveCollapsed && <span>My account</span>}
+                    </Link>
+                )}
 
                 {auth.user && (
                     <div

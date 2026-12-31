@@ -3,6 +3,7 @@ mod handle_inertia_requests;
 mod known_browser;
 mod open_chat;
 mod quickbooks_migration;
+mod set_language;
 mod verified_email;
 pub mod workspace;
 
@@ -15,6 +16,7 @@ pub use known_browser::remember_known_browser;
 pub(crate) use known_browser::{known_mark, renew_known_mark};
 pub use open_chat::require_open_chat;
 pub use quickbooks_migration::require_quickbooks_migration;
+pub use set_language::set_request_language;
 pub use verified_email::require_verified_email;
 pub use workspace::resolve_workspace;
 

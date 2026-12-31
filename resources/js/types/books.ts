@@ -67,7 +67,13 @@ export interface SharedProps {
     };
     workspace: WorkspaceSummary | null;
     workspaces: WorkspaceSummary[];
+    /** The business whose page this browser opened last. */
+    last_workspace_id?: string | null;
     status?: string | null;
+    /** The language of the page, such as `fil`. */
+    locale?: string;
+    /** False until the person picks a language. */
+    locale_chosen?: boolean;
     realtime?: RealtimeConfig | null;
     can_open_migration?: boolean;
     chat_open?: boolean;

@@ -11,8 +11,13 @@ import { AppErrorBoundary } from '@/components/error/AppErrorBoundary';
 import { AssistantNavSlot, Registry, type AssistantSource, type Register } from './api';
 import { Assistant } from './Assistant';
 
+/** Pages in SimpleLayout, which has no assistant. */
+const SIMPLE_PAGES = new Set(['Account/Show']);
+
 export function AssistantLayout({ children }: { children: ReactNode }) {
-    const { auth, workspace, chat_open: chatOpen } = usePage<SharedProps>().props;
+    const { component, props } = usePage<SharedProps>();
+    const { auth, workspace, chat_open: chatOpen } = props;
+    if (SIMPLE_PAGES.has(component)) return children;
     if (!chatOpen || !auth?.user || !workspace || !canDraftJournals(workspace.role)) return children;
     const identity = `${auth.user.id}:${workspace.id}:${workspace.slug}`;
     return (

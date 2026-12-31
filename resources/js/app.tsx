@@ -8,8 +8,10 @@ import { ThemeProvider } from '@/components/ThemeContext';
 import { ToastProvider } from '@/components/ui/Toast';
 import { FlashToasts } from '@/layouts/FlashToasts';
 import { initWorkspaceEcho } from '@/lib/realtime';
+import { registerServiceWorker } from '@/lib/serviceWorker';
 
 initWorkspaceEcho();
+registerServiceWorker();
 
 void createInertiaApp({
     layout: () => [FlashToasts, AssistantLayout],
