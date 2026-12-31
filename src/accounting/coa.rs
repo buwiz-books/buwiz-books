@@ -757,6 +757,7 @@ struct ExistingTaxCodeRow {
     code: String,
     tax_type: String,
     is_active: bool,
+    account_id: Option<Uuid>,
 }
 
 struct PlannedPresetInternal {
@@ -823,8 +824,7 @@ fn is_another_kind(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
             .is_some_and(|subtype| subtype_kind(&subtype) != subtype_kind(spec.subtype))
 }
 
-/// The mappings whose account is the one that already has the mapping, or the one from `find_strict_account`, or else a
-/// new one.
+/// The mappings for which a subtype proves nothing, so their lines look for a name.
 fn has_strict_account(mapping: &MappingSpec) -> bool {
     matches!(mapping.source_key, "owner_draw" | "input_vat" | "output_vat")
 }
@@ -833,41 +833,110 @@ fn comparable_name(name: &str) -> String {
     name.trim().replace(['\u{2018}', '\u{2019}'], "'").to_lowercase()
 }
 
-/// The active account that is the one of the template. Its own name counts on any number, a name from another template
-/// only on the number itself, and for what the owner takes also the only account with that subtype. An account with its
-/// own name counts unless another line has the mapping. The others never count when another line uses them.
-fn find_strict_account<'a>(
-    spec: &AccountSpec,
-    accounts: &'a [ExistingAccountRow],
-    is_mapped_to_another: impl Fn(&ExistingAccountRow) -> bool,
-    is_taken: impl Fn(&ExistingAccountRow) -> bool,
-) -> Option<&'a ExistingAccountRow> {
-    let active: Vec<&ExistingAccountRow> = accounts
+fn is_named_by_a_template(name: &str, number: &str) -> bool {
+    CoaPreset::ALL
+        .into_iter()
+        .flat_map(preset_specs)
+        .any(|s| s.number == number && comparable_name(s.name) == comparable_name(name))
+}
+
+/// Whether the account is Owner's Draw, Input VAT or Output VAT by the name that any template gives it.
+fn has_name_of_another_strict_line(account: &ExistingAccountRow, spec: &AccountSpec) -> bool {
+    CORE_MAPPINGS
         .iter()
-        .filter(|a| a.is_active && a.account_type == spec.account_type)
-        .collect();
-    let on_number = active.iter().find(|a| a.account_number == spec.number && !is_taken(a));
-    let has_own_name =
-        |a: &ExistingAccountRow| comparable_name(&a.name) == comparable_name(spec.name) && !is_mapped_to_another(a);
-    let has_name_of_a_template = |a: &ExistingAccountRow| {
-        CoaPreset::ALL
-            .into_iter()
-            .flat_map(preset_specs)
-            .any(|s| s.number == spec.number && comparable_name(s.name) == comparable_name(&a.name))
-    };
-    let only_draw = || {
-        let mut draws = active
+        .chain(PHILIPPINES_TAX_MAPPINGS)
+        .filter(|m| has_strict_account(m) && m.account_number != spec.number)
+        .any(|m| is_named_by_a_template(&account.name, m.account_number))
+}
+
+/// The existing account that a line of the template uses.
+#[derive(Clone, Copy)]
+enum LineAccount<'a> {
+    Linked(&'a ExistingAccountRow),
+    OnNumber(&'a ExistingAccountRow),
+    Named(&'a ExistingAccountRow),
+}
+
+/// Gives each line of the template its account. A line without one needs a new account. The first that fits wins:
+/// 1. the account in `links`, which the mapping or the tax code of the line points to;
+/// 2. for a strict line, an active account with its name, then the one on its number if any template names it so, then
+///    for Owner's Draw the only active account with that subtype;
+/// 3. for another line, the account on its number, unless it has the name of a strict line;
+/// 4. for another line, an active account with its name.
+///
+/// No line uses an account that another line has by a link, or that a strict line has found.
+fn assign_accounts<'a>(
+    specs: &[AccountSpec],
+    mappings: &[&MappingSpec],
+    links: &HashMap<&'static str, Uuid>,
+    accounts: &'a [ExistingAccountRow],
+) -> HashMap<&'static str, LineAccount<'a>> {
+    let mut held: Vec<(&str, Uuid)> = links.iter().map(|(number, id)| (*number, *id)).collect();
+    let mut assigned = HashMap::new();
+    let is_strict = |spec: &AccountSpec| {
+        mappings
             .iter()
-            .filter(|a| normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw"));
-        let first = draws.next()?;
-        (spec.subtype == "owner_draw" && draws.next().is_none() && !is_taken(first)).then_some(first)
+            .any(|m| m.account_number == spec.number && has_strict_account(m))
     };
-    on_number
-        .filter(|a| has_own_name(a))
-        .or_else(|| active.iter().find(|a| has_own_name(a)))
-        .or_else(|| on_number.filter(|a| has_name_of_a_template(a)))
-        .or_else(only_draw)
-        .copied()
+    let (strict, others): (Vec<&AccountSpec>, Vec<&AccountSpec>) = specs.iter().partition(|s| is_strict(s));
+
+    for spec in strict.into_iter().chain(others) {
+        let usable: Vec<&ExistingAccountRow> = accounts
+            .iter()
+            .filter(|a| {
+                a.account_type == spec.account_type
+                    && !held.iter().any(|(number, id)| *number != spec.number && *id == a.id)
+            })
+            .collect();
+        let on_number = usable.iter().copied().find(|a| a.account_number == spec.number);
+        let named = usable
+            .iter()
+            .copied()
+            .filter(|a| a.is_active && comparable_name(&a.name) == comparable_name(spec.name))
+            .min_by_key(|a| a.account_number != spec.number);
+        let linked = links
+            .get(spec.number)
+            .and_then(|id| accounts.iter().find(|a| a.id == *id));
+
+        let account = if let Some(account) = linked {
+            // On its own number, an account still gets the checks of the template.
+            match on_number {
+                Some(a) if a.id == account.id && !is_strict(spec) => Some(LineAccount::OnNumber(a)),
+                _ => Some(LineAccount::Linked(account)),
+            }
+        } else if is_strict(spec) {
+            let found = named
+                .or_else(|| on_number.filter(|a| a.is_active && is_named_by_a_template(&a.name, spec.number)))
+                .or_else(|| only_owner_draw(spec, specs, accounts).filter(|a| usable.iter().any(|u| u.id == a.id)));
+            held.extend(found.map(|a| (spec.number, a.id)));
+            found.map(LineAccount::Named)
+        } else {
+            on_number
+                .filter(|a| !has_name_of_another_strict_line(a, spec))
+                .map(LineAccount::OnNumber)
+                .or(named.map(LineAccount::Named))
+        };
+        assigned.extend(account.map(|a| (spec.number, a)));
+    }
+    assigned
+}
+
+/// For the line Owner's Draw, the only active equity account with that subtype, unless its name is another line.
+fn only_owner_draw<'a>(
+    spec: &AccountSpec,
+    specs: &[AccountSpec],
+    accounts: &'a [ExistingAccountRow],
+) -> Option<&'a ExistingAccountRow> {
+    let mut draws = accounts.iter().filter(|a| {
+        a.is_active
+            && a.account_type == spec.account_type
+            && normalize_subtype(a.subtype.as_deref()).as_deref() == Some("owner_draw")
+    });
+    let first = draws.next()?;
+    let has_name_of_another_line = specs
+        .iter()
+        .any(|s| s.number != spec.number && comparable_name(s.name) == comparable_name(&first.name));
+    (spec.subtype == "owner_draw" && draws.next().is_none() && !has_name_of_another_line).then_some(first)
 }
 
 fn other_use_of_cwt_account<'a>(
@@ -923,14 +992,15 @@ async fn build_preset_plan(
         .iter()
         .map(|a| (a.account_number.as_str(), a))
         .collect();
-    let mut by_name_and_type: HashMap<(String, &str), &ExistingAccountRow> = HashMap::new();
-    for acc in &existing_accounts {
-        if acc.is_active {
-            by_name_and_type
-                .entry((acc.name.to_lowercase(), acc.account_type.as_str()))
-                .or_insert(acc);
-        }
-    }
+
+    let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
+        "SELECT code, tax_type, is_active, account_id
+         FROM tax_codes
+         WHERE workspace_id = {workspace_id}
+         ORDER BY code ASC"
+    )
+    .select_as()
+    .await?;
 
     let mut used_numbers: HashSet<String> = existing_accounts.iter().map(|a| a.account_number.clone()).collect();
     let mapped_account = |mapping: &MappingSpec| {
@@ -953,78 +1023,35 @@ async fn build_preset_plan(
 
     let mappings = preset_mappings(preset);
 
-    let is_mapped_to_another = |spec: &AccountSpec, account: &ExistingAccountRow| {
-        mappings
-            .iter()
-            .any(|m| m.account_number != spec.number && mapped_account(m) == Some(account.id))
-    };
-    let is_taken = |spec: &AccountSpec, account: &ExistingAccountRow| {
-        is_mapped_to_another(spec, account)
-            || specs.iter().any(|s| {
-                s.number != spec.number
-                    && s.account_type == account.account_type
-                    && (s.number == account.account_number || comparable_name(s.name) == comparable_name(&account.name))
-            })
-    };
-    let strict_lines: Vec<(&AccountSpec, Option<&ExistingAccountRow>)> = mappings
+    let links: HashMap<&'static str, Uuid> = specs
         .iter()
-        .filter(|m| has_strict_account(m))
-        .filter_map(|m| Some((m, specs.iter().find(|s| s.number == m.account_number)?)))
-        .map(|(mapping, spec)| {
-            let account = match mapped_account(mapping) {
-                Some(id) => existing_accounts.iter().find(|a| a.id == id),
-                None => find_strict_account(
-                    spec,
-                    &existing_accounts,
-                    |a| is_mapped_to_another(spec, a),
-                    |a| is_taken(spec, a),
-                ),
+        .filter_map(|spec| {
+            let account_id = match mappings.iter().find(|m| m.account_number == spec.number) {
+                Some(mapping) => mapped_account(mapping),
+                None => PH_BIR_TAX_CODES
+                    .iter()
+                    .filter(|code| code.account_number == Some(spec.number))
+                    .find_map(|code| existing_tax_codes.iter().find(|t| t.code == code.code)?.account_id),
             };
-            (spec, account)
+            Some((spec.number, account_id?))
         })
         .collect();
-    let belongs_to_strict_line = |account: &ExistingAccountRow| {
-        strict_lines.iter().any(|(spec, found)| {
-            found.is_some_and(|a| a.id == account.id)
-                || (account.is_active
-                    && account.account_type == spec.account_type
-                    && comparable_name(&account.name) == comparable_name(spec.name))
-        })
-    };
+    let assigned = assign_accounts(&specs, &mappings, &links, &existing_accounts);
 
     for (idx, spec) in specs.iter().enumerate() {
-        let strict_line = strict_lines.iter().find(|(s, _)| s.number == spec.number);
-        let is_strict = strict_line.is_some();
-        let gives_up_number = !is_strict
-            && by_number
-                .get(spec.number)
-                .is_some_and(|a| a.account_type == spec.account_type && belongs_to_strict_line(a));
-        let line_mapping = mappings.iter().find(|m| m.account_number == spec.number);
-        if (is_strict || gives_up_number)
-            && let Some(id) = line_mapping.and_then(|m| mapped_account(m))
-        {
-            will_reuse.extend(
-                existing_accounts
-                    .iter()
-                    .find(|a| a.id == id)
-                    .map(|a| CoaPresetPlannedReuse {
-                        name: a.name.clone(),
-                        account_number: Some(a.account_number.clone()),
-                        matched_by: "mapping".into(),
-                    }),
-            );
-            continue;
-        }
-        let named = match strict_line {
-            Some((_, account)) => *account,
-            None => by_name_and_type
-                .get(&(spec.name.to_lowercase(), spec.account_type))
-                .copied()
-                .filter(|a| !belongs_to_strict_line(a)),
-        };
-        if let Some(existing) = by_number.get(spec.number) {
-            let same_type = existing.account_type == spec.account_type;
-            if same_type && !is_strict && !gives_up_number {
+        let is_strict = mappings
+            .iter()
+            .any(|m| m.account_number == spec.number && has_strict_account(m));
+        match assigned.get(spec.number) {
+            Some(LineAccount::Linked(account)) => {
+                will_reuse.push(CoaPresetPlannedReuse {
+                    name: account.name.clone(),
+                    account_number: Some(account.account_number.clone()),
+                    matched_by: "link".into(),
+                });
+                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(account.id));
+            }
+            Some(LineAccount::OnNumber(existing)) => {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: existing.name.clone(),
                     account_number: Some(existing.account_number.clone()),
@@ -1063,7 +1090,8 @@ async fn build_preset_plan(
                     other_accounts.insert(spec.number, (existing, spec.name));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
-            } else if let Some(named) = named {
+            }
+            Some(LineAccount::Named(named)) => {
                 will_reuse.push(CoaPresetPlannedReuse {
                     name: named.name.clone(),
                     account_number: Some(named.account_number.clone()),
@@ -1077,7 +1105,10 @@ async fn build_preset_plan(
                     fill_subtype_ids.push((named.id, spec.subtype.to_string()));
                 }
                 resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(named.id));
-            } else {
+            }
+            None if by_number.contains_key(spec.number) => {
+                let existing = by_number[spec.number];
+                let same_type = existing.account_type == spec.account_type;
                 if !same_type {
                     conflicts.push(CoaPresetConflict {
                         account_number: spec.number.to_string(),
@@ -1088,7 +1119,7 @@ async fn build_preset_plan(
                 match on_conflict {
                     "renumber" => {
                         let new_num = allocate_non_conflicting_number(spec.number, &mut used_numbers);
-                        if gives_up_number {
+                        if same_type && !is_strict {
                             warnings.push(format!(
                                 "{} gets the number {new_num}: {} is used by {}.",
                                 spec.name, spec.number, existing.name
@@ -1096,7 +1127,7 @@ async fn build_preset_plan(
                         } else if same_type {
                             let (reason, hint) = if !existing.is_active {
                                 ("deactivated".into(), String::new())
-                            } else if is_taken(spec, existing) {
+                            } else if links.iter().any(|(n, id)| *n != spec.number && *id == existing.id) {
                                 ("another account of the template".into(), String::new())
                             } else {
                                 (
@@ -1123,7 +1154,7 @@ async fn build_preset_plan(
                         create_specs.push((idx, new_num.clone()));
                         resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(new_num));
                     }
-                    "skip" if is_strict || gives_up_number => {
+                    "skip" if is_strict || same_type => {
                         warnings.push(format!(
                             "Skipped {}: number {} is already used by {}. It gets no account, no category mapping and no tax code.",
                             spec.name, spec.number, existing.name
@@ -1144,32 +1175,19 @@ async fn build_preset_plan(
                     }
                 }
             }
-        } else if let Some(existing) = named {
-            will_reuse.push(CoaPresetPlannedReuse {
-                name: existing.name.clone(),
-                account_number: Some(existing.account_number.clone()),
-                matched_by: "name".into(),
-            });
-            if existing.subtype.as_deref().is_none_or(|s| s.trim().is_empty()) && !spec.subtype.is_empty() {
-                will_fill_subtype.push(CoaPresetPlannedFillSubtype {
-                    name: existing.name.clone(),
-                    subtype: spec.subtype.to_string(),
+            None => {
+                used_numbers.insert(spec.number.to_string());
+                will_create.push(CoaPresetPlannedCreate {
+                    name: spec.name.to_string(),
+                    account_number: spec.number.to_string(),
+                    account_type: spec.account_type.to_string(),
+                    subtype: Some(spec.subtype.to_string()),
+                    renumbered_from: None,
+                    synthesized_for: None,
                 });
-                fill_subtype_ids.push((existing.id, spec.subtype.to_string()));
+                create_specs.push((idx, spec.number.to_string()));
+                resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(spec.number.to_string()));
             }
-            resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::Existing(existing.id));
-        } else {
-            used_numbers.insert(spec.number.to_string());
-            will_create.push(CoaPresetPlannedCreate {
-                name: spec.name.to_string(),
-                account_number: spec.number.to_string(),
-                account_type: spec.account_type.to_string(),
-                subtype: Some(spec.subtype.to_string()),
-                renumbered_from: None,
-                synthesized_for: None,
-            });
-            create_specs.push((idx, spec.number.to_string()));
-            resolved_spec_accounts.insert(spec.number, PlannedAccountTarget::NewNumber(spec.number.to_string()));
         }
     }
 
@@ -1244,20 +1262,10 @@ async fn build_preset_plan(
 
     // The template does not use these accounts, so apply links no tax code to them.
     resolved_spec_accounts.retain(|number, _| !other_accounts.contains_key(number));
-    for mapping in &mappings {
-        if let Some(id) = mapped_account(mapping) {
-            resolved_spec_accounts.insert(mapping.account_number, PlannedAccountTarget::Existing(id));
-        }
+    for (number, id) in &links {
+        resolved_spec_accounts.insert(number, PlannedAccountTarget::Existing(*id));
     }
 
-    let existing_tax_codes: Vec<ExistingTaxCodeRow> = db::query!(
-        "SELECT code, tax_type, is_active
-         FROM tax_codes
-         WHERE workspace_id = {workspace_id}
-         ORDER BY code ASC"
-    )
-    .select_as()
-    .await?;
     let preset_codes = preset_tax_codes(preset);
     let will_add_tax_codes: Vec<CoaPresetPlannedTaxCode> = preset_codes
         .iter()

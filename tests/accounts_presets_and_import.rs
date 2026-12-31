@@ -363,6 +363,13 @@ async fn accounts_presets_preview_conflict_renumber_plan_hash_and_apply(app: App
         .await;
     inertia_apply.assert_status(303);
     assert_eq!(inertia_apply.header("location"), Some("/w/preset-co/accounts"));
+    let again: Value = app
+        .post("/w/preset-co/accounts/presets/preview")
+        .acting_as(&owner)
+        .json(json!({ "preset_id": "general_small_business", "options": { "on_conflict": "skip" } }))
+        .await
+        .json();
+    assert_eq!(again["is_noop"], true, "{again}");
 
     Ok(())
 }
@@ -599,6 +606,7 @@ async fn preview_preset(app: &Application, owner: &User, slug: &str, preset: &st
     resp.json()
 }
 
+/// Applies the list and checks that a second time has nothing left to do.
 async fn apply_preset(app: &Application, owner: &User, slug: &str, preview: &Value) -> Value {
     let resp = app
         .post(format!("/w/{slug}/accounts/presets/apply"))
@@ -606,6 +614,8 @@ async fn apply_preset(app: &Application, owner: &User, slug: &str, preview: &Val
         .json(json!({ "preset_id": preview["preset_id"], "expected_plan_hash": preview["plan_hash"] }))
         .await;
     resp.assert_status(200);
+    let again = preview_preset(app, owner, slug, preview["preset_id"].as_str().expect("preset")).await;
+    assert_eq!(again["is_noop"], true, "{again}");
     resp.json()
 }
 
@@ -1504,9 +1514,16 @@ async fn the_error_option_refuses_a_list_whose_number_is_taken(app: Application)
     rename_account(slug, "21100", "Output VAT Payable").await?;
     app.post(format!("/w/{slug}/accounts/presets/apply"))
         .acting_as(&owner)
-        .json(input)
+        .json(input.clone())
         .await
         .assert_status(200);
+    let again: Value = app
+        .post(format!("/w/{slug}/accounts/presets/preview"))
+        .acting_as(&owner)
+        .json(input)
+        .await
+        .json();
+    assert_eq!(again["is_noop"], true, "{again}");
     assert_eq!(
         mapped_number(&stored_mappings(slug).await?, "tax:output_vat"),
         Some("21100")
@@ -1808,5 +1825,108 @@ async fn skipping_leaves_out_the_line_whose_number_a_named_account_has(app: Appl
         Some("Output VAT Payable")
     );
     assert_eq!(tax_code_account(slug, "EWT-WC100").await?, None);
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_list_without_vat_leaves_an_output_vat_account_for_the_vat_list(app: Application) -> laravel::Result<()> {
+    let slug = "vat-comes-later";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21200", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let preview = preview_preset(&app, &owner, slug, "philippines_smb_non_vat").await;
+    assert_eq!(
+        preview["warnings"],
+        json!(["Expanded Withholding Tax Payable gets the number 21201: 21200 is used by Output VAT Payable."])
+    );
+    accounts_added_by(&app, &owner, slug, "philippines_smb_non_vat").await?;
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:withholding_tax_payable"), Some("21201"));
+    assert!(mappings.iter().all(|(_, number)| number != "21200"), "{mappings:?}");
+
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert_eq!(added, ["12000 Input VAT Receivable", "40300 VAT-Exempt Sales"]);
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "tax:output_vat"), Some("21200"));
+    assert_eq!(mapped_number(&mappings, "tax:withholding_tax_payable"), Some("21201"));
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_only_owner_draw_counts_on_the_number_of_the_capital(app: Application) -> laravel::Result<()> {
+    let slug = "drawings-on-capital";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Owner's Drawings", "account_number": "30100", "account_type": "equity", "subtype": "owner_draw" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb_8_percent").await?;
+    assert!(added.iter().any(|a| a == "30101 Owner's Capital"), "{added:?}");
+    assert!(added.iter().all(|a| !a.contains("Owner's Draw")), "{added:?}");
+    let mappings = stored_mappings(slug).await?;
+    assert_eq!(mapped_number(&mappings, "core:owner_draw"), Some("30100"));
+    assert_eq!(mapped_number(&mappings, "core:owner_equity"), Some("30101"));
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn the_percentage_tax_account_is_found_by_its_tax_code(app: Application) -> laravel::Result<()> {
+    let slug = "vat-on-percentage-tax";
+    let owner = blank_workspace(&app, slug).await?;
+    let rows = json!([
+        { "name": "Output VAT Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+    ]);
+    import_rows(&app, &owner, slug, rows).await;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.iter().any(|a| a == "21301 Percentage Tax Payable"), "{added:?}");
+
+    rename_account(slug, "21301", "3% Tax Due").await?;
+    let added = accounts_added_by(&app, &owner, slug, "philippines_smb").await?;
+    assert!(added.is_empty(), "{added:?}");
+    assert_eq!(
+        tax_code_account(slug, "NON-VAT-3").await?.as_deref(),
+        Some("3% Tax Due")
+    );
+    Ok(())
+}
+
+#[laravel::test(app = app::testing::create_with_quickbooks_migration)]
+async fn a_percentage_tax_account_that_is_mapped_to_output_vat_gets_one_replacement(
+    app: Application,
+) -> laravel::Result<()> {
+    // The 8% list has no percentage tax code, so there the second time finds the account by its name.
+    for (slug, preset) in [
+        ("percentage-as-vat", "philippines_smb"),
+        ("percentage-as-withholding", "philippines_smb_8_percent"),
+    ] {
+        let owner = blank_workspace(&app, slug).await?;
+        let rows = json!([
+            { "name": "Percentage Tax Payable", "account_number": "21300", "account_type": "liability", "subtype": "tax_liability" }
+        ]);
+        import_rows(&app, &owner, slug, rows).await;
+        let key = if preset == "philippines_smb" {
+            "output_vat"
+        } else {
+            "withholding_tax_payable"
+        };
+        map_account(slug, key, "21300").await?;
+
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        let replacements = added.iter().filter(|a| a.contains("Percentage Tax Payable"));
+        assert_eq!(
+            replacements.collect::<Vec<_>>(),
+            ["21301 Percentage Tax Payable"],
+            "{slug}"
+        );
+        let added = accounts_added_by(&app, &owner, slug, preset).await?;
+        assert!(added.is_empty(), "{added:?}");
+        assert_eq!(
+            mapped_number(&stored_mappings(slug).await?, &format!("tax:{key}")),
+            Some("21300"),
+            "{slug}"
+        );
+    }
     Ok(())
 }
