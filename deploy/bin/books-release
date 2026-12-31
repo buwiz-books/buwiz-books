@@ -7,7 +7,7 @@ copy=${1:?usage: books-release live|test}
 source /etc/books/server.conf
 root=/srv/books/$copy
 exec 9> "/run/books-release-$copy.lock"
-flock -n 9 || { echo "A backup, a restore, a check or a setup is running. This run does nothing."; exit 0; }
+flock -n 9 || { echo "A release, a backup, a restore, a check or a setup is running. This run does nothing."; exit 0; }
 
 pointer=$(curl -fsSL --max-time 30 "$RELEASES_URL/channels/$copy" 2> /dev/null) || exit 0
 read -r build sha256 _ <<< "$pointer"

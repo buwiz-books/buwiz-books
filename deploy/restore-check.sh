@@ -16,7 +16,16 @@ if [[ $EUID == 0 ]]; then
         echo "Waiting until the release, backup, restore, check or setup that runs now is done."
         flock 9
     }
+    for left in $(sql -At -d postgres -c "SELECT datname FROM pg_database WHERE datname ~ '^books_check_[0-9_]+$'"); do
+        echo "Removing $left, which a check that was stopped left behind."
+        sql -d postgres -c "DROP DATABASE IF EXISTS $left WITH (FORCE)"
+    done
 fi
+# A copy holds no roles. The first version that a server installs makes them.
+missing=$(sql -At -d postgres -c "SELECT string_agg(name, ', ')
+    FROM unnest(ARRAY['app_runtime', 'app_assistant_view_owner', 'app_assistant_readonly']) name
+    WHERE name NOT IN (SELECT rolname FROM pg_roles)")
+[[ -z $missing ]] || { echo "Install a version of Books on this server first: it lacks the roles $missing." >&2; exit 1; }
 database=books_check_$(date -u +%Y%m%d%H%M%S)_$$
 
 work=$(mktemp -d)

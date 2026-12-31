@@ -7,3 +7,5 @@ OnFailure=books-alert@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/books-release %i
+# A release that hangs gives the lock back.
+TimeoutStartSec=3h

@@ -428,6 +428,8 @@ struct Server {
     root: Folder,
     tools: Folder,
     installed: Folder,
+    /// How the names of its checking databases start. The other tests check on the same PostgreSQL server.
+    checks: String,
 }
 
 impl Server {
@@ -436,6 +438,7 @@ impl Server {
             root: Folder::new(),
             tools: Folder::new(),
             installed: installed_with(totals)?,
+            checks: format!("c{}_check_", str::uuid().simple()),
         };
         for folder in ["etc/books", "run", "srv/books/live", "var/lib/books/live/app", "bucket"] {
             fs::create_dir_all(server.path(folder))?;
@@ -456,6 +459,7 @@ impl Server {
                 .replace("/run/books", &format!("{root}/run/books"))
                 .replace("/srv/books", &format!("{root}/srv/books"))
                 .replace("/var/lib/books", &format!("{root}/var/lib/books"))
+                .replace("books_check_", &server.checks)
                 .replace("books_live", &database.0);
             fs::write(&path, text)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
@@ -570,6 +574,29 @@ async fn a_backup_is_stored_when_its_totals_fail() -> laravel::Result<()> {
     let (code, text) = server.back_up();
     assert_eq!(code, Some(1), "{text}");
     assert_eq!(server.emails(), "", "systemd sends the general email");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_backup_accepts_a_file_that_changes_while_it_is_read() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "SELECT 'rows', 1;\n")?;
+    let changed = "A file changed while it was read. The backup goes on.";
+    for (tar, code) in [(1, 0), (2, 1)] {
+        stand_in(
+            &server.tools,
+            "tar",
+            &format!("PATH=${{PATH#*:}}\ntar \"$@\"\nexit {tar}\n"),
+        )?;
+        let output = server.command("books-backup").output()?;
+        let text = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+        assert_eq!(output.status.code(), Some(code), "{text}");
+        assert_eq!(text.contains(changed), tar == 1, "{text}");
+        assert_eq!(server.stored().len(), if tar == 1 { 5 } else { 0 }, "{text}");
+        for file in server.stored() {
+            fs::remove_file(server.path("bucket").join(file))?;
+        }
+    }
     Ok(())
 }
 
@@ -790,6 +817,54 @@ async fn a_check_waits_until_the_lock_is_free() -> laravel::Result<()> {
 }
 
 #[laravel::test]
+async fn a_check_removes_what_a_stopped_check_left() -> laravel::Result<()> {
+    let books = books().await?;
+    let server = Server::new(&books.database, "")?;
+    let folder = copy(&books.database);
+    let left = Database(format!("{}20270101000000_1", server.checks));
+    admin_execute(format!("CREATE DATABASE {}", left.0)).await?;
+
+    let (same, text) = run(server.command("restore-check.sh").arg(&folder.0));
+    assert!(same, "{text}");
+    assert_eq!(
+        text,
+        format!(
+            "Removing {}, which a check that was stopped left behind.\nSame\n",
+            left.0
+        )
+    );
+    let mut connection = raw::PgConnection::connect(&database_url("postgres")?).await?;
+    let databases: i64 = raw::query_scalar("SELECT count(*) FROM pg_database WHERE starts_with(datname::text, $1)")
+        .bind(server.checks.clone())
+        .fetch_one(&mut connection)
+        .await?;
+    assert_eq!(databases, 0);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_check_needs_an_installed_version() -> laravel::Result<()> {
+    let books = books().await?;
+    let folder = copy(&books.database);
+    let tools = Folder::new();
+    // The PostgreSQL server of the tests has the roles...
+    stand_in(
+        &tools,
+        "psql",
+        "[[ $* != *pg_roles* ]] || { echo app_runtime; exit; }\necho 'went on'\nexit 1\n",
+    )?;
+    let (same, text) = run(command(script("restore-check.sh"))
+        .env("PATH", path_with(&[&tools.0]))
+        .arg(&folder.0));
+    assert!(!same, "{text}");
+    assert_eq!(
+        text,
+        "Install a version of Books on this server first: it lacks the roles app_runtime.\n"
+    );
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_check_names_the_database_that_it_could_not_remove() -> laravel::Result<()> {
     let books = books().await?;
     let folder = copy(&books.database);
@@ -937,7 +1012,7 @@ async fn a_release_says_that_it_does_nothing_while_the_lock_is_held() -> laravel
         release(),
         (
             true,
-            "A backup, a restore, a check or a setup is running. This run does nothing.\n".into()
+            "A release, a backup, a restore, a check or a setup is running. This run does nothing.\n".into()
         )
     );
 
@@ -947,9 +1022,12 @@ async fn a_release_says_that_it_does_nothing_while_the_lock_is_held() -> laravel
 }
 
 #[test]
-fn a_backup_that_hangs_is_stopped_after_its_wait_for_the_lock() {
-    let unit = fs::read_to_string(script("systemd/books-backup.service")).unwrap();
+fn a_backup_or_a_release_that_hangs_is_stopped() {
+    let unit = fs::read_to_string(script("systemd/books-release@.service")).unwrap();
     assert!(unit.lines().any(|line| line == "TimeoutStartSec=3h"), "{unit}");
+
+    let unit = fs::read_to_string(script("systemd/books-backup.service")).unwrap();
+    assert!(unit.lines().any(|line| line == "TimeoutStartSec=5h"), "{unit}");
     let backup = fs::read_to_string(script("bin/books-backup")).unwrap();
     assert!(backup.contains("flock -w 7200 9"), "the wait is two hours: {backup}");
 }
@@ -1010,6 +1088,8 @@ async fn a_copy_that_pg_dump_could_not_make_is_a_failure() -> laravel::Result<()
 
 #[laravel::test]
 async fn an_interrupted_check_leaves_no_database() -> laravel::Result<()> {
+    // The check needs the roles that the migrations make...
+    let _books = books().await?;
     let folder = Folder::new();
     for file in ["database.dump", "totals.txt", "totals.sql"] {
         fs::write(folder.0.join(file), "")?;

@@ -28,7 +28,10 @@ complete=true
 runuser -u postgres -- books-copy books_live "$copy" 2> "$work/problem" || complete=false
 cat "$work/problem" >&2
 [[ -f $copy/database.dump ]] || exit 1
-tar -czf "$work/files.tar.gz" -C /var/lib/books/live app
+packed=0
+tar -czf "$work/files.tar.gz" -C /var/lib/books/live app || packed=$?
+((packed <= 1)) || exit 1
+((packed == 0)) || echo "A file changed while it was read. The backup goes on."
 # Without APP_KEY from the settings, nobody could read the encrypted columns of a restored database.
 cp /etc/books/live.env "$work/live.env"
 
