@@ -3,11 +3,10 @@ import { router } from '@inertiajs/react';
 export const NO_INTERNET = 'No internet · Walang internet';
 
 /**
- * Answers a tap that finds no internet. Where the service worker runs, a link loads its page in full and gets the page
- * "No internet". Anything else stays on its page, which keeps what someone typed, and shows the message.
+ * Answers a tap that finds no internet with the message. The page stays, and keeps what someone typed.
  */
 export function watchForNoInternet(showMessage: (text: string) => void): () => void {
-    let tapped: { id: string; method: string; url: URL } | null = null;
+    let tapped: { id: string; url: URL } | null = null;
 
     const stops = [
         router.on('start', ({ detail: { visit } }) => {
@@ -20,10 +19,7 @@ export function watchForNoInternet(showMessage: (text: string) => void): () => v
         router.on('networkError', ({ detail: { error } }) => {
             // The event also carries any other error of a visit, and a refresh can fail while a save is still running.
             if (!tapped || failedAddress(error) !== withoutHash(tapped.url)) return;
-            const { method, url } = tapped;
-            const isOtherPage = method === 'get' && url.pathname !== window.location.pathname;
-            if (isOtherPage && navigator.serviceWorker?.controller) window.location.assign(url.href);
-            else showMessage(NO_INTERNET);
+            showMessage(NO_INTERNET);
             return false;
         }),
     ];

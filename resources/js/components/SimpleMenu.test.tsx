@@ -13,12 +13,16 @@ const page = vi.hoisted(() => {
     };
 });
 
+const device = vi.hoisted(() => ({ isTouch: true }));
+
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => page }));
+vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => device.isTouch }));
 
 const menu = () => renderToStaticMarkup(<SimpleMenu />);
 const links = () => [...menu().matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
 
 afterEach(() => {
+    device.isTouch = true;
     page.props.locale = 'en';
     page.props.workspaces = page.all;
     page.props.last_workspace_id = null;
@@ -52,6 +56,12 @@ it('names the business it opens when there are several', () => {
 it('has no line for the bookkeeper without books', () => {
     page.props.workspaces = [];
     expect(links()).toEqual(['/account#language', '/account#phone']);
+});
+
+it('has the line for the phone only on a phone or tablet', () => {
+    expect(links()).toContain('/account#phone');
+    device.isTouch = false;
+    expect(links()).toEqual(['/account#language', '/w/carinderia']);
 });
 
 it('speaks the language of the person', () => {

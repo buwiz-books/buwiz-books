@@ -4,7 +4,7 @@ use app::mail::{EmailOtpMailable, EmailVerificationMailable, PasswordLinkMailabl
 use app::models::User;
 use laravel::db;
 use laravel::mail::{self, MailFake};
-use laravel::testing::TestResponse;
+use laravel::testing::{TestRequest, TestResponse};
 
 async fn user_count(email: String) -> laravel::Result<i64> {
     let count: Option<i64> = db::query!("SELECT COUNT(*)::BIGINT FROM users WHERE email = {email}")
@@ -1056,34 +1056,108 @@ async fn signing_out_on_one_device_ends_keep_me_signed_in_on_the_other(app: Appl
     Ok(())
 }
 
-#[laravel::test]
-async fn the_business_that_was_opened_last_is_remembered(app: Application) -> laravel::Result<()> {
-    let person = User::factory().create().await?;
-    for slug in ["first", "second"] {
+/// Someone else has two businesses. The person keeps the books of both, signs in, and opens Carwash.
+async fn keeper_of_two_businesses_opens_carwash(app: &Application) -> laravel::Result<(User, TestResponse)> {
+    let owner = User::factory().create().await?;
+    let keeper = User::factory().create().await?;
+    for (name, slug) in [("Carinderia", "carinderia"), ("Carwash", "carwash")] {
         app.post("/workspaces")
-            .acting_as(&person)
-            .json(json!({ "name": slug, "slug": slug }))
+            .acting_as(&owner)
+            .json(json!({ "name": name, "slug": slug }))
             .await
             .assert_status(201);
     }
-    let inertia = |path: &str, browser: &TestResponse| {
-        app.get(path)
-            .with_cookies_from(browser)
-            .header("X-Inertia", "true")
-            .header("X-Requested-With", "XMLHttpRequest")
-    };
+    let keeper_id = keeper.id as i64;
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         SELECT gen_random_uuid(), id, {keeper_id}, 'bookkeeper' FROM workspaces"
+    )
+    .statement()
+    .await?;
+    db::query!("UPDATE workspaces SET created_at = created_at - INTERVAL '1 day' WHERE slug = 'carinderia'")
+        .statement()
+        .await?;
+
     let signed_in = app
         .post("/login")
-        .json(json!({ "email": person.email, "password": "password" }))
+        .json(json!({ "email": keeper.email, "password": "password", "remember": true }))
         .await;
-    let props = inertia("/account", &signed_in).await.json()["props"].clone();
-    assert!(props["last_workspace_id"].is_null());
-    let second = props["workspaces"][1]["id"].clone();
-    assert_eq!(props["workspaces"][1]["slug"], "second");
+    assert_eq!(last_opened(app, &signed_in).await, None);
+    assert_start_page(app, &signed_in, "/w/carinderia").await;
+    visit(app, "/w/carwash/transactions", &signed_in).await.assert_ok();
+    Ok((keeper, signed_in))
+}
 
-    inertia("/w/second/transactions", &signed_in).await.assert_ok();
-    // A request in the background is no page that the person opened.
-    app.get("/w/first/members")
+fn visit(app: &Application, path: &str, browser: &TestResponse) -> TestRequest {
+    app.get(path)
+        .with_cookies_from(browser)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+}
+
+/// The name of the business that the menu gets as the last one opened.
+async fn last_opened(app: &Application, browser: &TestResponse) -> Option<String> {
+    let props = visit(app, "/account", browser).await.json()["props"].clone();
+    let workspaces = props["workspaces"].as_array().expect("businesses");
+    let last = workspaces.iter().find(|w| w["id"] == props["last_workspace_id"])?;
+    last["name"].as_str().map(str::to_owned)
+}
+
+async fn assert_start_page(app: &Application, browser: &TestResponse, path: &str) {
+    app.get("/home")
+        .with_cookies_from(browser)
+        .await
+        .assert_redirect_to(path);
+}
+
+#[laravel::test]
+async fn the_business_opened_last_outlives_the_session(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    app.travel(3.hours());
+    assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
+    assert_start_page(&app, &signed_in, "/w/carwash").await;
+
+    app.post("/login")
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({ "email": keeper.email, "password": "password" }))
+        .await
+        .assert_redirect_to("/w/carwash");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_business_that_the_person_left_gives_way_to_the_oldest(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    let keeper_id = keeper.id as i64;
+    db::query!(
+        "DELETE FROM workspace_members
+         WHERE user_id = {keeper_id} AND workspace_id = (SELECT id FROM workspaces WHERE slug = 'carwash')"
+    )
+    .delete()
+    .await?;
+
+    assert_eq!(last_opened(&app, &signed_in).await, None);
+    assert_start_page(&app, &signed_in, "/w/carinderia").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deleted_business_is_no_longer_the_last_one(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    db::query!("DELETE FROM workspaces WHERE slug = 'carwash'")
+        .delete()
+        .await?;
+
+    assert_eq!(User::find_or_fail(keeper.id).await?.last_workspace_id, None);
+    assert_start_page(&app, &signed_in, "/w/carinderia").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_request_in_the_background_keeps_the_business_opened_last(app: Application) -> laravel::Result<()> {
+    let (_, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    app.get("/w/carinderia/members")
         .with_cookies_from(&signed_in)
         .header("Accept", "application/json")
         .await
@@ -1092,12 +1166,31 @@ async fn the_business_that_was_opened_last_is_remembered(app: Application) -> la
         ("X-Live-Update", "true"),
         ("X-Inertia-Partial-Component", "Transactions/Index"),
     ] {
-        inertia("/w/first/transactions", &signed_in)
+        visit(&app, "/w/carinderia/transactions", &signed_in)
             .header(header, value)
             .await
             .assert_ok();
     }
-    let account = inertia("/account", &signed_in).await.json();
-    assert_eq!(account["props"]["last_workspace_id"], second);
+    assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
+    assert_start_page(&app, &signed_in, "/w/carwash").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_person_is_written_only_when_the_business_changes(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    let keeper_id = keeper.id as i64;
+    let row = async || {
+        db::query!("SELECT ctid::text FROM users WHERE id = {keeper_id}")
+            .scalar::<String>()
+            .await
+    };
+    let before = row().await?;
+    visit(&app, "/w/carwash/transactions", &signed_in).await.assert_ok();
+    assert_eq!(row().await?, before);
+
+    visit(&app, "/w/carinderia/transactions", &signed_in).await.assert_ok();
+    assert_ne!(row().await?, before);
+    assert_eq!(User::find_or_fail(keeper.id).await?.updated_at, keeper.updated_at);
     Ok(())
 }

@@ -43,7 +43,6 @@ function visitWithoutInternet(method: string, path: string, background = {}) {
 
 beforeEach(() => {
     vi.stubGlobal('window', { location: { pathname: '/account', assign } });
-    vi.stubGlobal('navigator', { serviceWorker: { controller: {} } });
     stop = watchForNoInternet(showMessage);
 });
 
@@ -51,12 +50,6 @@ afterEach(() => {
     stop();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
-});
-
-it('loads the page of a link in full, so the service worker answers', () => {
-    expect(visitWithoutInternet('get', '/w/carinderia?tab=1')).toBe(false);
-    expect(assign).toHaveBeenCalledExactlyOnceWith('https://books.test/w/carinderia?tab=1');
-    expect(showMessage).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -80,7 +73,8 @@ it('says nothing when a page refreshes itself', () => {
 
 it('answers a link to a part of a page', () => {
     expect(visitWithoutInternet('get', '/w/carinderia#day')).toBe(false);
-    expect(assign).toHaveBeenCalledExactlyOnceWith('https://books.test/w/carinderia#day');
+    expect(showMessage).toHaveBeenCalledExactlyOnceWith(NO_INTERNET);
+    expect(assign).not.toHaveBeenCalled();
 });
 
 it('leaves any other error as it is', () => {
@@ -105,11 +99,12 @@ it('answers only for the request that failed', () => {
 });
 
 it.each([
+    ['controls the page', { serviceWorker: { controller: {} } }],
     ['does not control the page yet', { serviceWorker: { controller: null } }],
     ['is not offered by the browser', {}],
-])('stays on the page when a service worker %s', (_, browser) => {
+])('stays on the page of a link when a service worker %s', (_, browser) => {
     vi.stubGlobal('navigator', browser);
-    expect(visitWithoutInternet('get', '/w/carinderia')).toBe(false);
+    expect(visitWithoutInternet('get', '/w/carinderia?tab=1')).toBe(false);
     expect(showMessage).toHaveBeenCalledExactlyOnceWith(NO_INTERNET);
     expect(assign).not.toHaveBeenCalled();
 });

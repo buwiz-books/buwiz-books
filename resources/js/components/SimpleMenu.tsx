@@ -1,6 +1,7 @@
 import type { ComponentType } from 'react';
 import { Link, router, usePage } from '@inertiajs/react';
 import { BookOpen, Languages, LogOut, Smartphone } from 'lucide-react';
+import { useIsTouch } from '@/hooks/useBreakpoint';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
 
@@ -16,12 +17,13 @@ interface MenuLine {
 export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
     const { workspace, workspaces, last_workspace_id: lastId } = usePage<SharedProps>().props;
     const { t } = useTexts();
+    const isPhone = useIsTouch();
     const books = workspace ?? workspaces.find(({ id }) => id === lastId) ?? workspaces[0];
     const bookkeeper = t('For the bookkeeper');
 
     const lines: MenuLine[] = [
         { href: '/account#language', label: t('Language'), icon: Languages },
-        { href: '/account#phone', label: t('This phone'), icon: Smartphone },
+        ...(isPhone ? [{ href: '/account#phone', label: t('This phone'), icon: Smartphone }] : []),
         ...(books
             ? [
                   {

@@ -8,8 +8,6 @@ use crate::http::json::wants_inertia_or_html;
 use crate::models::{User, Workspace, WorkspaceMember, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_admin_context};
 
-pub(crate) const LAST_WORKSPACE: &str = "last_workspace_id";
-
 #[derive(Deserialize)]
 struct WorkspaceSlugParam {
     slug: String,
@@ -65,7 +63,13 @@ pub async fn resolve_workspace(
     let role: WorkspaceRole = member.parsed_role()?;
 
     if is_opened_by_person(&request) {
-        request.session()?.put(LAST_WORKSPACE, workspace.id);
+        let workspace_id = workspace.id;
+        db::query!(
+            "UPDATE users SET last_workspace_id = {workspace_id}
+             WHERE id = {user_id} AND last_workspace_id IS DISTINCT FROM {workspace_id}"
+        )
+        .update()
+        .await?;
     }
 
     request.extensions_mut().insert(CurrentWorkspace {

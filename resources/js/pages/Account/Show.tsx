@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { usePage } from '@inertiajs/react';
 import { AddToHomeScreen } from '@/components/AddToHomeScreen';
 import { LanguageButtons } from '@/components/LanguageButtons';
+import { useIsTouch } from '@/hooks/useBreakpoint';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
@@ -9,6 +10,7 @@ import type { SharedProps } from '@/types/books';
 export default function Show() {
     const { user } = usePage<SharedProps>().props.auth;
     const { t, locale } = useTexts();
+    const isPhone = useIsTouch();
 
     return (
         <SimpleLayout title={t('My account')}>
@@ -19,9 +21,11 @@ export default function Show() {
             <Section id="language" title={t('Language')}>
                 <LanguageButtons picked={locale} />
             </Section>
-            <Section id="phone" title={t('This phone')}>
-                <AddToHomeScreen />
-            </Section>
+            {isPhone && (
+                <Section id="phone" title={t('This phone')}>
+                    <AddToHomeScreen />
+                </Section>
+            )}
         </SimpleLayout>
     );
 }

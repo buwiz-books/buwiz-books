@@ -2,6 +2,7 @@ use laravel::auth::{Authenticatable, RememberToken, TwoFactorCredentials};
 use laravel::crypt::Encrypted;
 use laravel::hash::PasswordHash;
 use laravel::model::{Faker, IntoCreate, create, factory, model};
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
 
 #[model]
@@ -19,6 +20,8 @@ pub struct User {
     pub two_factor: Option<Encrypted<TwoFactorCredentials>>,
     /// The language the person picked, such as `fil`.
     pub locale: Option<String>,
+    /// The business that the person opened last. The person may have left it since.
+    pub last_workspace_id: Option<Uuid>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

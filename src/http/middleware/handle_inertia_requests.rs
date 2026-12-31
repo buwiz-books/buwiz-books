@@ -7,7 +7,6 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
-use crate::http::middleware::workspace::LAST_WORKSPACE;
 use crate::migration;
 use crate::models::User;
 use crate::sign_up;
@@ -135,7 +134,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             auth => auth_prop,
             workspaces => workspaces_prop,
             workspace => workspace_prop,
-            last_workspace_id => request.session().ok().and_then(|session| session.get::<Uuid>(LAST_WORKSPACE)),
+            last_workspace_id => user.as_ref().and_then(|user| user.last_workspace_id),
             realtime => realtime_prop,
             can_open_migration => can_open_migration,
             sign_up_open => sign_up::is_open(),

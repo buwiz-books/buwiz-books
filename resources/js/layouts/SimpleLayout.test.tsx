@@ -11,6 +11,7 @@ vi.mock('react', async (original) => ({
     ...(await import('@/components/reconciliations/testMount')).testHooks,
 }));
 vi.mock('@inertiajs/react', () => ({ Head: 'div', Link: 'a', router: {}, usePage: () => page }));
+vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => true }));
 
 afterEach(() => vi.unstubAllGlobals());
 
