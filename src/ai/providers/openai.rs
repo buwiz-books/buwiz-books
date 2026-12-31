@@ -85,8 +85,8 @@ async fn call(target: &ProviderTarget<'_>, request: &AiRequest, native_schema: b
         .collect();
     Ok(ProviderReply {
         text,
-        tokens_in: token_count(&payload["usage"]["prompt_tokens"]),
-        tokens_out: token_count(&payload["usage"]["completion_tokens"]),
+        tokens_in: token_count(&payload["usage"]["prompt_tokens"])?,
+        tokens_out: token_count(&payload["usage"]["completion_tokens"])?,
         tool_calls,
         truncated: finish_reason == Some("length"),
         refused: finish_reason == Some("content_filter") || message["refusal"].as_str().is_some_and(|r| !r.is_empty()),

@@ -537,6 +537,11 @@ pub(crate) fn json_body(body: &[u8]) -> Result<serde_json::Value, AiError> {
     serde_json::from_slice(body).map_err(|_| AiError::SchemaInvalid)
 }
 
-pub(crate) fn token_count(value: &serde_json::Value) -> Option<i32> {
-    value.as_i64().and_then(|n| i32::try_from(n).ok())
+/// The count that the provider reports, if it does. A count below 0 breaks the whole reply, because it would
+/// lower what the workspace has used.
+pub(crate) fn token_count(value: &serde_json::Value) -> Result<Option<i32>, AiError> {
+    match value.as_i64() {
+        Some(count) if count < 0 => Err(AiError::SchemaInvalid),
+        count => Ok(count.and_then(|count| i32::try_from(count).ok())),
+    }
 }

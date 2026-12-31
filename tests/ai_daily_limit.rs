@@ -369,6 +369,18 @@ async fn a_timeout_and_a_broken_reply_keep_the_estimate(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn a_token_count_below_zero_is_a_broken_reply(app: Application) -> laravel::Result<()> {
+    let shop = Shop::open(&app, &make_user("day-negative").await?, "day-negative").await?;
+    for (tokens_in, tokens_out) in [(-9_000_000, 300), (1_200, -9_000_000)] {
+        let mut reply = openai_reply();
+        reply["usage"] = json!({ "prompt_tokens": tokens_in, "completion_tokens": tokens_out });
+        let (error, used) = cost_of(shop, reply).await?;
+        assert_eq!((error, used.as_str()), (AiError::SchemaInvalid, "0.002548"));
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn a_call_larger_than_the_whole_day_says_so_and_asks_no_other_model(app: Application) -> laravel::Result<()> {
     let owner = make_user("day-large").await?;
     let shop = Shop::open(&app, &owner, "day-large").await?;
