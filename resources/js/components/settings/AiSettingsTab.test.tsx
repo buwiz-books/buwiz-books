@@ -189,6 +189,7 @@ describe('aiErrorText', () => {
         'provider',
     ])('has its own text for %s', (reason) => {
         expect(AI_ERROR_MESSAGES[reason]).toMatch(/\.$/);
+        expect(AI_ERROR_MESSAGES[reason]).not.toContain('boxes');
         if (reason !== 'provider') expect(aiErrorText(reason, 'connection-test')).not.toBe(AI_ERROR_MESSAGES.provider);
     });
 

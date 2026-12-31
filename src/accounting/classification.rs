@@ -556,25 +556,17 @@ impl AskPath {
     }
 }
 
-// Decided: an error of a model that was asked always wins over a refusal that asked no model. When the two jobs of a
-// bank import, the decision models and then the text models, both give no result, its rows show, in this order: (a)
-// the error of the text job when it asked a model; (b) else the error of the decision job when it asked a model; (c)
-// else a money limit when either job was refused by one (the decision job's first), else a missing price when either
-// job had it, else the configuration answer (not set up, not supported or switched off).
-//
-// | decision \ text | asked and failed | money limit | no price | configuration |
-// | --- | --- | --- | --- | --- |
-// | asked and failed | text | decision | decision | decision |
-// | money limit | text | decision | decision | decision |
-// | no price | text | text | no price | decision |
-// | configuration | text | text | text | text when the decision job is not set up or not supported, else decision |
+// Decided: an error of a model that was asked wins over a refusal that asked none, because it names what to repair.
+// The price: a limit that also stopped the other job stays unseen. README: the table under "How the limits for the AI
+// work".
 fn shown_error<'a>(decision: &'a AiError, text: &'a AiError) -> &'a AiError {
     let either = |holds: fn(&AiError) -> bool| [decision, text].into_iter().find(|error| holds(error));
     if text.was_asked() {
         text
     } else if decision.was_asked() {
         decision
-    } else if let Some(refusal) = either(AiError::is_money_limit).or_else(|| either(|error| *error == AiError::NoPrice))
+    } else if let Some(refusal) = either(|error| error.is_money_limit() || *error == AiError::RequestCap)
+        .or_else(|| either(|error| *error == AiError::NoPrice))
     {
         refusal
     } else if matches!(decision, AiError::Unconfigured(_) | AiError::Unsupported) {
@@ -758,6 +750,22 @@ pub async fn classify_bank_import_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_monthly_cap_on_requests_is_shown_like_a_money_limit() {
+        let cap = AiError::RequestCap;
+        for (other, over_text, over_decision) in [
+            (AiError::NoPrice, &cap, &cap),
+            (AiError::Unconfigured("text"), &cap, &cap),
+            (AiError::Unsupported, &cap, &cap),
+            (AiError::TurnedOff, &cap, &cap),
+            (AiError::DailyLimit, &cap, &AiError::DailyLimit),
+            (AiError::Auth, &AiError::Auth, &AiError::Auth),
+        ] {
+            assert_eq!(shown_error(&cap, &other), over_text, "{other:?}");
+            assert_eq!(shown_error(&other, &cap), over_decision, "{other:?}");
+        }
+    }
 
     #[test]
     fn a_long_chart_of_accounts_gets_fewer_rows_in_one_request() {

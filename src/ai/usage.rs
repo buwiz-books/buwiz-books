@@ -28,14 +28,14 @@ pub struct TokenEstimate {
 }
 
 impl TokenEstimate {
-    const TOKENS_PER_PICTURE: usize = 25_000;
+    pub(crate) const TOKENS_PER_PICTURE: usize = 25_000;
 
     /// Counts letters in bytes, because a letter outside the Latin alphabet takes more tokens.
-    pub(crate) fn new(letters: usize, pictures: usize, longest_answer: usize) -> Self {
+    pub(crate) fn new(letters: usize, picture_tokens: usize, answer: usize) -> Self {
         let count = |tokens: usize| i64::try_from(tokens).unwrap_or(i64::MAX);
         Self {
-            tokens_in: count(letters.div_ceil(3) + pictures * Self::TOKENS_PER_PICTURE),
-            tokens_out: count(longest_answer),
+            tokens_in: count(letters.div_ceil(3) + picture_tokens),
+            tokens_out: count(answer),
         }
     }
 

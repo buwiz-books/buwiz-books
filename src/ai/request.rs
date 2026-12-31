@@ -91,6 +91,15 @@ pub struct AiRequest {
     pub timeout: Duration,
 }
 
+/// What one request of many is expected to use, for a check of all of them together (`Ai::for_all`).
+#[derive(Clone, Copy, Debug)]
+pub struct TypicalUse {
+    /// The tokens of a usual answer.
+    pub answer: u32,
+    /// The width and height of its picture in pixels.
+    pub picture: (u32, u32),
+}
+
 impl AiRequest {
     pub fn new(system: impl Into<String>) -> Self {
         Self {
@@ -210,6 +219,10 @@ impl AiRequest {
 
     /// What the request may use when its answer has `longest_answer` tokens. A file counts as a picture.
     pub(crate) fn estimate(&self, longest_answer: u32) -> TokenEstimate {
+        self.estimate_with(longest_answer, TokenEstimate::TOKENS_PER_PICTURE)
+    }
+
+    pub(crate) fn estimate_with(&self, answer: u32, tokens_per_picture: usize) -> TokenEstimate {
         let mut letters = self.system.len();
         let mut pictures = 0;
         if let Some(schema) = &self.schema {
@@ -238,7 +251,7 @@ impl AiRequest {
                 AiMessage::ToolResult { content, .. } => letters += content.len(),
             }
         }
-        TokenEstimate::new(letters, pictures, longest_answer as usize)
+        TokenEstimate::new(letters, pictures * tokens_per_picture, answer as usize)
     }
 
     /// The system prompt with the schema spelled out, for providers or servers without native

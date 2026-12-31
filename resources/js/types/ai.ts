@@ -121,15 +121,14 @@ export const AI_CAPABILITY_META: Record<AiCapability, { label: string; hint: str
     embeddings: { label: 'Embeddings', hint: 'Similarity search', verifiable: false },
 };
 
-/** The texts of the limits for one day, for the business and for the whole server. */
+/** Why a limit for one day stopped the AI, for the business and for the whole server. A screen adds what to do there. */
 export const AI_DAY_LIMITS: Record<string, string> = {
-    daily_limit: 'The AI has used its money for today. You can type the numbers in the boxes. The AI is back tomorrow.',
-    server_limit:
-        'The AI on this server has used its money for today. You can type the numbers in the boxes. Try again later.',
+    daily_limit: 'The AI has used its money for today. The AI is back tomorrow.',
+    server_limit: 'The AI on this server has used its money for today. Try again later.',
     over_daily_limit:
-        'This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model. You can type the numbers in the boxes.',
+        'This is more than the AI may cost in one day here. An admin can raise the limit or pick a cheaper model.',
     over_server_limit:
-        'This is more than the AI may cost in one day on this server. An admin can pick a cheaper model. You can type the numbers in the boxes.',
+        'This is more than the AI may cost in one day on this server. An admin can pick a cheaper model.',
 };
 
 export const AI_ERROR_MESSAGES: Record<string, string> = {

@@ -293,6 +293,18 @@ pub fn thinks_by_default(kind: AiProviderKind, model_id: &str) -> bool {
     }
 }
 
+/// The most tokens that a picture of this size counts as, or `None` when the provider counts by model.
+pub(crate) fn picture_tokens(kind: AiProviderKind, (width, height): (u32, u32)) -> Option<usize> {
+    let squares = |edge: u32| width.div_ceil(edge) as usize * height.div_ceil(edge) as usize;
+    match kind {
+        // One token for each square of 28 pixels.
+        AiProviderKind::Anthropic => Some(squares(28)),
+        // Models up to 2.5 count 258 for each square of 768 pixels, newer ones 1,120 for a picture.
+        AiProviderKind::Gemini => Some((squares(768) * 258).max(1_120)),
+        _ => None,
+    }
+}
+
 /// The token limit a request for `max_tokens` gets: a model that thinks first needs room for it.
 pub(crate) fn output_limit(kind: AiProviderKind, model_id: &str, max_tokens: u32) -> u32 {
     if thinks_by_default(kind, model_id) {
@@ -594,5 +606,19 @@ pub(crate) fn token_count(value: &serde_json::Value) -> Result<Option<i32>, AiEr
     match value.as_i64() {
         Some(count) if count < 0 => Err(AiError::SchemaInvalid),
         count => Ok(count.and_then(|count| i32::try_from(count).ok())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_counts_by_its_size_when_the_provider_says_how() {
+        let page = (1_545, 2_000);
+        assert_eq!(picture_tokens(AiProviderKind::Anthropic, page), Some(56 * 72));
+        assert_eq!(picture_tokens(AiProviderKind::Gemini, page), Some(9 * 258));
+        assert_eq!(picture_tokens(AiProviderKind::Gemini, (300, 300)), Some(1_120));
+        assert_eq!(picture_tokens(AiProviderKind::OpenAi, page), None);
     }
 }

@@ -277,6 +277,8 @@ export function Scan({ slug, data }: Props) {
                                             AI notes are turned off for this workspace. The rule result above still
                                             applies.
                                         </AiTurnedOff>
+                                    ) : ai.error === 'no_price' ? (
+                                        'No AI model has a price yet. Ask an admin to add the prices in AI settings. The rule result above still applies.'
                                     ) : AI_DAY_LIMITS[ai.error] ? (
                                         `${AI_DAY_LIMITS[ai.error]} The rule result above still applies.`
                                     ) : (

@@ -1400,7 +1400,7 @@ async fn has_used(ws_id: Uuid, usd: &str, days: i32) -> laravel::Result<()> {
     .await
 }
 
-/// With 12 for a million tokens in, a page is estimated at about 0.33.
+/// With 12 for a million tokens in, a page is estimated at about 0.32 for the check of all pages and held at about 0.33.
 async fn set_input_price(ws_id: Uuid, usd: &str) -> laravel::Result<()> {
     let usd = usd.to_string();
     with_admin_context(async move || {
@@ -1456,6 +1456,65 @@ async fn a_file_that_costs_more_than_a_whole_day_is_not_read(app: Application) -
         http.assert_nothing_sent();
         assert_eq!(calls_of_reads(ws_id).await?, Some(0));
     }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_file_is_checked_with_typical_answers_and_the_size_of_its_pictures(app: Application) -> laravel::Result<()> {
+    let page = november_page();
+    // At 25,000 tokens for each picture, ten pages would not fit the day of 1.00.
+    for (kind, model_name, pages) in [("openai", "gpt-4.1", 6), ("anthropic", "claude-haiku-4-5", 10)] {
+        let (ws_id, owner) = configured_reader(&app, &format!("statement-typical-{kind}")).await?;
+        let conn = connection(ws_id, kind, None, true).await?;
+        let reader = model(ws_id, conn, model_name, json!(["vision"])).await?;
+        set_default(ws_id, "vision", &[reader]).await?;
+        with_admin_context(async move || {
+            db::query!("UPDATE ai_models SET input_price_per_mtok = 3, output_price_per_mtok = 15 WHERE id = {reader}")
+                .update()
+                .await
+        })
+        .await?;
+        let _queue = queue::fake();
+        let http = client::fake()
+            .with("api.openai.com/v1/chat/completions", openai_reply(&page.to_string()))
+            .with(
+                "api.anthropic.com/v1/messages",
+                json!({
+                    "content": [{ "type": "tool_use", "name": "emit_result", "input": page }],
+                    "stop_reason": "tool_use",
+                    "usage": { "input_tokens": 2_300, "output_tokens": 300 },
+                }),
+            )
+            .prevent_stray_requests();
+        let id = start_pages(ws_id, owner, pages).await?;
+        let result = StatementReading::run(ws_id, id).await?;
+        assert_eq!(
+            result.status,
+            ExtractionStatus::Completed,
+            "{kind}: {:?}",
+            result.reasons
+        );
+        http.assert_sent_count(pages as usize);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_file_near_the_edge_starts_and_stops_at_a_later_page(app: Application) -> laravel::Result<()> {
+    let (ws_id, owner) = configured_reader(&app, "statement-near-edge").await?;
+    set_input_price(ws_id, "12").await?;
+    set_daily_limit(ws_id, "0.65").await?;
+    let mut page = openai_reply(&november_page().to_string());
+    page["usage"] = json!({ "prompt_tokens": 26_600, "completion_tokens": 8_000 });
+    let _queue = queue::fake();
+    let http = client::fake()
+        .with("api.openai.com/v1/chat/completions", page)
+        .prevent_stray_requests();
+    let id = start_two_pages(ws_id, owner).await?;
+    let result = StatementReading::run(ws_id, id).await?;
+    assert_eq!(result.status, ExtractionStatus::Failed);
+    assert_eq!(read_error(ws_id, id).await?.as_deref(), Some("daily_limit"));
+    http.assert_sent_count(1);
     Ok(())
 }
 
@@ -1561,7 +1620,7 @@ async fn the_pages_of_a_file_go_to_the_first_model_that_all_of_them_fit(app: App
         let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
         let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
         set_default(ws_id, "vision", &[dear, cheap]).await?;
-        // A page costs about 0.20 on the first model and 0.03 on the second one, as estimated.
+        // A page costs about 0.19 on the first model and 0.02 on the second one, as expected.
         with_admin_context(async move || {
             db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {dear}")
                 .update()
@@ -1606,7 +1665,7 @@ async fn a_read_goes_on_with_the_whole_chain_when_its_model_is_gone(app: Applica
         let dear = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
         let cheap = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
         set_default(ws_id, "vision", &[dear, cheap]).await?;
-        // A page costs about 0.20 on the first model, as estimated, so six pages fit only the second one.
+        // A page costs about 0.19 on the first model, as expected, so six pages fit only the second one.
         with_admin_context(async move || {
             db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {dear}")
                 .update()
@@ -1687,7 +1746,7 @@ async fn a_model_whose_key_was_refused_is_not_counted_on_for_a_whole_file(app: A
     let invalid = connection(ws_id, "openai", None, true).await?;
     let free = model(ws_id, invalid, "gpt-4.1-nano", json!(["vision"])).await?;
     set_default(ws_id, "vision", &[paid, free]).await?;
-    // A page costs about 0.23 on the paid model, as estimated.
+    // A page costs about 0.22 on the paid model, as expected.
     with_admin_context(async move || {
         db::query!("UPDATE ai_models SET input_price_per_mtok = 8 WHERE id = {paid}")
             .update()
@@ -1782,7 +1841,7 @@ async fn a_long_file_starts_when_a_later_model_has_room_for_all_its_pages(app: A
     let paid = model(ws_id, conn, "gpt-4.1", json!(["vision"])).await?;
     let free = model(ws_id, conn, "gpt-4.1-nano", json!(["vision"])).await?;
     set_default(ws_id, "vision", &[paid, free]).await?;
-    // A page costs about 0.20 on the first model, as estimated.
+    // A page costs about 0.19 on the first model, as expected.
     with_admin_context(async move || {
         db::query!("UPDATE ai_models SET input_price_per_mtok = 6.9 WHERE id = {paid}")
             .update()

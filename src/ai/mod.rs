@@ -21,7 +21,7 @@ use typesafe_sdk::SystemOneResponse;
 pub use decision::DecisionRequest;
 pub use errors::AiError;
 pub use providers::RequestBudget;
-pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part};
+pub use request::{AiMessage, AiRequest, AiTool, AiToolCall, OutputSchema, Part, TypicalUse};
 pub use switches::AiSwitch;
 
 use crate::models::{AiCapability, AiProviderKind};
@@ -173,12 +173,8 @@ struct CandidateRow {
     priced: bool,
 }
 
-// Decided: a model that a money limit refuses (the day of the workspace, the day of the server or the budget of the
-// month) is skipped and the next model is asked, so a cheaper or free model still helps. For one request, a money
-// limit (or a missing price) is the answer only when no model was asked. When a model was asked and failed, its error
-// is the answer, and a refused model after it changes nothing. A model that does not support the request counts as
-// not asked. The price: the answer can come from a model lower in the list. The monthly cap on requests counts
-// requests, not money, and stops at once.
+// Decided: a model that a money limit refuses is skipped for the next one, so a cheaper or free model still helps.
+// The price: the answer can come from a model lower in the list. README: "How the limits for the AI work".
 /// What the models of a chain did with the request that the chain is at.
 #[derive(Default)]
 struct Skipped {
@@ -267,6 +263,13 @@ impl CandidateRow {
             providers::output_limit(kind, &self.model_id, request.max_tokens)
         });
         request.estimate(longest_answer)
+    }
+
+    fn typical_estimate(&self, request: &AiRequest, typical: &TypicalUse) -> TokenEstimate {
+        let picture = AiProviderKind::parse(&self.kind)
+            .and_then(|kind| providers::picture_tokens(kind, typical.picture))
+            .unwrap_or(TokenEstimate::TOKENS_PER_PICTURE);
+        request.estimate_with(typical.answer, picture)
     }
 
     fn serves(&self, capability: AiCapability) -> bool {
@@ -851,10 +854,14 @@ impl Ai {
 
     /// This gateway without the models that come before the first one that has room for all `requests` together, or
     /// the money limit when no model has. A limit that ends with the day is named before one that needs a cheaper
-    /// model or a higher limit. Only looks: each call still reserves its own money.
-    pub async fn for_all(&self, task: AiTask, requests: &[AiRequest]) -> laravel::Result<Result<Self, AiError>> {
+    /// model or a higher limit. Only looks: each call still reserves its own money, for its longest answer.
+    pub async fn for_all(
+        &self,
+        task: AiTask,
+        requests: &[(AiRequest, TypicalUse)],
+    ) -> laravel::Result<Result<Self, AiError>> {
         // One request alone meets the same limits when it is made.
-        let [first, _, ..] = requests else {
+        let [(first, _), _, ..] = requests else {
             return Ok(Ok(self.clone()));
         };
         let capability = if first.requires_vision() {
@@ -873,7 +880,7 @@ impl Ai {
             }
             let whole = requests
                 .iter()
-                .map(|request| candidate.estimate(request))
+                .map(|(request, typical)| candidate.typical_estimate(request, typical))
                 .fold(TokenEstimate::default(), TokenEstimate::plus);
             let reservation = self.reservation(task, capability, candidate, None, whole);
             match usage::preview(reservation).await? {
@@ -1085,11 +1092,8 @@ async fn candidates(
             ordered.sort_by_key(|row| row.status == "invalid");
             return Ok(Ok(ordered));
         }
-        // Decided: a job's own models (its task override) are the admin's choice of where its data goes. When that
-        // override has models that could be used but all of them lack a price, the job answers no_price and no model
-        // of the default chain is asked. Inside one chain, a model without a price is skipped for the next model of
-        // the same chain, which the admin put there as its fallback. The default chain is used only when the job has
-        // no override, or its override names no usable model for a reason other than the price.
+        // Decided: a job's own models are the admin's choice of where its data goes, so a missing price never moves
+        // the job to the default chain. The price: the job stops until an admin adds a price.
         if left_out_for_price {
             return Ok(Err(AiError::NoPrice));
         }

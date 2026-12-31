@@ -24,7 +24,7 @@ use self::extraction::{
 };
 use self::pdf::{PdfText, normalized_bbox, read_text_layer};
 use crate::accounting::reconciliation::FinancialAccountService;
-use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName};
+use crate::ai::{Ai, AiError, AiRequest, AiTask, AiTaskName, TypicalUse};
 use crate::events::{StatementExtractionUpdated, now_iso8601};
 pub mod bridge;
 
@@ -163,6 +163,9 @@ pub fn page_schema() -> Value {
 
 /// The error of a read whose pages together are more than a whole day allows.
 const TOO_MANY_PAGES: &str = "too_many_pages";
+
+/// The tokens of the answer for a full page: about 30 rows in the format of `page_schema`.
+const TYPICAL_PAGE_ANSWER: u32 = 2_000;
 
 pub(crate) fn page_request(page: &NormalizedImage, index: i32, page_count: i32) -> AiRequest {
     AiRequest::new(SYSTEM_PROMPT)
@@ -484,22 +487,11 @@ impl StatementReading {
         let mut ai = Ai::for_workspace(workspace_id, extraction.uploaded_by);
         let mut pages = Self::pages(workspace_id, extraction_id).await?;
 
-        // Decided: before the first page is asked, a statement read adds up the estimate for all its pages on every
-        // model of the chain that could be asked, in order (a model whose key the provider refused does not count),
-        // and starts as soon as the sum fits one of them. A model whose two prices are 0 always fits. A statement
-        // read asks its pages starting from the first model of the chain that all its pages fit. Models before it are
-        // left out for this read, so the money that the check counted on is not spent elsewhere. Later models stay as
-        // fallbacks, as in any chain. When none of the models that stayed is usable any more while the read runs, the
-        // page is asked on the whole chain. Nothing is stored: a read that starts again checks the pages that are
-        // left, and goes on with the whole chain when they fit no model. When no model fits, the read fails at once
-        // and sends nothing, so no page is paid twice: with its own reason and sentence (too_many_pages) when no
-        // model fits a whole day's limit (of the business or of the server), because no later day can finish it, and
-        // with the day-limit reason and sentence when a model would fit a whole day but none fits what is left today.
-        // Price: the estimate is higher than the real cost, so a file that would just have fit is refused; and money
-        // that other calls use while the read runs can still stop it at a later page, then the one rule holds
-        // (failed, read again from the first page).
-        // The estimate counts pictures, not their bytes.
-        let requests: Vec<AiRequest> = pages
+        // Decided: the check of all pages counts a typical answer, so a normal file starts. The price: a file near the
+        // edge can pass the check and still stop at a later page; then the one rule holds (failed, read again from
+        // the first page).
+        // The estimate needs the size of a picture, not its bytes.
+        let requests: Vec<(AiRequest, TypicalUse)> = pages
             .iter()
             .filter(|page| page.status == "pending")
             .map(|page| {
@@ -508,7 +500,11 @@ impl StatementReading {
                     width: page.width as u32,
                     height: page.height as u32,
                 };
-                page_request(&image, page.page_index, extraction.page_count)
+                let typical = TypicalUse {
+                    answer: TYPICAL_PAGE_ANSWER,
+                    picture: (image.width, image.height),
+                };
+                (page_request(&image, page.page_index, extraction.page_count), typical)
             })
             .collect();
         match ai.for_all(STATEMENT_EXTRACTION, &requests).await? {
@@ -563,11 +559,8 @@ impl StatementReading {
                         break;
                     }
                 }
-                // Decided: a statement read that a money limit refuses ends as failed with that limit's reason and
-                // sentence, at whichever request the limit refused: the first request of a page, the repair of an
-                // unusable reply, or the larger request after a cut-off reply. Such a read never ends as completed.
-                // The next upload of the file reads it again from the first page, as after any other failed read.
-                // Price: pages that were already read are paid again; keeping them across days is a later change.
+                // Decided: a read that a money limit stops at any request ends as failed, never as completed with
+                // pages missing. The price: the next upload pays the pages that were already read again.
                 Err(
                     error @ (AiError::Unconfigured(_)
                     | AiError::TurnedOff
