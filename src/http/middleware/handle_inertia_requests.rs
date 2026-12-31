@@ -1,6 +1,7 @@
 use laravel::config::app::Environment;
 use laravel::db;
 use laravel::inertia::{self, Props, props};
+use laravel::lang;
 use laravel::prelude::*;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
@@ -128,9 +129,12 @@ impl inertia::Middleware for HandleInertiaRequests {
         Ok(props! {
             name => laravel::config().app.name.clone(),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
+            locale => lang::locale(),
+            locale_chosen => user.as_ref().is_some_and(|user| user.locale.is_some()),
             auth => auth_prop,
             workspaces => workspaces_prop,
             workspace => workspace_prop,
+            last_workspace_id => user.as_ref().and_then(|user| user.last_workspace_id),
             realtime => realtime_prop,
             can_open_migration => can_open_migration,
             sign_up_open => sign_up::is_open(),

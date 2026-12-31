@@ -4,7 +4,7 @@ use app::mail::{EmailOtpMailable, EmailVerificationMailable, PasswordLinkMailabl
 use app::models::User;
 use laravel::db;
 use laravel::mail::{self, MailFake};
-use laravel::testing::TestResponse;
+use laravel::testing::{TestRequest, TestResponse};
 
 async fn user_count(email: String) -> laravel::Result<i64> {
     let count: Option<i64> = db::query!("SELECT COUNT(*)::BIGINT FROM users WHERE email = {email}")
@@ -949,5 +949,248 @@ async fn guest_only_pages_redirect_signed_in_users_to_their_workspace(app: Appli
         .await
         .assert_header_contains("location", "https://");
 
+    Ok(())
+}
+
+/// Signs in by email code in a new browser, with the answer that the page gets.
+async fn sign_in_by_code(app: &Application, mail: &MailFake, email: &str, remember: bool) -> TestResponse {
+    app.post("/login/otp").json(json!({ "email": email })).await.assert_ok();
+    let sent = mail.sent::<EmailOtpMailable>();
+    let code = &sent.last().expect("an email with a code").mailable().code;
+    app.post("/login/otp/verify")
+        .json(json!({ "email": email, "code": code, "remember": remember }))
+        .await
+}
+
+#[laravel::test]
+async fn sign_in_with_a_code_still_builds_a_user(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let known = User::factory().create().await?;
+    let unconfirmed = User::factory().unverified().create().await?;
+
+    for email in ["new@example.com", &known.email, &unconfirmed.email] {
+        let signed_in = sign_in_by_code(&app, &mail, email, true).await;
+        signed_in.assert_ok();
+        assert_eq!(signed_in.json()["user"]["email"], email);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_code_sign_in_is_remembered(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    let signed_in = sign_in_by_code(&app, &mail, &person.email, true).await;
+
+    app.travel(3.hours());
+    app.get("/account").with_cookies_from(&signed_in).await.assert_ok();
+    Ok(())
+}
+
+#[laravel::test]
+async fn without_the_tick_it_is_not_remembered(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    let signed_in = sign_in_by_code(&app, &mail, &person.email, false).await;
+    app.get("/account").with_cookies_from(&signed_in).await.assert_ok();
+
+    app.travel(3.hours());
+    app.get("/account")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_guest_lands_on_the_page_of_the_link(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let person = User::factory().create().await?;
+    for (link, page) in [
+        ("/account", "/account"),
+        ("https://example.com/account", "/workspaces/create"),
+        ("//example.com/account", "/workspaces/create"),
+    ] {
+        let guest = app.get(format!("/login?redirect={link}")).await;
+        app.post("/login/otp")
+            .json(json!({ "email": person.email }))
+            .await
+            .assert_ok();
+        let sent = mail.sent::<EmailOtpMailable>();
+        let code = &sent.last().expect("an email with a code").mailable().code;
+        app.post("/login/otp/verify")
+            .with_cookies_from(&guest)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .json(json!({ "email": person.email, "code": code, "remember": true }))
+            .header("Accept", "text/html, application/xhtml+xml")
+            .await
+            .assert_redirect_to(page);
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn signing_out_on_one_device_ends_keep_me_signed_in_on_the_other(app: Application) -> laravel::Result<()> {
+    let person = User::factory().create().await?;
+    let sign_in = || {
+        app.post("/login")
+            .json(json!({ "email": person.email, "password": "password", "remember": true }))
+    };
+    let (phone, laptop) = (sign_in().await, sign_in().await);
+
+    let signed_out = app.post("/logout").with_cookies_from(&phone).json(json!({})).await;
+    signed_out.assert_ok().assert_cookie_expired("remember_web");
+    app.get("/account")
+        .with_cookies_from(&signed_out)
+        .await
+        .assert_redirect_to("/login");
+
+    // The laptop stays signed in until its session runs out, and is not remembered after that.
+    app.get("/account").with_cookies_from(&laptop).await.assert_ok();
+    app.travel(3.hours());
+    app.get("/account")
+        .with_cookies_from(&laptop)
+        .await
+        .assert_redirect_to("/login");
+    Ok(())
+}
+
+/// Someone else has two businesses. The person keeps the books of both, signs in, and opens Carwash.
+async fn keeper_of_two_businesses_opens_carwash(app: &Application) -> laravel::Result<(User, TestResponse)> {
+    let owner = User::factory().create().await?;
+    let keeper = User::factory().create().await?;
+    for (name, slug) in [("Carinderia", "carinderia"), ("Carwash", "carwash")] {
+        app.post("/workspaces")
+            .acting_as(&owner)
+            .json(json!({ "name": name, "slug": slug }))
+            .await
+            .assert_status(201);
+    }
+    let keeper_id = keeper.id as i64;
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         SELECT gen_random_uuid(), id, {keeper_id}, 'bookkeeper' FROM workspaces"
+    )
+    .statement()
+    .await?;
+    db::query!("UPDATE workspaces SET created_at = created_at - INTERVAL '1 day' WHERE slug = 'carinderia'")
+        .statement()
+        .await?;
+
+    let signed_in = app
+        .post("/login")
+        .json(json!({ "email": keeper.email, "password": "password", "remember": true }))
+        .await;
+    assert_eq!(last_opened(app, &signed_in).await, None);
+    assert_start_page(app, &signed_in, "/w/carinderia").await;
+    visit(app, "/w/carwash/transactions", &signed_in).await.assert_ok();
+    Ok((keeper, signed_in))
+}
+
+fn visit(app: &Application, path: &str, browser: &TestResponse) -> TestRequest {
+    app.get(path)
+        .with_cookies_from(browser)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+}
+
+/// The name of the business that the menu gets as the last one opened.
+async fn last_opened(app: &Application, browser: &TestResponse) -> Option<String> {
+    let props = visit(app, "/account", browser).await.json()["props"].clone();
+    let workspaces = props["workspaces"].as_array().expect("businesses");
+    let last = workspaces.iter().find(|w| w["id"] == props["last_workspace_id"])?;
+    last["name"].as_str().map(str::to_owned)
+}
+
+async fn assert_start_page(app: &Application, browser: &TestResponse, path: &str) {
+    app.get("/home")
+        .with_cookies_from(browser)
+        .await
+        .assert_redirect_to(path);
+}
+
+#[laravel::test]
+async fn the_business_opened_last_outlives_the_session(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    app.travel(3.hours());
+    assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
+    assert_start_page(&app, &signed_in, "/w/carwash").await;
+
+    app.post("/login")
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({ "email": keeper.email, "password": "password" }))
+        .await
+        .assert_redirect_to("/w/carwash");
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_business_that_the_person_left_gives_way_to_the_oldest(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    let keeper_id = keeper.id as i64;
+    db::query!(
+        "DELETE FROM workspace_members
+         WHERE user_id = {keeper_id} AND workspace_id = (SELECT id FROM workspaces WHERE slug = 'carwash')"
+    )
+    .delete()
+    .await?;
+
+    assert_eq!(last_opened(&app, &signed_in).await, None);
+    assert_start_page(&app, &signed_in, "/w/carinderia").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_deleted_business_is_no_longer_the_last_one(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    db::query!("DELETE FROM workspaces WHERE slug = 'carwash'")
+        .delete()
+        .await?;
+
+    assert_eq!(User::find_or_fail(keeper.id).await?.last_workspace_id, None);
+    assert_start_page(&app, &signed_in, "/w/carinderia").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_request_in_the_background_keeps_the_business_opened_last(app: Application) -> laravel::Result<()> {
+    let (_, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    app.get("/w/carinderia/members")
+        .with_cookies_from(&signed_in)
+        .header("Accept", "application/json")
+        .await
+        .assert_ok();
+    for (header, value) in [
+        ("X-Live-Update", "true"),
+        ("X-Inertia-Partial-Component", "Transactions/Index"),
+    ] {
+        visit(&app, "/w/carinderia/transactions", &signed_in)
+            .header(header, value)
+            .await
+            .assert_ok();
+    }
+    assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
+    assert_start_page(&app, &signed_in, "/w/carwash").await;
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_person_is_written_only_when_the_business_changes(app: Application) -> laravel::Result<()> {
+    let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
+    let keeper_id = keeper.id as i64;
+    let row = async || {
+        db::query!("SELECT ctid::text FROM users WHERE id = {keeper_id}")
+            .scalar::<String>()
+            .await
+    };
+    let before = row().await?;
+    visit(&app, "/w/carwash/transactions", &signed_in).await.assert_ok();
+    assert_eq!(row().await?, before);
+
+    visit(&app, "/w/carinderia/transactions", &signed_in).await.assert_ok();
+    assert_ne!(row().await?, before);
+    assert_eq!(User::find_or_fail(keeper.id).await?.updated_at, keeper.updated_at);
     Ok(())
 }

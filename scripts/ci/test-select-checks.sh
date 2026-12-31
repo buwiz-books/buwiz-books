@@ -86,7 +86,7 @@ git add resources/js/app.js
 git commit -qm frontend
 frontend=$(git rev-parse HEAD)
 
-# The route test reads resources/js, so it runs without the rest of the Rust checks...
+# The route and language tests read resources/js, so they run without the rest of the Rust checks...
 assert_selection rust "$production_src" "$frontend" '' false false false true
 assert_selection rust "$production_src" "$frontend" 'ci: rust-tests' true true
 assert_selection rust "$rust_high" "$frontend" '' true true
@@ -94,14 +94,42 @@ assert_selection rust "$production_src" "$frontend" '' false false false true pu
 assert_selection rust "$rust_high" "$frontend" '' true true false false push main
 assert_selection frontend "$production_src" "$frontend" '' true false
 
+mkdir lang
+echo '{}' > lang/fil.json
+git add lang/fil.json
+git commit -qm texts
+texts=$(git rev-parse HEAD)
+
+assert_selection rust "$frontend" "$texts" '' true false false true
+assert_selection rust "$frontend" "$texts" '' true true false false push main
+assert_selection frontend "$frontend" "$texts" '' true false
+
+mkdir public
+echo '// worker' > public/sw.js
+git add public/sw.js
+git commit -qm public
+public=$(git rev-parse HEAD)
+
+assert_selection rust "$texts" "$public" '' false false false true
+assert_selection frontend "$texts" "$public" '' true false
+
+mkdir -p resources/views
+echo '<html></html>' > resources/views/app.html
+git add resources/views/app.html
+git commit -qm views
+views=$(git rev-parse HEAD)
+
+assert_selection rust "$public" "$views" '' false false false true
+assert_selection frontend "$public" "$views" '' true false
+
 mkdir -p resources/css
 echo ':root {}' > resources/css/app.css
 git add resources/css/app.css
 git commit -qm styles
 styles=$(git rev-parse HEAD)
 
-assert_selection rust "$frontend" "$styles" '' false false
-assert_selection frontend "$frontend" "$styles" '' true false
+assert_selection rust "$views" "$styles" '' false false
+assert_selection frontend "$views" "$styles" '' true false
 
 mkdir -p .agents/skills/impeccable-rust/cli/src
 echo 'fn main() {}' > .agents/skills/impeccable-rust/cli/src/main.rs
