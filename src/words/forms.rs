@@ -1,9 +1,10 @@
 //! The clause forms: the only clauses with a signal that say something sure. The tables in section 12 of
 //! docs/plans/blueprint/steps/step-1.md have the same rows.
 
+use super::numbers::plain_key;
 use super::signals::is_doubt;
+use super::slip::Lists;
 use super::{can_name_a_cost, has_a_second_meaning, is_any_month, is_counted, is_measure, is_month};
-use crate::actions::kinds::name_key;
 
 /// The way of the money.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +37,8 @@ pub enum Says {
 ///
 /// "(na)" can be left out, and "si/sina" is one of the two. N is a number with or without a money mark. PERSON is a name:
 /// a person of the short list, one word, or words that all begin with a capital. LISTED is a person of the short list.
-/// LABEL is one word or more, and THING is one word that is no place for money.
+/// LABEL is one word or more, and THING is one word that is no place for money. In the forms of a count
+/// it is no name.
 ///
 /// In the forms of a count, COUNT is a number below 100 without a money mark. COUNTED is a thing that is counted and can
 /// not name a cost, MEASURE is such as "kilo", and ANY is each word that is counted. TIMES is "@", "*", "x", "times" or
@@ -189,6 +191,55 @@ pub(super) struct Known {
     pub places: Vec<Vec<String>>,
 }
 
+impl Known {
+    pub fn of(lists: &Lists) -> Self {
+        let words_of_a_place = |name: &String| -> Vec<String> {
+            let words = words_of_a_name(name).into_iter();
+            words
+                .map(|word| common_place(&word).map_or(word, String::from))
+                .collect()
+        };
+        Self {
+            people: lists.people.iter().map(|name| words_of_a_name(name)).collect(),
+            places: lists.places.iter().map(words_of_a_place).collect(),
+        }
+    }
+
+    fn names(&self) -> impl Iterator<Item = &Vec<String>> {
+        self.people.iter().chain(&self.places)
+    }
+
+    /// How many of these words are a whole name of the lists.
+    pub fn length_of_a_name<'a>(&self, words: impl Iterator<Item = &'a str> + Clone) -> usize {
+        let is_here = |name: &&Vec<String>| {
+            let mut words = words.clone();
+            name.iter()
+                .all(|name| words.next().is_some_and(|word| is_same_word(name, word)))
+        };
+        self.names().filter(is_here).map(Vec::len).max().unwrap_or(0)
+    }
+
+    /// Whether a word is a name where it stands: a word of a whole listed name, a word that only one listed name has, or the
+    /// word after "si", "ni" and "kay", also after a title. `before` has the words before it, the nearest one first.
+    ///
+    /// Decided: a name is never a signal, a month, or a thing that is counted, because "sweldo ni August 20" and "utang ni
+    /// Dong 200" are amounts.
+    pub fn is_a_name_here<'a>(&self, mut before: impl Iterator<Item = &'a str>, key: &str, is_whole: bool) -> bool {
+        let has_it = |name: &&Vec<String>| name.iter().any(|word| is_same_word(word, key));
+        let is_listed = || is_whole || (key.chars().count() > 1 && self.names().filter(has_it).count() == 1);
+        let mut follows = || {
+            let link = before.find(|word| !is_title(word));
+            matches!(link, Some("si" | "sina" | "ni" | "nina" | "kay" | "kina"))
+        };
+        !is_no_name(key) && (is_listed() || follows())
+    }
+}
+
+/// Whether a word is this one of a listed name, also in another spelling of a common place.
+fn is_same_word(name: &str, word: &str) -> bool {
+    name == word || common_place(word) == Some(name)
+}
+
 pub(super) struct Match {
     pub says: Says,
     /// The amounts of the form in their order.
@@ -251,7 +302,12 @@ fn rest_after(slots: &[&str], items: &[Item], says: Says, known: &Known, numbers
     let taken = numbers.len();
     for length in 1..=LONGEST.min(items.len()) {
         let (here, rest) = items.split_at(length);
-        if !fits(slot, here, known) {
+        // "Ben 50 kilo 300" and "Seabank 50 kilo 300": a name before a count can have an amount of its own.
+        let is_about_a_count = matches!(says, Says::Count | Says::CountThenAmount);
+        let has_a_name = here
+            .iter()
+            .any(|item| matches!(item, Item::Word { is_a_name: true, .. }));
+        if !fits(slot, here, known) || (is_about_a_count && has_a_name) {
             continue;
         }
         if let [Item::Number(number) | Item::Count(number) | Item::Date(number, _)] = here {
@@ -339,36 +395,28 @@ fn is_in_list(words: &[Item], people: &[Vec<String>]) -> bool {
     people.iter().any(is_exact) || (!rest.is_empty() && people.iter().filter(fits).count() == 1)
 }
 
-/// Whether a word is a name where it stands: a part of a name of the short list, or the word after "si", "ni" and "kay",
-/// also after a title. `before` has the words before it, the nearest one first.
-///
-/// Decided: a name is never a signal, a month, a place or a thing that is counted, because "sweldo ni August 20" and
-/// "utang ni Dong 200" are amounts.
-pub(super) fn is_a_name_here<'a>(mut before: impl Iterator<Item = &'a str>, key: &str, people: &[Vec<String>]) -> bool {
-    let is_listed = || key.chars().count() > 1 && people.iter().flatten().any(|word| word == key);
-    let mut follows = || {
-        let link = before.find(|word| !is_title(word));
-        matches!(link, Some("si" | "sina" | "ni" | "nina" | "kay" | "kina"))
-    };
-    !is_no_name(key) && (is_listed() || follows())
-}
-
 /// The name of somebody who is not in the list. Words in small letters after a name can say what was paid.
+///
+/// Decided: capitals say something only beside small letters, because in "NAGBAYAD SI TESS KURYENTE 150" each word has one.
 fn is_a_name(words: &[Item]) -> bool {
     let has_a_capital = |typed: &str| typed.chars().next().is_some_and(char::is_uppercase);
-    words.iter().all(|word| match word {
-        Item::Word {
-            key, typed, is_signal, ..
-        } => !is_signal && !is_no_name(key) && (words.len() == 1 || has_a_capital(typed)),
-        Item::Number(_)
-        | Item::Count(_)
-        | Item::Date(..)
-        | Item::ForEach
-        | Item::Sign(_)
-        | Item::Arrow
-        | Item::Comma
-        | Item::Other => false,
-    })
+    let has_a_small_letter =
+        |word: &Item| matches!(word, Item::Word { typed, .. } if typed.chars().any(char::is_lowercase));
+    let have_capitals = words.len() == 1 || words.iter().any(has_a_small_letter);
+    have_capitals
+        && words.iter().all(|word| match word {
+            Item::Word {
+                key, typed, is_signal, ..
+            } => !is_signal && !is_no_name(key) && (words.len() == 1 || has_a_capital(typed)),
+            Item::Number(_)
+            | Item::Count(_)
+            | Item::Date(..)
+            | Item::ForEach
+            | Item::Sign(_)
+            | Item::Arrow
+            | Item::Comma
+            | Item::Other => false,
+        })
 }
 
 /// Words that stand around a name, or in its place.
@@ -466,14 +514,14 @@ fn tail<'a>(mut items: &'a [Item<'a>], known: Option<&Known>) -> &'a [Item<'a>] 
 
 /// How many words from here on name a place for money: one of the short list, or a word that names one everywhere.
 fn place_at(items: &[Item], known: &Known) -> usize {
-    let is_it = |(name, word): (&String, &Item)| word.is(name) || word.key().and_then(common_place) == Some(name);
+    let is_it = |(name, word): (&String, &Item)| word.key().is_some_and(|word| is_same_word(name, word));
     let is_here = |name: &&Vec<String>| name.len() <= items.len() && name.iter().zip(items).all(is_it);
     let listed = known.places.iter().filter(is_here).map(Vec::len).max();
-    let is_common = items.first().and_then(Item::key).and_then(common_place).is_some();
-    match items.first() {
-        None | Some(Item::Word { is_a_name: true, .. }) => 0,
-        Some(_) => listed.unwrap_or(0).max(usize::from(is_common)),
-    }
+    let is_common = match items.first() {
+        Some(Item::Word { key, is_a_name, .. }) => !is_a_name && common_place(key).is_some(),
+        _ => false,
+    };
+    listed.unwrap_or(0).max(usize::from(is_common))
 }
 
 /// One word for all the spellings of a place that has a name everywhere.
@@ -492,5 +540,5 @@ pub(super) fn common_place(key: &str) -> Option<&'static str> {
 /// The words of a name in a short list, such as "box_at_home" and "Aling Nene".
 pub(super) fn words_of_a_name(name: &str) -> Vec<String> {
     let words = name.split(|sign: char| sign.is_whitespace() || matches!(sign, '_' | '.'));
-    words.filter(|word| !word.is_empty()).map(name_key).collect()
+    words.filter(|word| !word.is_empty()).map(plain_key).collect()
 }

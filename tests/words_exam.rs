@@ -165,7 +165,10 @@ fn total(sentence: &Sentence, blanks: Vec<(Blank, Decimal)>) -> Decimal {
 }
 
 fn texts(cut: &Cut, names: &[NumberName]) -> Vec<String> {
-    names.iter().map(|name| number(cut, *name).text.clone()).collect()
+    names
+        .iter()
+        .map(|name| number(cut, *name).shown().to_string())
+        .collect()
 }
 
 fn code(why: Question) -> String {
@@ -195,7 +198,7 @@ fn all_40_right_answers_give_the_right_blanks() {
             .open
             .iter()
             .map(|open| Asked {
-                number: number(&cut, open.number).text.clone(),
+                number: number(&cut, open.number).shown().to_string(),
                 why: code(open.why),
             })
             .collect();

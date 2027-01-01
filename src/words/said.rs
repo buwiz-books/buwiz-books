@@ -1,7 +1,7 @@
 //! What a sentence says about each of its amounts: whether it is taken back, which way the money went, and
 //! whether a signal leaves it open. A clause with a signal is in a form of `FORMS` from end to end, or it is asked.
 
-use super::forms::{Hint, Item, Known, Match, Says, common_place, matching, words_of_a_name};
+use super::forms::{Hint, Item, Known, Match, Says, matching};
 use super::numbers::{Cut, End, PieceKind, Reading};
 use super::signals::{
     changes_the_number, each_sign, each_word, is_about_paying, is_arrow, is_arrow_to_the_right, is_correcting,
@@ -28,25 +28,14 @@ struct Clause<'a> {
 
 /// What is said about each piece of the cut. Only an amount can have something.
 pub(super) fn said(cut: &Cut, lists: &Lists) -> Vec<Said> {
-    let words_of = |names: &[String]| names.iter().map(|name| words_of_a_name(name)).collect();
-    let known = Known {
-        people: words_of(&lists.people),
-        places: lists.places.iter().map(|name| words_of_a_place(name)).collect(),
-    };
+    let known = Known::of(lists);
     let sentences = sentences(cut);
     let mut said = vec![Said::default(); cut.pieces.len()];
     for (position, sentence) in sentences.iter().enumerate() {
         read_sentence(sentence, &known, position + 1 == sentences.len(), &mut said);
     }
-    ask_around_sentences_without_a_number(&sentences, &known, &mut said);
+    ask_around_sentences(&sentences, &known, &mut said);
     said
-}
-
-fn words_of_a_place(name: &str) -> Vec<String> {
-    let words = words_of_a_name(name).into_iter();
-    words
-        .map(|word| common_place(&word).map_or(word, String::from))
-        .collect()
 }
 
 fn sentences(cut: &Cut) -> Vec<Vec<Clause<'_>>> {
@@ -110,7 +99,7 @@ fn item_at(cut: &Cut, position: usize, is_signal: bool) -> Option<Item<'_>> {
         PieceKind::Word(word) if word.is_a_money_mark => None,
         PieceKind::Word(word) => Some(Item::Word {
             key: &word.key,
-            typed: &word.text,
+            typed: &word.typed,
             is_signal,
             is_a_name: word.is_a_name,
         }),
@@ -150,11 +139,7 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
         PieceKind::Mark(sign) => {
             (each_sign(*sign).is_some() || is_other_money_sign(*sign)).then_some(Question::WhichAmount)
         }
-        PieceKind::Number(number) => {
-            let is_for_each =
-                matches!(number.reading, Reading::Weak(_)) && number.text.to_lowercase().starts_with("tig");
-            is_for_each.then_some(Question::WhichAmount)
-        }
+        PieceKind::Number(number) => number.is_for_each.then_some(Question::WhichAmount),
         PieceKind::Word(word) if word.is_a_name => None,
         PieceKind::Word(word) => {
             let key = word.key.as_str();
@@ -162,7 +147,7 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
             let changes = (changes_the_number(key) && !is_in_a_time)
                 || each_word(key).is_some()
                 || is_other_money(key)
-                || is_other_money_code(&word.text);
+                || is_other_money_code(&word.typed);
             if is_about_paying(key) {
                 Some(Question::WhichWay)
             } else if is_correcting(key) || is_no(key) || (key == "ay" && can_correct) {
@@ -235,9 +220,9 @@ fn ask(said: &mut Said, why: Option<Question>) {
     said.is_taken_back = false;
 }
 
-/// "Ay mali, sorry po." alone can be about the amount before it or the one after it, and "Mali, 100 pala." also about the
-/// one before it.
-fn ask_around_sentences_without_a_number(sentences: &[Vec<Clause>], known: &Known, said: &mut [Said]) {
+/// "Ay mali, sorry po." alone can be about the amount before it or the one after it. A sentence that begins with a
+/// correction or with a word for "no" is also about the one before it, as in "Mali 100." and "Teka, mali, 100."
+fn ask_around_sentences(sentences: &[Vec<Clause>], known: &Known, said: &mut [Said]) {
     let amounts_of = |sentence: &Vec<Clause>| -> Vec<usize> {
         sentence
             .iter()
@@ -248,7 +233,8 @@ fn ask_around_sentences_without_a_number(sentences: &[Vec<Clause>], known: &Know
     for (position, sentence) in sentences.iter().enumerate() {
         let amounts = amounts_of(sentence);
         if let Some(first) = amounts.first() {
-            let mut begin = sentence.iter().take_while(|clause| clause.amounts.is_empty());
+            let first_with_one = sentence.iter().position(|clause| !clause.amounts.is_empty());
+            let mut begin = sentence.iter().take(first_with_one.unwrap_or(0) + 1);
             let begins_with_a_correction = begin.any(|clause| clause.corrects);
             if let Some(last) = last.filter(|_| begins_with_a_correction) {
                 ask(&mut said[last], Some(Question::WasItCorrected));

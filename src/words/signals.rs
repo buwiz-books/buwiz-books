@@ -327,16 +327,30 @@ pub(super) fn is_order(key: &str) -> bool {
     )
 }
 
-/// Whether a point after this word can belong to the word, as in "Mr. Cruz" and "Sto. Niño".
+/// A short form with a point that ends no sentence, as in "Mr. Cruz" and "Sto. Niño".
 ///
-/// Decided: every short word with a capital counts, because titles and initials have no end. The price is a question
-/// when a sentence ends with a short name.
-pub(super) fn takes_a_point(typed: &str) -> bool {
-    const SHORT: [&str; 17] = [
-        "mr", "mrs", "ms", "dr", "gng", "g", "bb", "jr", "sr", "st", "sta", "sto", "no", "blk", "brgy", "co", "inc",
-    ];
-    let has_a_capital = typed.chars().next().is_some_and(char::is_uppercase);
-    (has_a_capital && typed.chars().take(5).count() <= 4) || SHORT.contains(&typed.to_lowercase().as_str())
+/// Decided: the list is closed. After each other word a point ends the sentence, because "Nagbayad si Ben. Kaha 3,270" is
+/// two of them.
+pub(super) fn is_short_form(key: &str) -> bool {
+    matches!(
+        key,
+        "mr" | "mrs"
+            | "ms"
+            | "dr"
+            | "gng"
+            | "g"
+            | "bb"
+            | "jr"
+            | "sr"
+            | "st"
+            | "sta"
+            | "sto"
+            | "no"
+            | "blk"
+            | "brgy"
+            | "co"
+            | "inc"
+    )
 }
 
 /// "Fifties" and "thousands": more than one of a number, and nobody says how many.

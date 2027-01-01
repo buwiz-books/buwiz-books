@@ -840,13 +840,13 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | Path | State | What |
 |---|---|---|
 | src/words/mod.rs, src/lib.rs | new, exists | The module. It holds words of languages, not of countries. |
-| src/words/numbers.rs | new | cut(text, people). A number is One, Choose, Ask, NotMoney or Weak. An Amount can be made only here and in the typed boxes. |
+| src/words/numbers.rs | new | cut(text, lists). A number is One, Choose, Ask, NotMoney or Weak. An Amount can be made only here and in the typed boxes. |
 | src/words/forms.rs | new | The clause forms as one table, and the matcher for it. |
 | src/words/signals.rs | new | The families of signals: words, signs and codes. |
 | src/words/said.rs | new | What a sentence says about each number: its form, and the signals in no form. |
 | src/words/slip.rs | new | The strict shape of the answer, and check(cut, lists, answer). The short lists come from 13. |
 | exam/evening/sentences.json | new | 40 invented sentences with the right blanks, the right questions and the right total. |
-| tests/words_numbers.rs, tests/words_check.rs, tests/words_signals.rs, tests/words_exam.rs | new | The tests below. |
+| tests/words_numbers.rs, tests/words_check.rs, tests/words_signals.rs, tests/words_same.rs, tests/words_exam.rs | new | The tests below. |
 | scripts/ci/select-checks.sh | exists | A change in exam/ runs the tests. |
 | vite.config.ts | exists | The format check leaves exam/ alone: it is data. |
 
@@ -857,6 +857,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 The cut never loses an amount and never guesses one. When a number could be money and could be something else, it asks. A question costs one tap; a lost or wrong amount costs money.
 
 The text has at most 4,000 letters and signs. A longer one is "too long", with no pieces. The work grows with the length and not faster.
+
+**One plain form.** A word or a number gets its plain form once, when the text is cut: full-width letters and digits are plain ones, a sign that nobody sees (such as a zero-width space, a joiner, a mark for the direction or a soft hyphen) is not there, and spaces beside each other are one. Every comparison uses this form. The text as it was typed is kept only to show it.
 
 | Kind | Form | Example |
 |---|---|---|
@@ -881,7 +883,8 @@ The text has at most 4,000 letters and signs. A longer one is "too long", with n
 | Ask | A point that touches the number, or another sign inside it | .50, 500-600 |
 | Ask | Wrong commas, a zero in front, or more than the ledger holds | 1,50,0, 0917 |
 | Ask | Letters, digits of another script, or a sign that nobody sees in the number. A text that turns the direction of writing has only such numbers | n95, ½ |
-| Ask | A number before a counted thing that is no sure count: see "A count never hides an amount" | GCash 50 washer 300, Yelo 90 kilo 3, "1,500 palengke, 50 motor" |
+| Ask | A number with a decimal point or a money mark, before a thing that can name no cost and right before the next number. The same before a measure, when the next number is smaller. Each of the two can be the price, so both are asked | Yelo 90.50 sako 3, Yelo ₱50 pcs 3, Yelo 90 kilo 3 |
+| Ask | A number before a counted thing that is no sure count: see "A count never hides an amount" | GCash 50 washer 300, Ben 50 kilo 300, "1,500 palengke, 50 motor" |
 | Ask | A number without a linker before a person or an order, which can name a cost: helper, washer, driver, boy, tao, staff, crew, customer, order | 50 helper, Yelo 90 at 50 helper |
 | Ask | A number before a word with a second meaning: linggo, araw, buwan, piraso | Palengke 500 Linggo |
 | Ask | A count with another word after the thing | 90 motor oil, 5 kilo ng baboy |
@@ -902,7 +905,7 @@ A number in digits before a thing that is counted is a count only when both hold
 1. Its whole clause is one of these forms. Any other word or sign in the clause, such as a bracket, a slash, a quote, a colon or "&", breaks the form.
 2. It is the only number of the text before such a thing, and no clause begins with an amount: a number with a money mark, or a number with another word after it. Decided: "500 helper, 300 washer, 90 motor" is a list of amounts, and nobody can tell it from a list of counts. The price is a question for who counts two things in one evening.
 
-COUNT is a number below 100 without a money mark. COUNTED is a thing that can not name a cost, MEASURE is such as "kilo" and "pcs", and ANY is each word that is counted. TIMES is @, *, x, times or tig. PER is /, per, kada or bawat. TIG-N is such as tig-400.
+COUNT is a number below 100 without a money mark, and before an N it has no decimal point. THING is one word that is no name and no place for money. COUNTED is a thing that can not name a cost, MEASURE is such as "kilo" and "pcs", and ANY is each word that is counted. TIMES is @, *, x, times or tig. PER is /, per, kada or bawat. TIG-N is such as tig-400.
 
 | Form | It says |
 |---|---|
@@ -937,11 +940,11 @@ MONTH is a month with no other meaning, and ANY-MONTH each of them. DAY is 1 to 
 | SHORT-DATE (₱N) | SHORT-DATE is a date, in the first clause of the text or of a line |
 | A date without LEAD and without a year, in any other clause: "Ben 40, August 20" | It is asked, because it can be a person and an amount |
 
-A point belongs to a month only in Jan., Feb., Mar., Apr., Aug., Sep., Sept., Oct., Nov. and Dec. with a number after it. After another month it ends the sentence.
+A point after Jan, Feb, Mar, Apr, Aug, Sep, Sept, Oct, Nov or Dec belongs to the month only in a form of a date that fills its clause, as in "Feb. 18" and "noong Dec. 24 ₱500". Else it ends the sentence: "Nagbayad si Jan. 500 sa kaha" is two of them. A day from 1 to 31 after such a point is still asked.
 
 **A name is a name**
 
-A word is a name when it is a part of a name of the short list of people, or stands right after si, sina, ni, nina, kay or kina, also with a title between them. A name is never a signal, a month, a place, another money or a thing that is counted: in "sweldo ni August 20" and "utang ni Dong 200" the number is an amount. A number in words and a money word are never a name. The cut and the forms use the same rule, so the cut gets the short list of people.
+The short lists of people and of places have the listed names. A word is a name when it stands in a whole listed name, when it is a word of exactly one listed name, or when it stands right after si, sina, ni, nina, kay or kina, also with a title between them. Nothing of this goes over the end of a sentence. A name is never a signal, a month, a place, another money or a thing that is counted: in "sweldo ni August 20" and "utang ni Dong 200" the number is an amount. A number in words and a money word are never a name. In the forms of a count no THING is a name: in "Ben 50 kilo 300" and "Seabank 50 kilo 300" the 50 is asked. The cut and the forms use the same rule, so the cut gets the short lists.
 
 In the slot PERSON a month or a wallet is a name too ("May paid me 150"). A signal is none there, because "I paid dollars 150" has the same form.
 
@@ -993,7 +996,7 @@ A signal is a word or a sign of one of these families.
 | Doubt | kung, pag, if, when, dapat, sana, baka, siguro, yata, daw, maybe |
 | An order to the app | save, i-save, close, isara, record, itala |
 
-A sentence ends at a point, "!", "?" or a line end. A tab is a space. A point after a short word with a capital, or after a title such as Mr, Gng and Sto, does not end it. A clause is what stands between commas and semicolons.
+A sentence ends at a point, "!", "?" or a line end. A tab is a space. A point does not end it right after one of these short forms: Mr, Mrs, Ms, Dr, Gng, G, Bb, Jr, Sr, St, Sta, Sto, No, Blk, Brgy, Co, Inc. The list is closed. After each other word it does, also after a short name: "Nagbayad si Ben. Kaha 3,270" is two sentences. No form and no name goes over the end of a sentence. A clause is what stands between commas and semicolons.
 
 | The clause | Outcome |
 |---|---|
@@ -1001,7 +1004,7 @@ A sentence ends at a point, "!", "?" or a line end. A tab is a space. A point af
 | A signal and a number, in no form | Every number of the clause is asked |
 | A signal and no number, in no form | Every number of the sentence is asked |
 | A sentence with a signal and no number | The last number before it and the first one after it are asked |
-| A word that corrects or a word for no, in a clause without a number before the first number of its sentence: "Mali, 100 pala." | Also the last number of the sentence before it is asked |
+| A word that corrects or a word for no, in the first clause of a sentence or in a clause up to its first number: "Yelo 90. I mean 100.", "Yelo 90. 100 pala.", "Yelo 90. Teka, mali, 100." | Also the last number of the sentence before it is asked |
 | No signal | Labels and numbers |
 
 **The forms.** One table in src/words/forms.rs, row by row. A word in brackets can be left out, and "si/sina" is one of the two. N is a number, with or without a money mark. LISTED is a person of the short list: the whole name, or the name without titles such as Aling, Kuya and Sir when one person fits. PERSON is such a person, one word, or words that all begin with a capital. LABEL is one to six words without a signal. THING is one word that is no place for money. A comma goes on to the next clause. → and => are the same as ->.
@@ -1061,6 +1064,10 @@ After a form about the way of the money can come: po, na, lang, naman, today, ng
 - A person or a place answered differently from the words: the card shows both, and the person looks.
 - A money or another signal as the name of somebody who is not in the short list, without "si" or "ni": "Won paid me 150" is asked.
 - A code of another money in small letters that does not touch the number, such as "sgd 500", is a word.
+- A sentence that begins with a word for no asks about the number before it, also when it is a form: in "Yelo 90. Hindi nagbayad si Tess 150." the 90 is asked.
+- A number that touches its measure is a count, also with a decimal point: "1.5kg 420" is a count and an amount.
+- The word of a listed name is always the name. With Ice Lopez in the list, "Ice 50 kilo 300" is asked.
+- An initial with a point ends the sentence: "Utang ni J. Cruz 150" is asked.
 - A hint without a signal is a word: "bukas pa", "free", "90 to 95".
 
 Nothing is saved from a sentence without the card: the person sees every number with its blank and presses Save.
@@ -1077,6 +1084,8 @@ Nothing is saved from a sentence without the card: the person sees every number 
 - `a_day_in_a_longer_clause_is_asked_if_it_is_money`, `a_sentence_that_begins_with_a_correction_asks_about_the_amount_before_it`.
 - `a_word_about_paying_outside_the_table_is_asked`, `a_part_without_a_word_about_paying_says_no_way`, `a_signal_in_an_odd_place_is_asked`, `a_correction_needs_the_words_of_the_sentence`, `an_order_in_the_sentence_is_asked`, `forty_more_sentences_lose_no_amount_and_guess_none`.
 - tests/words_signals.rs holds the rule for every family. It fills each row of the forms, puts a word in at every place, takes one out, and joins any words. A regular expression made from the same table says for each sentence whether it is sure, and the check must say the same.
+- `a_point_ends_the_sentence_after_every_other_word`, `a_point_after_a_short_form_ends_nothing`, `a_sentence_that_begins_with_a_signal_asks_about_the_amount_before_it`, `a_count_that_can_be_the_price_asks_both_numbers`, `a_listed_name_is_no_thing_and_no_signal`.
+- tests/words_same.rs types each sentence of the exam, a sentence of each form and any text in another way, and the fixed rows of the other tests are typed so too. Full width, unseen signs, two spaces or a tab, and a space or a line end after the text change nothing. A full stop after the text and capitals change nothing, or more is asked.
 - `every_digit_is_in_exactly_one_piece` (for any text). `very_long_or_odd_text_is_safe`: 4,000 letters, no crash.
 - `a_number_used_twice_becomes_a_question`, `a_number_left_out_becomes_a_question`, `a_made_up_number_refuses_the_whole_answer`, `an_amount_in_the_answer_is_not_possible`, `same_amount_said_twice_stays_two_numbers` (500 and 500 is 1,000), `wrong_direction_is_asked`.
 - `the_answer_never_changes_the_money` (for any answer): filled, open, not money, taken back and weak together are all numbers, each once.

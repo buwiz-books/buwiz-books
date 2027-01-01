@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::forms::Hint;
-use super::numbers::{Amount, Ask, Cut, Name, Number, NumberName, PieceKind, Reading, WordName};
+use super::numbers::plain_key;
+use super::numbers::{Amount, Ask, Cut, Name, Number, NumberName, PieceKind, Reading, Word, WordName};
 use super::said::{Said, said};
 use crate::actions::day_sum::DRAWER;
-use crate::actions::kinds::name_key;
 
 pub type AccountName = Name<'a'>;
 pub type PersonName = Name<'p'>;
@@ -226,7 +226,7 @@ enum Found {
 
 /// Checks an answer against the sentence, by the table "What the check does" in docs/plans/blueprint/steps/step-1.md.
 pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refused> {
-    let words: Vec<&str> = cut.words().map(|word| word.text.as_str()).collect();
+    let words: Vec<&str> = cut.words().map(Word::shown).collect();
     let count = cut.numbers().count();
     let mut lines: BTreeMap<NumberName, Vec<Pointed>> = BTreeMap::new();
     for line in &answer.lines {
@@ -523,7 +523,7 @@ fn holds_one_number(goes_to: GoesTo) -> bool {
 
 fn ask_about_both_lists(found: &mut [(NumberName, Found)]) {
     let key = |person: &Person| match person {
-        Person::Known(name) | Person::New(name) => name_key(name),
+        Person::Known(name) | Person::New(name) => plain_key(name),
     };
     let (mut not_paid, mut paid) = (BTreeSet::new(), BTreeSet::new());
     for (_, found) in found.iter() {

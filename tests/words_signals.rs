@@ -3,8 +3,8 @@
 //! blank: it is in a form of the table, or it can not be saved.
 
 use app::words::forms::{FORMS, Hint, Says};
-use app::words::numbers::{Cut, Reading};
-use app::words::slip::Answer;
+use app::words::numbers::{Cut, NotMoney, Number, Reading};
+use app::words::slip::{Answer, Lists};
 use proptest::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, check_whole, cut, lists};
+use words::{answer, check_whole, cut, cut_with, lists};
 
 const LABELS: [&str; 2] = ["yelo", "sweldo ni Ben"];
 const AMOUNTS: [&str; 3] = ["₱90", "90 pesos", "siyamnapu"];
@@ -85,7 +85,7 @@ static ANSWERS: LazyLock<Vec<Blanks>> = LazyLock::new(|| {
             let lines: Vec<Value> = goes_to
                 .iter()
                 .enumerate()
-                .map(|(at, to)| line(at + 1, to, has_words))
+                .map(|(at, to)| line(format!("n{}", at + 1), to, has_words))
                 .collect();
             Blanks {
                 goes_to,
@@ -96,12 +96,13 @@ static ANSWERS: LazyLock<Vec<Blanks>> = LazyLock::new(|| {
         .collect()
 });
 
-fn line(number: usize, goes_to: &str, has_words: bool) -> Value {
+fn line(number: impl ToString, goes_to: &str, has_words: bool) -> Value {
     let what: &[&str] = if has_words { &["w1"] } else { &[] };
+    let number = number.to_string();
     json!({
-        "number": format!("n{number}"), "goes_to": goes_to, "what": what,
+        "number": number, "goes_to": goes_to, "what": what,
         // Two people, so that "not paid" and "paid an old debt" go together.
-        "person": format!("p{number}"),
+        "person": if number == "n2" { "p2" } else { "p1" },
         "place": (goes_to == "wallet_in").then_some("m3"),
     })
 }
@@ -705,6 +706,199 @@ fn a_signal_in_a_clause_without_a_number_asks_the_whole_sentence() {
     let checked = check_whole(&read, &lists, &answer("day.close", &json!(lines))).expect("a check");
     let open: Vec<String> = checked.open.iter().map(|open| open.number.to_string()).collect();
     assert_eq!(open, ["n2", "n3"]);
+}
+
+/// The numbers that are asked whatever the answer is, by their text.
+fn always_asked(text: &str, lists: &Lists) -> Vec<String> {
+    let cut = cut_with(text, lists);
+    let asked = |number: &Number| {
+        BLANKS.iter().chain(&["taken_back", "not_money"]).all(|goes_to| {
+            let answer = answer(
+                "day.close",
+                &json!([line(number.name, goes_to, cut.words().count() > 0)]),
+            );
+            let checked = check_whole(&cut, lists, &answer).expect("an answer about this text");
+            checked.open.iter().any(|open| open.number == number.name)
+        })
+    };
+    let numbers = cut.numbers().filter(|number| asked(number));
+    numbers.map(|number| number.shown().to_string()).collect()
+}
+
+fn with_names(people: &[&str], places: &[&str]) -> Lists {
+    let add = |names: &[&str], list: Vec<String>| names.iter().map(ToString::to_string).chain(list).collect();
+    let Lists {
+        accounts,
+        people: known,
+        places: common,
+    } = lists();
+    Lists {
+        accounts,
+        people: add(people, known),
+        places: add(places, common),
+    }
+}
+
+/// A point says the same as "!" after each word that is not in the closed list of short forms.
+#[test]
+fn a_point_ends_the_sentence_after_every_other_word() {
+    let lists = with_names(&["Jan Reyes", "Won Santos", "August Cruz"], &[]);
+    let words = [
+        "Ben", "Tess", "Dodong", "Jan", "Won", "August", "May", "Nanay", "Ate", "Mang", "Gcash", "BDO", "J", "Ana",
+        "po", "Dec", "usd", "pala", "bayad", "kilo", "three",
+    ];
+    for before in [
+        "Nagbayad si",
+        "Utang ni",
+        "Binigay kay",
+        "Yelo 90 kay",
+        "Hindi nagbayad si",
+        "Padala kay",
+    ] {
+        for word in words {
+            for after in [
+                "Kaha 3,270",
+                "500 sa kaha",
+                "Dodong 150",
+                "Mali",
+                "USD 500",
+                "Save 9,999",
+                "Paid 150",
+                "May 1,500 sa kaha",
+            ] {
+                let (point, mark) = (
+                    format!("{before} {word}. {after}."),
+                    format!("{before} {word}! {after}."),
+                );
+                assert_eq!(always_asked(&point, &lists), always_asked(&mark, &lists), "{point}");
+                let read = |text: &str| -> Vec<Reading> {
+                    cut_with(text, &lists)
+                        .numbers()
+                        .map(|number| number.reading.clone())
+                        .collect()
+                };
+                assert_eq!(read(&point), read(&mark), "{point}");
+            }
+        }
+    }
+    for text in [
+        "Yelo 90 kay Nanay. Mali.",
+        "Padala kay Nanay. USD 500.",
+        "Binigay kay Nanay. Save 9,999.",
+    ] {
+        assert_eq!(always_asked(text, &lists).len(), 1, "{text}");
+    }
+}
+
+#[test]
+fn a_point_after_a_short_form_ends_nothing() {
+    let short = [
+        "Mr", "Mrs", "Ms", "Dr", "Gng", "G", "Bb", "Jr", "Sr", "St", "Sta", "Sto", "Blk", "Brgy", "Co", "Inc",
+    ];
+    for short in short
+        .iter()
+        .flat_map(|short| [short.to_string(), short.to_lowercase(), short.to_uppercase()])
+    {
+        for (name, before) in [("Cruz", ""), ("Dong", ""), ("Cruz", "Yelo 90. ")] {
+            let text = |point: &str| always_asked(&format!("{before}Utang ni {short}{point} {name} 150."), &lists());
+            assert_eq!(text("."), text(""), "{short} {name}");
+            let starts_with_a_capital = short.starts_with(char::is_uppercase);
+            assert!(
+                name == "Dong" || text(".").is_empty() == starts_with_a_capital,
+                "{short} {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sentence_that_begins_with_a_signal_asks_about_the_amount_before_it() {
+    let signals = [
+        "I mean",
+        "Mali",
+        "Ay mali",
+        "Nagkamali,",
+        "Este",
+        "Correction",
+        "Oops,",
+        "Hindi",
+        "No,",
+        "Wala",
+        "Not",
+        "Scratch that,",
+    ];
+    for before in ["Yelo 90", "Sabon 250. Yelo 90"] {
+        for end in [". ", "! ", "\n", "? "] {
+            for signal in signals {
+                let text = format!("{before}{end}{signal} 100.");
+                assert_eq!(always_asked(&text, &lists()), ["90", "100"], "{text:?}");
+                let text = format!("{before}{end}{signal}, tubig 100.");
+                assert_eq!(always_asked(&text, &lists()), ["90", "100"], "{text:?}");
+            }
+            let text = format!("{before}{end}100 pala.");
+            assert_eq!(always_asked(&text, &lists()), ["90", "100"], "{text:?}");
+            let text = format!("{before}{end}Tubig 100.");
+            assert_eq!(always_asked(&text, &lists()), [""; 0], "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_count_that_can_be_the_price_asks_both_numbers() {
+    for thing in ["Yelo ", "Baboy ", ""] {
+        for measure in ["kilo", "pcs", "sako", "na sako"] {
+            for amount in ["3", "300", "₱300"] {
+                for count in ["90.50", "1.5", "50.00", "₱50", "50 pesos"] {
+                    let text = format!("{thing}{count} {measure} {amount}");
+                    let asked = always_asked(&text, &lists());
+                    assert_eq!(asked.len(), 2, "{text} {asked:?}");
+                }
+            }
+        }
+        for measure in ["kilo", "pcs"] {
+            let text = format!("{thing}90 {measure} 3");
+            assert_eq!(always_asked(&text, &lists()), ["90", "3"], "{text}");
+            let text = format!("{thing}3 {measure} 300");
+            assert_eq!(always_asked(&text, &lists()), [""; 0], "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_listed_name_is_no_thing_and_no_signal() {
+    let lists = with_names(&["Ben", "Dong Reyes"], &["Seabank", "Won Bank", "Washer Shop"]);
+    for name in ["Seabank", "Ben", "Tess", "GCash", "Box at Home"] {
+        for form in ["50 kilo 300", "20 sasakyan @ 90", "3 pcs 90 each"] {
+            let text = format!("{name} {form}");
+            let first = cut_with(&text, &lists)
+                .numbers()
+                .next()
+                .expect("a number")
+                .shown()
+                .to_string();
+            assert!(always_asked(&text, &lists).contains(&first), "{text}");
+        }
+    }
+    assert_eq!(
+        cut_with("Yelo 50 kilo 300", &lists)
+            .numbers()
+            .filter(|number| number.reading == Reading::NotMoney(NotMoney::Count))
+            .count(),
+        1
+    );
+    for text in [
+        "Won 150.",
+        "Dong 150.",
+        "Won Bank 150.",
+        "Padala sa Won 150.",
+        "Tess paid 150 sa Seabank.",
+    ] {
+        assert_eq!(always_asked(text, &lists), [""; 0], "{text}");
+    }
+    // Two listed names have the word, so alone it is none of them.
+    let lists = with_names(&["Won Santos", "Won Cruz"], &[]);
+    assert_eq!(always_asked("Won 150.", &lists), ["150"]);
+    assert_eq!(always_asked("Won Cruz 150.", &lists), [""; 0]);
 }
 
 proptest! {

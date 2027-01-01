@@ -3,11 +3,12 @@
 use app::words::numbers::{Cut, PieceKind, TooLong};
 use laravel::numeric::Decimal;
 use proptest::prelude::*;
+use serde_json::json;
 use std::time::{Duration, Instant};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{cut, readings};
+use words::{answer, assert_every_typing, cut, lists, readings};
 
 fn amount(text: &str) -> Decimal {
     text.parse().expect("an amount")
@@ -17,6 +18,7 @@ fn amount(text: &str) -> Decimal {
 fn assert_read(rows: &[(&str, &[&str])]) {
     for (text, expected) in rows {
         assert_eq!(readings(text), *expected, "{text}");
+        assert_every_typing(text, &lists(), &answer("day.close", &json!([])));
         assert_whole(text, &cut(text));
     }
 }
@@ -35,9 +37,9 @@ fn assert_whole(text: &str, cut: &Cut) {
         assert!(!between.contains(is_seen), "{text:?}");
         let inside = text.get(piece.at.clone()).expect("whole letters");
         match &piece.kind {
-            PieceKind::Number(number) => assert_eq!(number.text, inside),
+            PieceKind::Number(number) => assert_eq!(number.shown(), inside),
             PieceKind::Word(word) => {
-                assert_eq!(word.text, inside);
+                assert_eq!(word.shown(), inside);
                 assert!(!inside.contains(char::is_numeric), "{text:?}");
             }
             PieceKind::Mark(_) => assert!(!inside.contains(char::is_alphanumeric), "{text:?}"),
@@ -88,7 +90,7 @@ fn digits_in_every_common_form() {
         ("500\n500", &["500", "500"]),
     ]);
     // The name of the money is a word, and its sign is a mark.
-    assert_eq!(cut("₱3,270").numbers().next().expect("a number").text, "3,270");
+    assert_eq!(cut("₱3,270").numbers().next().expect("a number").shown(), "3,270");
 }
 
 #[test]
@@ -147,7 +149,7 @@ fn unclear_numbers_are_asked() {
         ("3 270", &["3270 or 3 and 270"]),
         ("3\u{A0}270", &["3270 or 3 and 270"]),
         ("Kaha 8 500", &["8500 or 8 and 500"]),
-        ("Kaha 8  500", &["ask"]),
+        ("Kaha 8  500", &["8500 or 8 and 500"]),
         ("1k5", &["1500 or 1005"]),
         ("seven eighty", &["780 or 7.8"]),
         ("seven eighty five", &["785 or 7.85"]),
@@ -224,7 +226,7 @@ fn unclear_numbers_are_asked() {
         ("50 centavos", &["ask"]),
         ("1.5m", &["ask"]),
         ("n95", &["ask"]),
-        ("3\u{200B}270", &["ask"]),
+        ("3\u{200B}270", &["3270"]),
         ("\u{202E}3270", &["ask"]),
         ("٣٢٧٠", &["ask"]),
         ("½", &["ask"]),
@@ -337,7 +339,7 @@ fn the_word_before_says_what_the_first_of_two_numbers_is() {
         ("alas 8 500 yelo", &["time", "500"]),
         ("ika 8 500 yelo", &["ask", "500"]),
         ("Enero 8 500 yelo", &["ask", "500"]),
-        ("Jan. 8 500 yelo", &["ask", "500"]),
+        ("Jan. 8 500 yelo", &["8500 or 8 and 500"]),
         ("#5 500", &["label", "500"]),
         ("no. 5 500", &["label", "500"]),
         ("table 5 500", &["label", "500"]),
@@ -378,7 +380,7 @@ fn a_count_is_sure_or_asked() {
         ("1,500 palengke. 20 sasakyan", &["1500", "ask"]),
         ("₱1,500 palengke, 50 helper", &["1500", "ask"]),
         ("Palengke 500 Linggo.", &["ask"]),
-        ("Yelo 90 kilo 3", &["ask", "3"]),
+        ("Yelo 90 kilo 3", &["ask", "ask"]),
         ("yelo 3 kilo 90", &["count", "90"]),
         ("Sweldo limandaan araw", &["ask"]),
         ("Sweldo 50 araw", &["ask"]),
@@ -431,7 +433,7 @@ fn a_count_in_digits_is_the_only_one_of_its_text() {
         ("GCash 20 kilo 90", &["ask", "90"]),
         ("Kaha 20 kilo 90", &["ask", "90"]),
         // The smaller number after "kilo" can be the count.
-        ("Yelo 90 kilo 3", &["ask", "3"]),
+        ("Yelo 90 kilo 3", &["ask", "ask"]),
         // An amount for each takes only a count that is sure.
         ("50 helper, washers 400 each", &["ask", "ask"]),
         ("3 na washer, 400 each", &["count", "3 x 400 = 1200"]),
@@ -462,7 +464,7 @@ fn an_amount_for_each_is_asked_with_its_count() {
         ("500/araw", &["ask"]),
         ("400/each", &["ask"]),
         ("400 kada washer", &["ask"]),
-        ("1.5 kilo @ 200", &["count", "ask"]),
+        ("1.5 kilo @ 200", &["ask", "ask"]),
         ("3 kilo @ ₱250", &["count", "3 x 250 = 750"]),
         ("Yelo 3 pcs @ ₱50", &["count", "3 x 50 = 150"]),
         ("3 kilo @ 250/kilo", &["count", "3 x 250 = 750"]),
@@ -710,11 +712,11 @@ fn very_long_or_odd_text_is_safe() {
     for part in parts {
         let text: String = part.chars().cycle().take(4_000).collect();
         assert_whole(&text, &cut(&text));
-        assert_eq!(app::words::numbers::cut(&(text + "a"), &[]), Err(TooLong));
+        assert_eq!(app::words::numbers::cut(&(text + "a"), &lists()), Err(TooLong));
     }
     assert!(cut("").pieces.is_empty());
     let peña = cut("Utang ni Pen\u{303}a 90");
-    assert_eq!(peña.words().last().expect("a word").text, "Pen\u{303}a");
+    assert_eq!(peña.words().last().expect("a word").shown(), "Pen\u{303}a");
     assert_eq!(peña.numbers().count(), 1);
 }
 
@@ -747,7 +749,7 @@ fn the_longest_text_is_read_in_time() {
         cut(&text);
         let time = begin.elapsed();
         assert!(time < Duration::from_secs(5), "{part:?}: {time:?}");
-        assert_eq!(app::words::numbers::cut(&(text + "a"), &[]), Err(TooLong));
+        assert_eq!(app::words::numbers::cut(&(text + "a"), &lists()), Err(TooLong));
     }
 }
 
@@ -797,7 +799,7 @@ proptest! {
             let digits = text.chars().filter(|sign| sign.is_numeric()).count();
             let in_numbers: usize = pieces
                 .numbers()
-                .map(|number| number.text.chars().filter(|sign| sign.is_numeric()).count())
+                .map(|number| number.shown().chars().filter(|sign| sign.is_numeric()).count())
                 .sum();
             prop_assert_eq!(in_numbers, digits);
         }

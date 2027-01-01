@@ -1150,7 +1150,7 @@ proptest! {
             Ok(checked) => {
                 prop_assert!(!has_a_made_up_piece);
                 for name in checked.taken_back {
-                    prop_assert!(sentence.contains("mali") && number(&cut, name).text == "3,270");
+                    prop_assert!(sentence.contains("mali") && number(&cut, name).shown() == "3,270");
                 }
             }
             Err(_) => prop_assert!(has_a_made_up_piece),

@@ -4,7 +4,7 @@
 
 use app::actions::day_sum::{DRAWER, Drawer, Evening, NotPaid, OldDebt, PaidOut, Said};
 use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, PieceKind, Reading};
-use app::words::slip::{Answer, Blank, Checked, Lists, Person, Refused, check};
+use app::words::slip::{Answer, Blank, Checked, Lists, Person, Question, Refused, check};
 use laravel::numeric::Decimal;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -15,7 +15,7 @@ pub fn cut(text: &str) -> Cut {
 }
 
 pub fn cut_with(text: &str, lists: &Lists) -> Cut {
-    app::words::numbers::cut(text, &lists.people).expect("a text of a usual length")
+    app::words::numbers::cut(text, lists).expect("a text of a usual length")
 }
 
 pub fn lists() -> Lists {
@@ -38,14 +38,14 @@ fn is_end(piece: &PieceKind) -> bool {
 }
 
 fn is_counted(piece: Option<&&PieceKind>) -> bool {
-    matches!(piece, Some(PieceKind::Word(word)) if COUNTED.contains(&word.text.to_lowercase().as_str()))
+    matches!(piece, Some(PieceKind::Word(word)) if COUNTED.contains(&plainly(word.shown()).as_str()))
 }
 
 /// A count in digits stands alone in its clause with its thing, or before an amount, and it is the only one. No clause
 /// begins with an amount that has a name.
 pub fn assert_counts_hide_nothing(cut: &Cut) {
     let pieces: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
-    let is_plain = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.text.chars().all(|sign| sign.is_ascii_digit() || sign == '.'));
+    let is_plain = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if plainly(number.shown()).chars().all(|sign| sign.is_ascii_digit() || sign == '.'));
     let is_sure = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.reading == Reading::NotMoney(NotMoney::Count));
     if !pieces.iter().any(|piece| is_plain(piece) && is_sure(piece)) {
         return;
@@ -54,7 +54,7 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
     let mut counts = 0;
     for clause in pieces.split(|piece| is_end(piece)) {
         for (at, _) in clause.iter().enumerate().filter(|(_, piece)| is_plain(piece)) {
-            let is_na = matches!(clause.get(at + 1), Some(PieceKind::Word(word)) if word.text == "na");
+            let is_na = matches!(clause.get(at + 1), Some(PieceKind::Word(word)) if plainly(word.shown()) == "na");
             counts += usize::from(is_counted(clause.get(at + 1 + usize::from(is_na))));
             if !is_sure(clause[at]) {
                 continue;
@@ -65,14 +65,13 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
             let has_only_a_name_before = at == 0 || (at == 1 && others && matches!(clause[0], PieceKind::Word(_)));
             assert!(has_only_a_name_before, "{text:#?}");
             let small = ["na", "po", "lang", "naman", "today", "ngayon", "kanina", "kahapon"];
-            let is_small =
-                |piece: &&PieceKind| matches!(piece, PieceKind::Word(word) if small.contains(&word.text.as_str()));
+            let is_small = |piece: &&PieceKind| matches!(piece, PieceKind::Word(word) if small.contains(&plainly(word.shown()).as_str()));
             let rest = &clause[at + 1 + usize::from(is_na)..];
             assert!(others || rest.iter().skip(1).all(is_small), "{text:#?}");
         }
         let named_amount = matches!(clause, [first, PieceKind::Word(next), ..] if is_plain(first)
             && !is_sure(first) && !is_counted(clause.get(1))
-            && !["each", "apiece", "per", "kada", "bawat", "x", "times", "na"].contains(&next.text.as_str()));
+            && !["each", "apiece", "per", "kada", "bawat", "x", "times", "na"].contains(&plainly(next.shown()).as_str()));
         assert!(!named_amount, "{text:#?}");
     }
     assert!(counts <= 1, "{text:#?}");
@@ -85,11 +84,12 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
                 enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre";
     let any = format!("{sure}|jan|mar|april|may|mayo|june|jun");
     let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?P<year>(?: ,)? 20[23]\d)");
-    let amount =
-        r"(?: (?:₱|p\.?|php\.?) [\d,.]+| (?:p|php)[\d,.]+| [\d,.]+ (?:₱|p|php|piso|pesos?)| [\d,.]+(?:p|php|pesos?))?";
+    // "n" is a number that is no date, and "₱n" one that has its money mark in itself.
+    let mark = r"(?: (?:₱|p|php|piso|pesos?)(?: \.)?)";
+    let amount = format!("(?:{mark}+ ₱?n{mark}*| ₱n{mark}*| n{mark}+)?");
     let lead = "(?P<lead>(?:noong|on|petsa|date|today is|ngayon ay) )?";
     Regex::new(&format!(
-        r"^{lead}(?:(?:(?:{sure})\.? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})\.? {day}|(?:ika )?{day}(?: ng)? (?:{any})){year}|\d+[/-]\d+(?P<whole>[/-]\d+)?{amount})$"
+        r"^{lead}(?:(?:(?:{sure})(?: \.)? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})(?: \.)? {day}|(?:ika )?{day}(?: ng)? (?:{any})(?: \.)?){year}|\d+[/-]\d+(?P<whole>[/-]\d+)?{amount})$"
     ))
     .expect("a pattern")
 });
@@ -98,12 +98,21 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 /// clause.
 fn assert_what_is_no_money_says_it(cut: &Cut) {
     let text = |piece: &PieceKind| match piece {
-        PieceKind::Number(number) => number.text.to_lowercase(),
-        PieceKind::Word(word) => word.text.to_lowercase(),
+        PieceKind::Number(number) => plainly(number.shown()),
+        PieceKind::Word(word) => plainly(word.shown()),
         PieceKind::Mark(sign) => sign.to_string(),
     };
     let pieces: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
     let texts: Vec<String> = pieces.iter().map(|piece| text(piece)).collect();
+    // The same pieces, where only the numbers of a date have their own text.
+    let dated = pieces.iter().zip(&texts).map(|(piece, text)| match piece {
+        PieceKind::Number(number) if number.reading != Reading::NotMoney(NotMoney::Date) => {
+            if text.contains(['₱', 'p']) { "₱n" } else { "n" }
+        }
+        PieceKind::Word(_) => text.trim_end_matches('.'),
+        PieceKind::Number(_) | PieceKind::Mark(_) => text,
+    });
+    let dated: Vec<&str> = dated.collect();
     let at = |position: Option<usize>| position.and_then(|at| texts.get(at)).map_or("", String::as_str);
     for (position, piece) in pieces.iter().enumerate() {
         let PieceKind::Number(number) = piece else { continue };
@@ -133,10 +142,10 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
                 let ends: Vec<usize> = (0..pieces.len()).filter(|at| is_end(pieces[*at])).collect();
                 let starts = ends.iter().rev().filter(|end| **end < position).map(|end| end + 1);
                 let stops = ends.iter().filter(|end| **end > position).copied();
-                let starts: Vec<usize> = starts.chain([0]).take(2).collect();
+                let starts: Vec<usize> = starts.chain([0]).take(3).collect();
                 let stops: Vec<usize> = stops.chain([pieces.len()]).take(2).collect();
                 let is_sure = |start: usize, stop: usize| {
-                    DATE.captures(&texts[start..stop].join(" ")).is_some_and(|date| {
+                    DATE.captures(&dated[start..stop].join(" ")).is_some_and(|date| {
                         let is_at_the_start = start == 0 || texts[start - 1] == "\n";
                         is_at_the_start || ["lead", "year", "whole"].iter().any(|part| date.name(part).is_some())
                     })
@@ -167,7 +176,12 @@ pub fn check_whole(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked,
     assert_eq!(found, in_the_sentence);
     for filled in &checked.filled {
         let number = number(cut, filled.number);
-        assert_eq!(number.reading, Reading::One(filled.amount.clone()), "{}", number.text);
+        assert_eq!(
+            number.reading,
+            Reading::One(filled.amount.clone()),
+            "{}",
+            number.shown()
+        );
     }
     if checked.may_be_saved() {
         assert!(checked.open.is_empty() && !checked.filled.is_empty());
@@ -185,8 +199,140 @@ pub fn answer(action: &str, lines: &Value) -> Answer {
     Answer::read(&json!({ "action": action, "lines": lines }).to_string()).expect("a right shape")
 }
 
-/// The checked answer about a closing.
+/// The same text typed in another way. It says the same.
+type Typing = (&'static str, fn(&str) -> String);
+
+pub const IN_FULL_WIDTH: Typing = ("in full width", |text| {
+    let wide = |sign: char| match sign {
+        _ if sign.is_ascii_alphanumeric() => char::from_u32(sign as u32 + 0xFEE0).expect("a full-width sign"),
+        _ => sign,
+    };
+    text.chars().map(wide).collect()
+});
+
+pub const WITH_UNSEEN_SIGNS: Typing = ("with unseen signs", |text| {
+    let mut typed = String::new();
+    let mut unseen = [
+        '\u{200B}', '\u{200D}', '\u{AD}', '\u{200C}', '\u{2060}', '\u{FEFF}', '\u{200E}',
+    ]
+    .into_iter()
+    .cycle();
+    for sign in text.chars() {
+        let is_inside = typed.chars().last().is_some_and(|last| !last.is_whitespace()) && !sign.is_whitespace();
+        typed.extend(is_inside.then(|| unseen.next()).flatten());
+        typed.push(sign);
+    }
+    typed
+});
+
+pub const WITH_OTHER_SPACES: [Typing; 2] = [
+    ("with two spaces", |text| text.replace(' ', "  ")),
+    ("with tabs", |text| text.replace(' ', "\t")),
+];
+
+pub const WITH_A_SPACE_AFTER_IT: [Typing; 3] = [
+    ("a space after it", |text| format!("{text} ")),
+    ("a line end after it", |text| format!("{text}\n")),
+    ("a line end of two signs after it", |text| format!("{text} \r\n")),
+];
+
+/// The same text, where a sign or a capital can make our code ask more.
+pub const WITH_A_FULL_STOP: Typing = ("a full stop after it", |text| format!("{text}."));
+pub const IN_CAPITALS: Typing = ("in capitals", str::to_uppercase);
+
+/// A text that is shown, in the plain form of every typing.
+fn plainly(text: &str) -> String {
+    let plain = |sign: char| match sign {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(sign as u32 - 0xFEE0),
+        '\u{200B}'..='\u{200E}' | '\u{AD}' | '\u{2060}' | '\u{FEFF}' => None,
+        _ => Some(sign),
+    };
+    let text: String = text.chars().filter_map(plain).collect();
+    text.to_lowercase()
+}
+
+/// A sign that nobody sees, as the debug form writes it.
+static ESCAPED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\\u\{[0-9a-f]+\}").expect("a pattern"));
+
+/// What is said about each number: how it is read, and where the answer puts it. Nothing is said about one that is asked.
+fn found(cut: &Cut, checked: &Checked) -> Vec<(String, Option<String>)> {
+    let place = |name: NumberName| {
+        let filled = checked.filled.iter().find(|filled| filled.number == name);
+        let others = [
+            (&checked.not_money, "not money"),
+            (&checked.taken_back, "taken back"),
+            (&checked.weak, "weak"),
+        ];
+        let other = others.iter().find(|(names, _)| names.contains(&name));
+        filled
+            .map(|filled| plainly(&ESCAPED.replace_all(&format!("{:?}", filled.blank), "")))
+            .or(other.map(|(_, place)| (*place).to_string()))
+    };
+    cut.numbers()
+        .map(|number| (in_short(&number.reading), place(number.name)))
+        .collect()
+}
+
+/// Typed in this way, every number of the text is read the same and every question is the same.
+pub fn assert_the_same((how, typing): Typing, text: &str, lists: &Lists, answer: &Answer) {
+    let typed = typing(text);
+    if typed.chars().count() > 4_000 {
+        return;
+    }
+    let (first, second) = (cut_with(text, lists), cut_with(&typed, lists));
+    let (one, other) = (check_whole(&first, lists, answer), check_whole(&second, lists, answer));
+    let (Ok(one), Ok(other)) = (&one, &other) else {
+        assert_eq!(one, other, "{how}: {text:?}");
+        return;
+    };
+    assert_eq!(found(&first, one), found(&second, other), "{how}: {text:?}");
+    assert_eq!(one.open, other.open, "{how}: {text:?}");
+}
+
+/// Typed in this way, every number of the text is read and placed the same, or it is asked.
+pub fn assert_the_same_or_asked((how, typing): Typing, text: &str, lists: &Lists, answer: &Answer) {
+    let typed = typing(text);
+    if typed.chars().count() > 4_000 {
+        return;
+    }
+    let (first, second) = (cut_with(text, lists), cut_with(&typed, lists));
+    let (one, other) = (check_whole(&first, lists, answer), check_whole(&second, lists, answer));
+    let (Ok(one), Ok(other)) = (&one, &other) else {
+        assert_eq!(one, other, "{how}: {text:?}");
+        return;
+    };
+    assert!(one.may_be_saved() || !other.may_be_saved(), "{how}: {text:?}");
+    // Beside another number that is asked now, this one is no longer the second one for its blank.
+    let is_about_two = |number: &Number| {
+        let why = one.open.iter().find(|open| open.number == number.name);
+        why.is_some_and(|open| matches!(open.why, Question::TwoForOneBlank | Question::InBothLists))
+    };
+    let (found, other) = (found(&first, one), found(&second, other));
+    assert_eq!(found.len(), other.len(), "{how}: {text:?}");
+    for (number, (one, other)) in first.numbers().zip(found.iter().zip(&other)) {
+        let is_surer = other.1.is_some() && one != other;
+        assert!(
+            !is_surer || (is_about_two(number) && one.0 == other.0),
+            "{how}: {text:?} {one:?} {other:?}"
+        );
+    }
+}
+
+/// Every typing of a text.
+pub fn assert_every_typing(text: &str, lists: &Lists, answer: &Answer) {
+    let the_same = [IN_FULL_WIDTH, WITH_UNSEEN_SIGNS];
+    let spaces = WITH_OTHER_SPACES.into_iter().chain(WITH_A_SPACE_AFTER_IT);
+    for typing in the_same.into_iter().chain(spaces) {
+        assert_the_same(typing, text, lists, answer);
+    }
+    for typing in [WITH_A_FULL_STOP, IN_CAPITALS] {
+        assert_the_same_or_asked(typing, text, lists, answer);
+    }
+}
+
+/// The checked answer about a closing, which is the same for every typing of the sentence.
 pub fn closing(sentence: &str, lines: &Value) -> Checked {
+    assert_every_typing(sentence, &lists(), &answer("day.close", lines));
     check_whole(&cut(sentence), &lists(), &answer("day.close", lines)).expect("an answer about this sentence")
 }
 
