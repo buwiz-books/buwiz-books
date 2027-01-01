@@ -5,7 +5,7 @@ import { Boxes, type NamedPerson, type OfferedShop } from '@/components/evening/
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
-import { AskFirst, ShopAndDay } from '@/components/evening/RestCard';
+import { AskFirst, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -38,15 +38,15 @@ export function DayCard({
     );
 }
 
-/** Above typed numbers of a day that somebody saved on another phone. */
-export function SavedAlready({ day, onLoad }: { day: string; onLoad: () => void }) {
+/** Above a card with something on it, of a day that somebody saved on another phone. */
+export function SavedAlready({ unsaved, onLoad }: { unsaved: Unsaved; onLoad: () => void }) {
     const { t, locale } = useTexts();
     return (
         <div className="space-y-3">
             <p role="status" className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">
-                {t(':day is saved already. Nothing was changed.', { day: dayInWords(day, locale, 'long') })}
+                {t(':day is saved already. Nothing was changed.', { day: dayInWords(unsaved.day, locale, 'long') })}
             </p>
-            <AskFirst label={t('Load again')} unsaved={day} go={onLoad} />
+            <AskFirst label={t('Load again')} unsaved={unsaved} go={onLoad} />
         </div>
     );
 }

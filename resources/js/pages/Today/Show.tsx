@@ -17,11 +17,12 @@ import { DayCard, SavedAlready } from '@/components/evening/DayCard';
 import { GoOn, RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { useCard, type Filling } from '@/lib/act';
+import { useCard, type Card, type Filling } from '@/lib/act';
 import { PAGE_WAIT_MS, useNewest, type PageAnswer } from '@/lib/askPage';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
+import type { ActView, Receipt } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 interface TodayValues {
@@ -157,43 +158,58 @@ function EveningOfShop({
     const onDay = (day: string) => ({ shop: shop.id, day });
     const card = useCard('day.close', emptyEvening(onDay(shownDay), shop), of);
     const rest = useCard('day.rest', emptyRest(onDay(shownDay)), of);
-    const [isResting, setIsResting] = useState(false);
-    /** The version of the day over which the person opened the boxes. Another version shows itself. */
-    const [opened, setOpened] = useState<{ day: string; version: string } | null>(null);
+    /** The card that the person opened by a press, and over which version of the day. Another version shows itself. */
+    const [opened, setOpened] = useState<{ isRest: boolean; day: string; version: string } | null>(null);
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
     const [undone, setUndone] = useState('');
     const [isFollowing, setIsFollowing] = useState(false);
     const focus = useFocusAfterPress();
 
-    const closing = card.view.says?.kind === 'saved' ? card.view.says : null;
-    const resting = rest.view.says?.kind === 'saved' ? rest.view.says : null;
-    const isRestSaved = resting?.receipt.action === 'day.rest';
-    const savedDay = closing ?? (isRestSaved ? null : resting);
-    const isEmpty = !card.view.isLocked && isEmptyEvening(card.view.blanks);
+    const closing: CardOfEvening = {
+        ...card,
+        isRest: false,
+        isEmpty: !card.view.isLocked && isEmptyEvening(card.view.blanks),
+        emptyOn: (day) => emptyEvening(onDay(day), shop),
+    };
+    const resting: CardOfEvening = {
+        ...rest,
+        isRest: true,
+        isEmpty: !rest.view.isLocked && rest.view.blanks.how_often === 'once',
+        emptyOn: (day) => emptyRest(onDay(day)),
+    };
+    const both = [closing, resting];
+    const isRestInUse = !rest.act.isUntouched || opened?.isRest === true;
+    const work =
+        both.find(isHeldBy) ??
+        both.find(({ view }) => view.says?.kind === 'saved') ??
+        (isRestInUse ? resting : closing);
+    const isHeld = isHeldBy(work);
+    const saved = work.view.says?.kind === 'saved' ? work.view.says : null;
+    const isRestSaved = saved?.receipt.action === 'day.rest';
 
     // A card that was kept or saved says itself which day it is.
-    const receipt = (closing ?? resting)?.receipt;
-    const ownDay = !rest.act.isUntouched ? rest.view.blanks.day : !isEmpty ? card.view.blanks.day : shownDay;
-    const day = (receipt ? receipt.blanks.day : ownDay) as string;
+    const hasOwnDay = work.isRest ? !work.act.isUntouched : !work.isEmpty;
+    const day = (saved ? saved.receipt.blanks.day : hasOwnDay ? work.view.blanks.day : shownDay) as string;
 
     // What the page knows of the shown day is only what it was told about that day.
     const told = useRef({ evening, turn });
     if (evening.day === day) told.current = { evening, turn };
     const known = told.current.evening.day === day ? told.current.evening : undefined;
-    const version = known ? `${known.state} ${known.receipt_id ?? ''}` : '';
-    const { heard } = card.view;
-    const doorSays = heard?.day === day && (!known || heard.turn > told.current.turn) ? heard : undefined;
-    const isSaved = doorSays ? doorSays.isSaved : known?.state === 'saved';
+    const heard = both
+        .flatMap(({ view }) => (view.heard?.day === day ? [view.heard] : []))
+        .sort((one, other) => other.turn - one.turn)
+        .at(0);
+    const doorSays = heard && (!known || heard.turn > told.current.turn) ? heard : undefined;
+    const state = doorSays ? stateBy(doorSays.receipt, known?.state) : known?.state;
+    const receiptId = doorSays ? doorSays.receipt?.id : known?.receipt_id;
+    const version = state === 'saved' ? `saved ${receiptId}` : (state ?? '');
 
-    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
     const isUnused =
-        known?.state === 'open' &&
-        !isSaved &&
-        isEmpty &&
+        state === 'open' &&
+        work === closing &&
+        work.isEmpty &&
         !isHeld &&
-        !receipt &&
-        !isResting &&
-        rest.act.isUntouched &&
+        !saved &&
         opened?.day !== day &&
         undone !== day &&
         !dayAsked;
@@ -231,33 +247,37 @@ function EveningOfShop({
         const { blanks, says } = card.act.view;
         if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) card.act.load(empty);
     }, [evening, shop, day, card.view.blanks.day]);
+    // After each save the page asks about its day, so that the next press is over the version after it.
     useEffect(() => {
-        if (!savedDay) return;
-        if (savedDay.isPressed) focus.pressed();
+        if (!saved) return;
+        if (saved.isPressed) focus.pressed();
         void askDay(day);
-    }, [savedDay]);
+    }, [saved]);
     // The door knows something newer about the day than the page.
     useEffect(() => {
-        if (doorSays && !savedDay && doorSays.isSaved !== (known?.state === 'saved')) void askDay(day);
+        if (doorSays && !saved && state !== known?.state) void askDay(day);
     }, [heard]);
-    // The page knows something newer than the sum on the card.
+    // The page knows something newer than the answer on the card.
     const looked = useRef({ day, version });
     useEffect(() => {
         const before = looked.current;
         looked.current = { day, version };
-        const isNew = before.day === day && before.version !== version && (before.version !== '' || isSaved);
-        if (!isNew || isEmpty || savedDay || (known?.state === 'saved' && heard?.day === day && heard.isSaved)) return;
-        card.act.look();
+        const isNew = before.day === day && before.version !== version && (before.version !== '' || state === 'saved');
+        if (isNew && !doorSays && !work.isEmpty && !saved) work.act.look();
     }, [day, version]);
+    // A rest day that was saved here and is none any more.
+    useEffect(() => {
+        if (isRestSaved && state !== 'rest') leaveRest(day);
+    }, [isRestSaved, state]);
 
     const leaveRest = (to: string) => {
-        setIsResting(false);
+        setOpened((now) => (now?.isRest ? null : now));
         if (!rest.act.isUntouched) rest.act.load(emptyRest(onDay(to)));
     };
     const openBoxes = () => {
         setUndone('');
-        setOpened({ day, version });
         leaveRest(day);
+        setOpened({ isRest: false, day, version });
     };
     const goOn = async (): Promise<Loaded> => {
         if (dayAsked) {
@@ -268,7 +288,7 @@ function EveningOfShop({
             return 'loaded';
         }
         const loaded = await askShopToday();
-        if (loaded !== 'loaded' || [card, rest].some(({ act }) => act.view.busy || act.view.isLocked)) return loaded;
+        if (loaded !== 'loaded' || [card, rest].some(({ act }) => isHeldBy(act))) return loaded;
         setUndone('');
         setOpened(null);
         if (!card.act.isUntouched) card.act.load(emptyEvening(onDay(shopToday), shop));
@@ -277,13 +297,64 @@ function EveningOfShop({
         onShow(shopToday);
         return 'loaded';
     };
+    const unsavedOnCard = work.isEmpty || isRestSaved ? undefined : { day, isChoice: work.isRest };
     const next =
-        shopToday === day || isHeld || isFollowing
-            ? undefined
-            : { day: shopToday, unsaved: isEmpty ? undefined : day, go: goOn };
+        shopToday === day || isHeld || isFollowing ? undefined : { day: shopToday, unsaved: unsavedOnCard, go: goOn };
 
-    const isOpened = !isEmpty || (!doorSays && opened?.day === day && opened.version === version);
-    if (savedDay || undone === day || (isSaved && !isOpened)) {
+    const drawWork = () => {
+        const note = state === 'saved' && !isHeld && unsavedOnCard && (
+            <SavedAlready
+                unsaved={unsavedOnCard}
+                onLoad={() => {
+                    setOpened(null);
+                    work.act.load(work.emptyOn(day));
+                    onShow(day);
+                    focus.pressed();
+                    void askDay(day);
+                }}
+            />
+        );
+        if (work.isRest && !saved) {
+            return (
+                <div className="max-w-xl space-y-3">
+                    {note}
+                    <RestCard
+                        card={rest}
+                        empty={emptyRest(onDay(day))}
+                        canEveryWeek={canEveryWeek}
+                        onBack={() => (state === 'rest' ? openBoxes() : leaveRest(day))}
+                        next={next}
+                    />
+                </div>
+            );
+        }
+        return (
+            <div className="max-w-xl space-y-3">
+                {/* Above the boxes, so that nobody counts for the day before. */}
+                <GoOn next={next} />
+                {note}
+                <DayCard card={card} shop={shop} people={people} empty={empty} here={focus.here} />
+                {closing.isEmpty && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setOpened({ isRest: true, day, version });
+                            rest.act.load(emptyRest(onDay(day)));
+                        }}
+                        className={QUIET_BUTTON}
+                    >
+                        {t('We were closed')}
+                    </button>
+                )}
+            </div>
+        );
+    };
+    // Before every word about the day, because nobody knows yet what the request saved.
+    if (isHeld) return drawWork();
+
+    const isOpened = !saved && (!work.isEmpty || (opened?.day === day && opened.version === version));
+    const savedDay = isRestSaved ? null : saved;
+    if (savedDay || undone === day || (state === 'saved' && !isOpened)) {
         return (
             <SavedDay
                 key={day}
@@ -317,7 +388,7 @@ function EveningOfShop({
             />
         );
     }
-    if (isRestSaved || (known?.state === 'rest' && !isOpened)) {
+    if (state === 'rest' && !isOpened) {
         return (
             <RestDay
                 shopName={shop.name}
@@ -337,48 +408,24 @@ function EveningOfShop({
             </section>
         );
     }
-    if (isResting || !rest.act.isUntouched) {
-        return (
-            <RestCard
-                card={rest}
-                empty={emptyRest(onDay(day))}
-                canEveryWeek={canEveryWeek}
-                onBack={() => leaveRest(day)}
-                next={next}
-            />
-        );
-    }
-    return (
-        <div className="max-w-xl space-y-3">
-            {/* Above the boxes, so that nobody counts for the day before. */}
-            <GoOn next={next} />
-            {isSaved && !isEmpty && !isHeld && (
-                <SavedAlready
-                    day={day}
-                    onLoad={() => {
-                        setOpened(null);
-                        card.act.load(empty);
-                        onShow(day);
-                        focus.pressed();
-                        void askDay(day);
-                    }}
-                />
-            )}
-            <DayCard card={card} shop={shop} people={people} empty={empty} here={focus.here} />
-            {isEmpty && (
-                <button
-                    type="button"
-                    onClick={() => {
-                        setIsResting(true);
-                        rest.act.load(emptyRest(onDay(day)));
-                    }}
-                    className={QUIET_BUTTON}
-                >
-                    {t('We were closed')}
-                </button>
-            )}
-        </div>
-    );
+    return drawWork();
+}
+
+/** One of the two cards of an evening: its closing, or "We were closed". */
+interface CardOfEvening extends Card {
+    isRest: boolean;
+    /** Nothing on it that the person would miss. */
+    isEmpty: boolean;
+    emptyOn: (day: string) => Filling;
+}
+
+/** A request is out, or has no answer. */
+const isHeldBy = ({ view }: { view: ActView }) => view.busy || view.isLocked;
+
+/** The state of a day by the save that stands, which the door names. Without one a rest day can still be closed. */
+function stateBy(receipt: Receipt | null, before: Evening['state'] | undefined): Evening['state'] | undefined {
+    if (receipt) return receipt.action === 'day.rest' ? 'rest' : 'saved';
+    return before === 'saved' ? 'open' : before;
 }
 
 /** The address that asks for one day of one shop. */

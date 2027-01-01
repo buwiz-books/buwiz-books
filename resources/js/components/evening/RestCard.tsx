@@ -70,11 +70,16 @@ export function ShopAndDay({ name, day, here }: { name: string; day: string; her
     );
 }
 
+/** The day on the card, when what the person put on it is not saved: numbers, or the choice of "We were closed". */
+export interface Unsaved {
+    day: string;
+    isChoice: boolean;
+}
+
 /** The day that the shop has by now, when the card shows another one. */
 export interface NextDay {
     day: string;
-    /** The day on the card, when it has numbers that are not saved. */
-    unsaved?: string;
+    unsaved?: Unsaved;
     /** Shows that day as soon as the page has it. */
     go: () => Promise<Loaded>;
 }
@@ -92,17 +97,20 @@ export function GoOn({ next }: { next?: NextDay }) {
     );
 }
 
-/** A button that leaves the card. It asks first when `unsaved` is a day with numbers that are not saved. */
-export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: string; go: () => void }) {
+/** A button that leaves the card. It asks first when something on it is not saved. */
+export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: Unsaved; go: () => void }) {
     const { t, locale } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
     const focus = useFocusAfterPress();
     if (isAsking && unsaved) {
+        const day = dayInWords(unsaved.day, locale, 'long');
         return (
             <Asked
-                words={t('Your numbers for :day are not saved. Leave them?', {
-                    day: dayInWords(unsaved, locale, 'long'),
-                })}
+                words={
+                    unsaved.isChoice
+                        ? t('Your choice for :day is not saved. Leave it?', { day })
+                        : t('Your numbers for :day are not saved. Leave them?', { day })
+                }
             >
                 <button
                     type="button"
@@ -113,7 +121,7 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: stri
                     }}
                     className={QUIET_BUTTON}
                 >
-                    {t('Leave them')}
+                    {unsaved.isChoice ? t('Leave it') : t('Leave them')}
                 </button>
                 <button
                     type="button"

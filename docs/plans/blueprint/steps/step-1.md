@@ -971,6 +971,8 @@ Every request of an open page for its newest values names the shop and the day o
 | The day can not be read now | The sentence, and "Load again" | none |
 | The person takes another shop, or another day by its address | The evening of that shop and that day. Each has a card of its own, in the tab and on the phone, and a locked one shows on its own address | the other one stays |
 | The boxes are empty: no box and no line holds anything | "We were closed" under them, also after a press on Save, after a number that was cleared, and after a reload | as on the card |
+| The closing or "We were closed" is locked, or its request is out | That card, before every word about the day, whatever the page learns meanwhile: "Save again", and "Leave this one" as in 6 | kept, with the lock |
+| The closing or "We were closed" is saved | The page asks for the newest values of its day, so that the next press is over the version after the save | dropped |
 | "We were closed" | One card of `day.rest` for this day. "Every Monday" only for who may change the open days. After Save "Closed" | as every card |
 | A cost | Is one button under the evening. It is open when it holds something, or when the page has no evening. An untouched one begins with the shop day, as in 6, also while the evening of another day is shown | as in 6 |
 
@@ -1004,9 +1006,18 @@ Every request of an open page for its newest values names the shop and the day o
 | the boxes, empty | a rest day | "Closed" |
 | the boxes with typed numbers | saved. The same when a look of the door finds it | The numbers stay, without a sum. "January 18, 2027 is saved already. Nothing was changed." and "Load again", which asks as "Go on" does before it leaves the numbers, and then shows that saved day, also of an earlier day |
 | the boxes with typed numbers and that note | open again. The same when the door answers ready or with a question | No note. The card looks again before it shows a sum |
+| "We were closed", only this day | saved, or a rest day | the saved day, or "Closed". It holds nothing that the person would miss, as empty boxes |
+| "We were closed" with "every week" chosen | saved. The same when a look of the door finds it | As the boxes with typed numbers: it stays with the note, and "Load again" asks "Your choice for January 18, 2027 is not saved. Leave it?" |
+| that card and that note | open again | No note, and the card looks again |
+| the boxes with typed numbers, or "We were closed" with "every week" chosen | a rest day | stays, and looks again |
+| either card, locked or with its request out | anything | stays as it is |
+| "Closed", saved on this page | saved, or open | the saved day, or the boxes |
+| the boxes after "We were open", also right after "We were closed" was saved here | the same rest day | the boxes |
 | a day that was saved after the shop had a new day | that day, saved | its invoice line, with the date |
 
 Decided: the note is there while the newest answer about the day says that it is saved, whether the page or the door gave it, and the one that was asked later is the newer. Reason: nothing has to remember it, so nothing can forget to clear it. Price: one more look when the page brings another version of the day.
+
+Decided: the closing and "We were closed" are one thing for the page, the card in work for the shown day, with the same questions: is its request out or without an answer, is there something on it, over which version of the day was it opened. Reason: a rule for one of them is then a rule for both. Price: an empty "We were closed" gives way like empty boxes. `SavedDay.test: the card in work` walks both cards through the same rows.
 
 **What the page does when the day changes.** The card shows one day, and every button is about that day. An open evening without a number is an untouched card as in 6 and follows the day of the shop. Every other state stays on its day until "Go on to January 19, 2027", which drops all that belonged to the old day and shows the evening of the new one. `DayCard.test: the table of the day that changes` walks each row.
 
@@ -1017,7 +1028,7 @@ Decided: the note is there while the newest answer about the day says that it is
 | open, and the number is cleared after the new day came | Save. "We were closed" | stays until the page asks again for its newest values, so that the day does not change while a number is typed again. "Go on" does not ask |
 | "Go on" with numbers that are not saved, also after an Undo | "Your numbers for January 18, 2027 are not saved. Leave them?" with "Leave them" and "Keep" | "Leave them" goes on. "Keep" stays, and the focus goes back to "Go on" |
 | locked, or a request is on its way | "Save again", and "Leave this one" as in 6 | no "Go on" until there is an answer |
-| the card of "We were closed" | Save. "We were open" opens the boxes | and "Go on" |
+| the card of "We were closed" | Save. "We were open" opens the boxes | and "Go on". With "every week" chosen it asks first |
 | a rest day | "We were open" opens the boxes | and "Go on" |
 | saved, also after the Undo of a fix | Undo | and "Go on" |
 | taken back | "Close the day" opens the boxes | and "Go on" |

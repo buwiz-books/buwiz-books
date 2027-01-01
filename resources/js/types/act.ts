@@ -129,6 +129,6 @@ export interface ActView {
     /** The day that a card of `day.show` asked for. */
     day?: DayShown;
     says: Says | null;
-    /** Whether something is saved for the day of the card, by the last answer of the door that says so, and its turn. */
-    heard?: { day: unknown; isSaved: boolean; turn: number };
+    /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
+    heard?: { day: unknown; receipt: Receipt | null; turn: number };
 }

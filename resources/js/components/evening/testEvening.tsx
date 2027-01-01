@@ -6,7 +6,7 @@ import { storageOf } from '@/lib/testStorage';
 import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
 import type { Blanks, EveningShown, Receipt } from '@/types/act';
 
-export type Reply = object | 'lost' | 'signed out';
+export type Reply = object | 'lost' | 'signed out' | Promise<object>;
 interface Sent {
     action: string;
     repeat_key: string;
@@ -150,7 +150,8 @@ export function startServer() {
             return new Response(JSON.stringify({ day_ends_in: 86_400, ...server.page, evening }));
         }
         server.sent.push(JSON.parse(init.body as string) as Sent);
-        const reply = server.replies.shift();
+        // A promise is an answer that is still on its way.
+        const reply = await server.replies.shift();
         if (!reply) throw new Error(`One request too many: ${init.body as string}`);
         if (reply === 'lost') throw new TypeError('Failed to fetch');
         if (reply === 'signed out') return new Response('{}', { status: 401 });

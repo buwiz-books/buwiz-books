@@ -532,13 +532,15 @@ describe('we were closed', () => {
         expect(server.sent[0].blanks.how_often).toBe('once');
     });
 
-    it('a day that is saved already is shown', async () => {
+    it.each([true, false])('a day that is saved already is shown, after a press: %s', async (isPressed) => {
         const mounted = await open();
         await tap(mounted, 'We were closed');
         const why = '2027-01-18 is saved, so it is not a rest day.';
-        await look(refused(why, { receipt: RECEIPT }), DAY);
+        if (isPressed) await save(mounted, refused(why, { receipt: RECEIPT }), DAY);
+        else await look(refused(why, { receipt: RECEIPT }), DAY);
         await settle(mounted);
-        expect(mounted.text()).toContain(why);
+        // The sentence answers a press. After a look the saved day says it all.
+        expect(mounted.text().includes(why)).toBe(isPressed);
         expect(mounted.text()).toContain('₱3,850');
     });
 

@@ -151,6 +151,8 @@ const SAVED_ALREADY = {
     why: '2027-01-18 is saved already. Nothing was changed.',
     receipt: RECEIPT,
 };
+const READY_TO_REST = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
+const RESTED = { answer: 'done', receipt: { ...RECEIPT, action: 'day.rest' } };
 const NOTE = 'January 18, 2027 is saved already.';
 const ON_THE_19TH: Evening = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
 
@@ -327,6 +329,225 @@ describe('the table of a day that changes on another phone', () => {
         expect(mounted.text()).toContain('January 18, 2027 is saved already.');
         expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('3,270');
         expect(server.tab.size).toBe(1);
+    });
+});
+
+/** The two cards of an evening, each with something on it that is not saved. */
+const CARDS = [
+    {
+        action: 'day.close',
+        fill: openWithCount,
+        start: () => open(),
+        shows: 'In the drawer now',
+        question: 'Your numbers for January 18, 2027 are not saved. Leave them?',
+        leave: 'Leave them',
+        done: [DONE, DAY, LOOK_AT_UNDO] as Reply[],
+        result: 'Saved at 8:41 pm.',
+        focused: 'Saved at 8:41 pm.',
+        savedAs: SAVED,
+    },
+    {
+        action: 'day.rest',
+        fill: async () => {
+            const mounted = await open();
+            await tap(mounted, 'We were closed');
+            mounted.change('how_often-every_week', '');
+            await look(READY_TO_REST);
+            return mounted;
+        },
+        start: async () => {
+            const mounted = await open();
+            await tap(mounted, 'We were closed');
+            await look(READY_TO_REST);
+            return mounted;
+        },
+        shows: 'How often?',
+        question: 'Your choice for January 18, 2027 is not saved. Leave it?',
+        leave: 'Leave it',
+        done: [RESTED] as Reply[],
+        result: 'Closed',
+        focused: 'Monday, January 18, 2027',
+        savedAs: { ...OPEN, state: 'rest' } as Evening,
+    },
+];
+
+describe.each(CARDS)('the card in work, by the same rows for both cards: $action', (card) => {
+    const REST_PAGE: Evening = { ...OPEN, state: 'rest' };
+    const arrives = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+        server.page = { ...PAGE, evening };
+        server.replies.push(...replies);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+    const WORDS_ABOUT_THE_DAY = ['Saved at', 'is saved already', 'Not closed yet', 'We were open', 'Go on to'];
+
+    it.each<[string, Evening]>([
+        ['saved', SAVED],
+        ['rested', REST_PAGE],
+        ['open', OPEN],
+        ['another day of the shop', ON_THE_19TH],
+    ])('locked, and the page learns: %s', async (_name, evening) => {
+        const mounted = await card.fill();
+        await save(mounted, 'lost');
+        await arrives(mounted, evening);
+        expect(mounted.text()).toContain(card.shows);
+        expect(mounted.text()).toContain('Save again');
+        for (const words of WORDS_ABOUT_THE_DAY) expect(mounted.text()).not.toContain(words);
+        await save(mounted, 'lost');
+        expect(mounted.text()).toContain('Leave this one');
+        expect(mounted.text()).toContain(card.shows);
+    });
+
+    it('locked, also after a reload', async () => {
+        await save(await card.fill(), 'lost');
+        const mounted = await open({ evening: card.savedAs }, 'lost');
+        expect(mounted.text()).toContain(card.shows);
+        expect(mounted.text()).toContain('Save again');
+        for (const words of WORDS_ABOUT_THE_DAY) expect(mounted.text()).not.toContain(words);
+    });
+
+    it.each<[string, Evening]>([
+        ['saved', SAVED],
+        ['rested', REST_PAGE],
+    ])('a save on its way, and the page learns: %s', async (_name, evening) => {
+        const mounted = await card.fill();
+        await save(mounted, new Promise(() => {}));
+        server.page = { ...PAGE, evening };
+        await vi.advanceTimersByTimeAsync(20_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle(mounted);
+        expect(server.asked.length).toBeGreaterThan(1);
+        expect(mounted.text()).toContain(card.shows);
+        for (const words of WORDS_ABOUT_THE_DAY) expect(mounted.text()).not.toContain(words);
+    });
+
+    it('filled, and saved elsewhere: it stays with the note, which goes when the day is open again', async () => {
+        const mounted = await card.fill();
+        await arrives(mounted, SAVED, SAVED_ALREADY);
+        expect(mounted.text()).toContain(NOTE);
+        expect(mounted.text()).toContain(card.shows);
+        const sent = server.sent.length;
+        await arrives(mounted, OPEN, READY);
+        expect(server.sent.slice(sent)).toMatchObject([{ action: card.action, save: false }]);
+        expect(mounted.text()).not.toContain(NOTE);
+        expect(mounted.text()).toContain(card.shows);
+    });
+
+    it('filled, and a look finds the saved day: it stays with the note', async () => {
+        const mounted = await card.fill();
+        server.page = { ...PAGE, evening: SAVED };
+        if (card.action === 'day.close') mounted.change('drawer_now', '3,280');
+        else mounted.change('how_often-every_week', '');
+        await look(SAVED_ALREADY);
+        await settle(mounted);
+        expect(mounted.text()).toContain(NOTE);
+        expect(mounted.text()).toContain(card.shows);
+    });
+
+    it('filled, and "Load again" asks before the saved day', async () => {
+        const mounted = await card.fill();
+        await arrives(mounted, SAVED, SAVED_ALREADY);
+        await tap(mounted, 'Load again');
+        expect(mounted.text()).toContain(card.question);
+        await tap(mounted, 'Keep');
+        expect(mounted.text()).toContain(card.shows);
+        await tap(mounted, 'Load again');
+        await tap(mounted, card.leave, DAY, LOOK_AT_UNDO);
+        expect(mounted.text()).toContain('Sold₱3,850');
+        expect(server.focused.at(-1)).toBe('Saved at 8:41 pm.');
+        await look(SAVED_ALREADY);
+    });
+
+    it('filled, and rested elsewhere: it stays', async () => {
+        const mounted = await card.fill();
+        await arrives(mounted, REST_PAGE, READY);
+        expect(mounted.text()).toContain(card.shows);
+    });
+
+    it('filled, and the shop has a new day: "Go on" asks', async () => {
+        const mounted = await card.fill();
+        await arrives(mounted, ON_THE_19TH);
+        await tap(mounted, 'Go on to January 19, 2027');
+        expect(mounted.text()).toContain(card.question);
+        await tap(mounted, card.leave);
+        expect(mounted.text()).toContain('January 19, 2027');
+        expect(mounted.text()).not.toContain('January 18, 2027');
+        await look(READY);
+    });
+
+    it.each<[string, Evening, Reply[], string]>([
+        ['saved', SAVED, [DAY, LOOK_AT_UNDO], 'Sold₱3,850'],
+        ['rested', REST_PAGE, [], 'We were open'],
+    ])('with nothing on it, and the page learns: %s', async (_name, evening, replies, words) => {
+        const mounted = await card.start();
+        await arrives(mounted, evening, ...replies);
+        await look();
+        expect(mounted.text()).toContain(words);
+        expect(mounted.text()).not.toContain(card.shows);
+    });
+
+    it('a save asks the page about its day, and the focus goes to the result', async () => {
+        const mounted = await card.fill();
+        server.page = { ...PAGE, evening: card.savedAs };
+        const asked = server.asked.length;
+        await save(mounted, ...card.done);
+        expect(mounted.text()).toContain(card.result);
+        expect(server.asked.slice(asked)).toEqual(['/w/carinderia/today?shop=shop-1&day=2027-01-18']);
+        expect(server.focused.at(-1)).toBe(card.focused);
+    });
+
+    it('a look that finds its save after a reload does the same without the focus', async () => {
+        await save(await card.fill(), 'lost');
+        server.page = { ...PAGE, evening: card.savedAs };
+        const [done, ...after] = card.done;
+        const mounted = await open({}, { ...(done as object), answer: 'already_done' }, ...after);
+        await settle(mounted);
+        expect(mounted.text()).toContain(card.result);
+        expect(mounted.text()).not.toContain(card.shows);
+        expect(server.focused).toEqual([]);
+    });
+});
+
+describe('a rest day that was saved here', () => {
+    const rested = async () => {
+        const mounted = await open();
+        await tap(mounted, 'We were closed');
+        await look(READY_TO_REST);
+        await save(mounted, RESTED);
+        return mounted;
+    };
+    const arrives = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+        server.page = { ...PAGE, evening };
+        server.replies.push(...replies);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+
+    it.each([true, false])(
+        '"We were open" at once: the boxes stay, with an answer of the page: %s',
+        async (hasPage) => {
+            const mounted = await open();
+            await tap(mounted, 'We were closed');
+            await look(READY_TO_REST);
+            server.page = hasPage ? { ...PAGE, evening: { ...OPEN, state: 'rest' } } : null;
+            await save(mounted, RESTED);
+            mounted.click('We were open');
+            await arrives(mounted, { ...OPEN, state: 'rest' });
+            expect(mounted.text()).toContain('In the drawer now');
+            expect(mounted.text()).not.toContain('We were open');
+        },
+    );
+
+    it.each<[string, Evening, Reply[], string]>([
+        ['the same', { ...OPEN, state: 'rest' }, [], 'We were open'],
+        ['saved', SAVED, [DAY, LOOK_AT_UNDO], 'Sold₱3,850'],
+        ['open', OPEN, [], 'In the drawer now'],
+    ])('the page now says: %s', async (_name, evening, replies, words) => {
+        const mounted = await rested();
+        await arrives(mounted, evening, ...replies);
+        expect(mounted.text()).toContain(words);
+        expect(mounted.text()).not.toContain('How often?');
+        await look(...(evening.state === 'rest' ? [] : [READY_TO_REST]));
     });
 });
 

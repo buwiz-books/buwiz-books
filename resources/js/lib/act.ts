@@ -5,7 +5,7 @@ import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
-import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Says, Shown } from '@/types/act';
+import type { ActView, Answer, Answers, Blanks, Outcome, Receipt, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long a person stops typing before the card looks. */
@@ -99,6 +99,11 @@ export class Act {
      */
     hasBox(name: string): boolean {
         return this.boxes.has(name);
+    }
+
+    /** The closing of a day and "We were closed" are the two cards of an evening. */
+    private get isOfTheEvening(): boolean {
+        return this.options.action === 'day.close' || this.options.action === 'day.rest';
     }
 
     get isUntouched(): boolean {
@@ -302,8 +307,8 @@ export class Act {
             answers: this.answers,
         });
         if (mine !== this.newest) return;
-        const isSaved = saysSaved(outcome);
-        if (isSaved !== undefined) this.set({ heard: { day: this.view.blanks.day, isSaved, turn } });
+        const receipt = standing(outcome);
+        if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, receipt, turn } });
         if (seenHash !== undefined || this.view.isLocked) this.lock(outcome, seenHash !== undefined);
         this.take(outcome, why === 'press');
     }
@@ -335,8 +340,8 @@ export class Act {
                 this.saved({ kind: 'saved', how: outcome.answer, receipt: outcome.receipt, isPressed });
                 return;
             case 'refused':
-                // Typed numbers of an evening stay until a press.
-                if (outcome.receipt && this.options.action === 'day.close' && !isPressed && !this.view.isLocked) {
+                // What a person put on a card of the evening stays until a press.
+                if (outcome.receipt && this.isOfTheEvening && !isPressed && !this.view.isLocked) {
                     this.set({ shown: null });
                 } else if (outcome.receipt) {
                     const { receipt, why } = outcome;
@@ -492,18 +497,18 @@ function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
     }
 }
 
-/** Whether something is saved for what the card is about. Nothing when the answer does not say it. */
-function saysSaved(outcome: Outcome): boolean | undefined {
+/** The save that stands for what the card is about, or null for none. Nothing when the answer does not say it. */
+function standing(outcome: Outcome): Receipt | null | undefined {
     switch (outcome.answer) {
         case 'done':
         case 'already_done':
-            return true;
+            return outcome.receipt;
         case 'already_taken_back':
         case 'ready':
         case 'question':
-            return false;
+            return null;
         case 'refused':
-            return outcome.receipt ? true : undefined;
+            return outcome.receipt;
         case 'shown':
         case 'needs_blank':
         case 'none':
