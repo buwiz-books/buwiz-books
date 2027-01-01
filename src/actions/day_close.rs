@@ -883,7 +883,7 @@ impl DayClose {
             let person = people.find(who)?;
             if not_paid.contains(&person.id) {
                 return Err(laravel::Error::msg(format!(
-                    "{} is in 'not paid' and in 'paid an old debt' today. What she bought and paid today is a normal sale. Write only what she still owes, or only what she paid of her old debt.",
+                    "{} is in 'not paid' and in 'paid an old debt' today. What they bought and paid today is a normal sale. Write only what they still owe, or only what they paid of their old debt.",
                     person.name
                 )));
             }

@@ -276,7 +276,7 @@ async fn a_person_is_in_one_list_of_an_evening(app: Application) -> laravel::Res
             (&refused["answer"], said(&refused)),
             (
                 &json!("refused"),
-                "Tess is in 'not paid' and in 'paid an old debt' today. What she bought and paid today is a normal sale. Write only what she still owes, or only what she paid of her old debt."
+                "Tess is in 'not paid' and in 'paid an old debt' today. What they bought and paid today is a normal sale. Write only what they still owe, or only what they paid of their old debt."
             )
         );
     }

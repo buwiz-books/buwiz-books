@@ -628,7 +628,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 
 | The person owes | "Did they owe this from before?" | What happens |
 |---|---|---|
-| anything, and the person is in "not paid" of the same evening too | not asked | refused, before any question: "Tess is in 'not paid' and in 'paid an old debt' today. What she bought and paid today is a normal sale. Write only what she still owes, or only what she paid of her old debt." In one evening a person is in "not paid" or in "paid an old debt", never in both |
+| anything, and the person is in "not paid" of the same evening too | not asked | refused, before any question: "Tess is in 'not paid' and in 'paid an old debt' today. What they bought and paid today is a normal sale. Write only what they still owe, or only what they paid of their old debt." In one evening a person is in "not paid" or in "paid an old debt", never in both |
 | as much, or more | not asked | the debt is paid |
 | something, but less | not asked | "Check the numbers": the rest is a sale of today |
 | nothing | not answered | the question |
