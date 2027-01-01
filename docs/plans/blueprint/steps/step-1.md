@@ -556,13 +556,15 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | Rule | What comes | The answer |
 |---|---|---|
 | A. The first numbers are open only while no day of the shop is saved | a first save, a change of any line, or their Undo | "Days are saved with these numbers. Take the days back first, last one first." A wrong first number that is found later is corrected by taking the days back, or by a journal entry of the bookkeeper |
-| B. A drawer moves only after the last saved day | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
+| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
 | B | its Undo | "This cost is counted in a saved day. Take the day back first." |
 | B | such a cost, or its Undo, on an open day with a saved day after it | "A later day is saved. Take the days back first." |
+| B | such a cost, or its Undo, when the shop had no drawer on those saved days, so they have no count of it | done |
 | B | a cost from the box, GCash or the bank, or its Undo | done, as before |
 | C. Nothing in a place before the day of its first number | a cost or a closing of any shop that writes in the place before that day | "This is before the first day of GCash, 2027-01-10." |
 | C | a place without a first number | done, as before |
 | C | a first number for a place where any shop wrote something earlier | "Ice 90 on 2027-01-05 in GCash is before this first day. Pick an earlier first day, or take that back first." It names the earliest one |
+| C | the same, and the earliest one is on or before the date the books are closed until | "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books and close that day first, or take that cost back." |
 | D. One today for a shop | a closing, first numbers or a cost after the day of the shop, which ends at day_ends_at | "This day is after today." |
 | E. The number of a place | the place is the drawer, or wallet_in has it | old debts and other money are taken off its number |
 | E | any other place | such money is only its entry. A sale that was paid into it is added to Sold as the part "paid_into" |
@@ -664,6 +666,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - `a_debt_we_did_not_know`: the first numbers are empty and Tess pays 150. One question: "Did Tess owe this from before?" Yes: 150 is owed from the first day of the books, against Owner's Capital, and then it is paid. Sold stays 3,850. No: the 150 stays in the sales of today, sold is 4,000.
 - `ice_after_the_closing_is_refused`: 0 new rows, drawer and sold as before.
 - `undo_of_the_morning_ice_waits_for_the_day`: 0 new rows.
+- `a_day_without_a_count_locks_nothing_in_the_drawer`: a shop without a drawer pays Ice 90 from Cash on Hand on January 5 and closes January 5 to 10. Then Cash on Hand is its drawer. The ice is taken back, and January 11 is closed with a typed morning.
+- `a_line_before_the_first_number_says_what_can_be_done`: open and closed books, for a closing and for the first numbers.
 - `act_twice::ice_and_closing_at_the_same_moment`: two real connections. The ice is inside the sum, or it is refused. It is never outside a saved day.
 - `yesterday_missing_is_said_first`. `the_shop_day_ends_at_four`: closed at 00:40 on January 19 is the day of January 18.
 - `a_wrong_amount_leaves_nothing_behind`: 0 rows in all tables.

@@ -431,6 +431,18 @@ pub(super) async fn assert_can_be_the_first_number(
     assert_fits_the_first_day(workspace_id, place, InPlace::FirstNumber(day)).await
 }
 
+/// Why an earlier line of `day` stands before a first number, and what a person can do about it.
+fn before_this_first_day(line: &str, day: Date, closed: Option<Date>) -> String {
+    match closed {
+        Some(closed) if day <= closed => format!(
+            "{line} is before this first day, and the books are closed until {closed}. Open the books and close that day first, or take that cost back."
+        ),
+        Some(_) | None => {
+            format!("{line} is before this first day. Pick an earlier first day, or take that back first.")
+        }
+    }
+}
+
 /// What a save would write in a place.
 pub(super) enum InPlace {
     /// A money line on this day.
@@ -470,11 +482,11 @@ pub(super) async fn assert_fits_the_first_day(
             .select_one_as()
             .await?;
             match earliest {
-                Some((day, what, amount)) => Err(laravel::Error::msg(format!(
-                    "{what} {} on {day} in {} is before this first day. Pick an earlier first day, or take that back first.",
-                    amount.normalized(),
-                    place.name
-                ))),
+                Some((day, what, amount)) => {
+                    let closed = PeriodCloseService::closed_through(workspace_id).await?;
+                    let line = format!("{what} {} on {day} in {}", amount.normalized(), place.name);
+                    Err(laravel::Error::msg(before_this_first_day(&line, day, closed)))
+                }
                 None => Ok(()),
             }
         }

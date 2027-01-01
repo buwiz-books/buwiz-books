@@ -745,6 +745,61 @@ async fn a_morning_below_zero_says_what_can_be_done(app: Application) -> laravel
     Ok(())
 }
 
+/// Rule C in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md. Each answer is followed by what
+/// it says.
+#[laravel::test]
+async fn a_line_before_the_first_number_says_what_can_be_done(app: Application) -> laravel::Result<()> {
+    let open = "Ice 90 on 2026-12-20 in Cash on Hand is before this first day. Pick an earlier first day, or take that back first.";
+    let closed = "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books and close that day first, or take that cost back.";
+    for (slug, action, closed_until, asks, words) in [
+        ("open-day", "day.close", "2026-12-19", false, open),
+        ("closed-day", "day.close", "2026-12-31", true, closed),
+        ("open-start", "start.numbers", "2026-12-19", false, open),
+        ("closed-start", "start.numbers", "2026-12-31", true, closed),
+    ] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let ice = with(jen.ice(shop_id).await?, json!({ "day": "2026-12-20" }));
+        let ice = jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+        jen.closed_until(closed_until).await?;
+        let blanks = if action == "day.close" {
+            json!({ "shop": shop_id, "day": "2027-01-18", "drawer_start": "500", "drawer_now": "700" })
+        } else {
+            json!({ "shop": shop_id, "first_day": "2027-01-18", "places": jen.places(&[(DRAWER, "700")]).await? })
+        };
+        let refused = jen.press(action, "first-key-1", blanks.clone(), json!({})).await?;
+        assert_eq!(
+            (&refused["answer"], said(&refused)),
+            (&json!("refused"), words),
+            "{slug}"
+        );
+
+        let mut undone = jen.undo(&ice, json!({})).await?;
+        if asks {
+            assert_eq!(undone["question"], "closed_month", "{slug}: {undone}");
+            undone = jen.undo(&ice, json!({ "write_today": true })).await?;
+        }
+        assert_eq!(undone["answer"], "done", "{slug}: {undone}");
+        jen.done(action, "first-key-1", blanks, json!({})).await?;
+        assert_eq!(jen.balances([DRAWER]).await?, [700], "{slug}");
+    }
+
+    // The other half of each answer: an earlier first day, and the day itself after the books are opened.
+    let (jen, shop_id) = Business::before_the_start(&app, "earlier", "The Carinderia", json!({})).await?;
+    let ice = with(jen.ice(shop_id).await?, json!({ "day": "2026-12-20" }));
+    jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+    let evening = |day: &str| json!({ "shop": shop_id, "day": day, "drawer_start": "500", "drawer_now": "500" });
+    jen.closed_until("2026-12-31").await?;
+    let refused = close(&jen, "day-key-1", evening("2027-01-18"), json!({})).await?;
+    assert_eq!(said(&refused), closed);
+    jen.closed_until("2026-12-19").await?;
+    for day in ["2026-12-20", "2027-01-18"] {
+        jen.done("day.close", &format!("day-key-{day}"), evening(day), json!({}))
+            .await?;
+    }
+    assert_eq!(jen.balances([DRAWER]).await?, [500]);
+    Ok(())
+}
+
 #[laravel::test]
 async fn an_old_debt_without_first_numbers_begins_on_the_day_of_the_payment(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
@@ -1240,6 +1295,59 @@ async fn undo_of_the_morning_ice_waits_for_the_day(app: Application) -> laravel:
     assert_eq!(jen.undo(&ice, json!({})).await?["answer"], "done");
     assert_eq!(jen.balances([DRAWER, COSTS]).await?, [2_700, 0]);
     jen.assert_the_evenings_fit().await
+}
+
+/// Rule B in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn a_day_without_a_count_locks_nothing_in_the_drawer(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let id = jen.id;
+    db::query!(
+        "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+         SELECT gen_random_uuid(), {id}::uuid, a.id, 'Cash on Hand', 'cash', 'PHP'
+         FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = {DRAWER}"
+    )
+    .insert()
+    .await?;
+    let without_a_drawer = json!({ "drawer": false, "stays_in_drawer": "" });
+    let shop_id = jen
+        .save_shop("shop-key-1", with(shop::shop("The Carinderia"), without_a_drawer))
+        .await;
+    let ice = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-05" }));
+    let ice = jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+    for day in 5..=10 {
+        let day = format!("2027-01-{day:02}");
+        let evening = json!({ "shop": shop_id, "day": day, "wallet_in": jen.places(&[(GCASH, "100")]).await? });
+        jen.done("day.close", &format!("day-key-{day}"), evening, json!({}))
+            .await?;
+    }
+    jen.save_shop(
+        "shop-key-2",
+        with(shop::shop("The Carinderia"), json!({ "shop": shop_id })),
+    )
+    .await;
+    let drawer: Option<Uuid> = db::query!("SELECT drawer_place_id FROM shops WHERE id = {shop_id}")
+        .scalar()
+        .await?;
+    assert_eq!(drawer, Some(jen.place(DRAWER).await?));
+
+    let gas = json!({ "what": "Gas", "day": "2027-01-06" });
+    let gas = with(jen.ice(shop_id).await?, gas);
+    let gas = jen.done("cost.save", "gas-key-1", gas, json!({})).await?;
+    for cost in [&gas, &ice] {
+        let undone = jen.undo(cost, json!({})).await?;
+        assert_eq!(undone["answer"], "done", "{undone}");
+        jen.assert_the_evenings_fit().await?;
+    }
+    let evening = json!({ "shop": shop_id, "day": "2027-01-11", "drawer_start": "500", "drawer_now": "700" });
+    jen.done("day.close", "day-key-11", evening, json!({})).await?;
+    assert_eq!(jen.balances([DRAWER, GCASH, SOLD, COSTS]).await?, [700, 600, -800, 0]);
+
+    // January 11 counted the drawer, so it locks the days before it too.
+    let late = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-06" }));
+    let refused = jen.press("cost.save", "ice-key-2", late, json!({})).await?;
+    assert_eq!(said(&refused), "A later day is saved. Take the days back first.");
+    Ok(())
 }
 
 /// Rule B in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.

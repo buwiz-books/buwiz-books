@@ -54,8 +54,8 @@ pub(super) fn shop_today(timezone: &str, shop: &Shop) -> Date {
     }
 }
 
-/// Decided: a drawer moves only after the last saved day, because each saved day stands on what was in it before. The
-/// price is that a forgotten cost takes the days back first. Other places are not in that count.
+/// Decided: a drawer moves only after the last saved day that counted it, because each such day stands on what was in it
+/// before. The price is that a forgotten cost takes the days back first. Other places are not in that count.
 pub(super) async fn assert_drawer_is_open(
     workspace_id: Uuid,
     shop_id: Uuid,
@@ -64,7 +64,8 @@ pub(super) async fn assert_drawer_is_open(
 ) -> laravel::Result<()> {
     let saved: Option<Option<Date>> = db::query!(
         "SELECT MIN(day) FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {day}"
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {day}
+           AND counted_amount IS NOT NULL"
     )
     .scalar()
     .await?;
