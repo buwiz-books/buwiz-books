@@ -11,8 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::cost_words::CostAccount;
+use super::door::{Answer, DayToFix};
 use super::kinds::{Who, name_key};
-use super::receipts::Receipt;
+use super::receipts::{self, Receipt};
 use crate::accounting::CategoryMappingService;
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
@@ -69,7 +70,7 @@ pub(crate) fn shop_today_and_its_end(timezone: &str, shop: &Shop) -> (Date, u64)
 }
 
 /// Decided: a drawer moves only after the last saved day that counted it, because each such day stands on what was in it
-/// before. The price is that a forgotten cost takes the days back first. Other places are not in that count.
+/// before. The price is that a forgotten cost goes through a fix of the day. Other places are not in that count.
 pub(super) async fn assert_drawer_is_open(
     workspace_id: Uuid,
     shop_id: Uuid,
@@ -85,7 +86,12 @@ pub(super) async fn assert_drawer_is_open(
     .await?;
     match saved.flatten() {
         None => Ok(()),
-        Some(saved) if saved == day => Err(laravel::Error::msg(day_is_saved)),
+        Some(saved) if saved == day => Err(Answer::Refused {
+            why: day_is_saved.into(),
+            receipt: None,
+            fix_day: Some(DayToFix { shop: shop_id, day }),
+        }
+        .into()),
         Some(_) => Err(laravel::Error::msg("A later day is saved. Take the days back first.")),
     }
 }
@@ -144,6 +150,45 @@ pub(super) async fn saved_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> l
     )
     .select_one_as()
     .await
+}
+
+/// The version whose content a record has now. That is its last version, or the older one that an Undo brought back.
+///
+/// Decided: an Undo of a fix makes a new version that says which one it brought back, because a version of a part has one
+/// new entry. The price is that the receipt of the last version is looked up before an older receipt is taken back.
+pub(super) async fn version_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+    rev: i32,
+) -> laravel::Result<i32> {
+    let brought_back: Option<Option<i32>> = db::query!(
+        "SELECT (saved.record->>'brings_back')::integer FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND r.action = 'undo' AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text AND (saved.record->>'version')::integer = {rev}"
+    )
+    .scalar()
+    .await?;
+    Ok(brought_back.flatten().unwrap_or(rev))
+}
+
+/// The receipt of what a saved day holds now.
+pub(super) async fn receipt_of(workspace_id: Uuid, day: &ShopDay) -> laravel::Result<Option<Receipt>> {
+    let version = version_that_counts(workspace_id, "shop_day", day.id, day.rev).await?;
+    let day_id = day.id;
+    let receipt_id: Option<Uuid> = db::query!(
+        "SELECT r.id FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND saved.record->>'type' = 'shop_day'
+           AND saved.record->>'id' = {day_id}::uuid::text AND (saved.record->>'version')::integer = {version}"
+    )
+    .scalar()
+    .await?;
+    match receipt_id {
+        Some(id) => receipts::with_id(workspace_id, id).await,
+        None => Ok(None),
+    }
 }
 
 /// Takes the tokens of these places, the workspace row and the token for new people, in this order.
@@ -266,6 +311,19 @@ impl People {
         Ok(Self { all: all.collect() })
     }
 
+    /// Adds people of a saved day who are not active any more, so that the rest of that day can be fixed.
+    pub fn know(&mut self, people: &[(Uuid, String)]) {
+        for (id, name) in people {
+            if self.all.iter().all(|person| person.id != *id) {
+                self.all.push(Person {
+                    id: *id,
+                    name: name.clone(),
+                    is_new: false,
+                });
+            }
+        }
+    }
+
     /// Decided: a typed name is the person whose name looks the same, by the rule of the door for names, and else a new
     /// person. When two people have it, it is refused. The price is that a second Tess needs another name.
     pub fn find(&mut self, who: &Who) -> laravel::Result<Person> {
@@ -317,7 +375,8 @@ impl People {
             let (id, name) = (person.id, &person.name);
             db::query!(
                 "INSERT INTO parties (id, workspace_id, name, party_type)
-                 VALUES ({id}, {workspace_id}, {name}, 'other')"
+                 VALUES ({id}, {workspace_id}, {name}, 'other')
+                 ON CONFLICT (id) DO NOTHING"
             )
             .insert()
             .await?;

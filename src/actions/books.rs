@@ -98,7 +98,7 @@ pub(crate) async fn show(
     receipt_id: Uuid,
     record: &Record<'_>,
     version: i32,
-    mut parts: Vec<Part>,
+    parts: Vec<Part>,
 ) -> laravel::Result<Vec<Uuid>> {
     assert_operational_write_allowed(workspace_id).await?;
     let books: Books = db::query!(
@@ -109,23 +109,13 @@ pub(crate) async fn show(
     .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
 
     let standing = standing_lines(workspace_id, record).await?;
-    for line in &standing {
-        if parts.iter().all(|part| part.name != line.part) {
-            parts.push(Part {
-                name: line.part.clone(),
-                lines: Vec::new(),
-            });
-        }
-    }
-
     let mut posted = Vec::new();
-    for Part { name, lines } in parts {
-        let mut standing: Vec<&StandingLine> = standing.iter().filter(|line| line.part == name).collect();
-        let wanted = net(lines);
-        if is_shown(&wanted, &standing, record.day) {
-            continue;
-        }
-
+    for Change {
+        name,
+        wanted,
+        mut standing,
+    } in changed_parts(record, &standing, parts)
+    {
         standing.dedup_by_key(|line| line.journal_id);
         let replaces = standing.first().map(|line| line.journal_id);
         let mut taken_back_by = Vec::new();
@@ -144,10 +134,7 @@ pub(crate) async fn show(
         }
         let mut replacement = None;
         if !wanted.is_empty() {
-            // On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
-            let same_day = standing.iter().find(|line| line.counts_on() == record.day);
-            let date = same_day.map_or(record.entry_day.unwrap_or(record.day), |line| line.entry_date);
-            let (entry_date, tax_day) = books.days(date, record.day)?;
+            let (entry_date, tax_day) = books.days(date_of_new_entry(record, &standing), record.day)?;
             let input = DoorEntryInput {
                 entry_date,
                 tax_day,
@@ -191,6 +178,39 @@ pub(crate) async fn show(
         .await?;
     }
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
+}
+
+/// A part that the books do not show yet as it is wanted.
+struct Change<'a> {
+    name: String,
+    wanted: Vec<DoorLine>,
+    standing: Vec<&'a StandingLine>,
+}
+
+/// The parts that differ from what stands. A part that stands and is not in `parts` is wanted without lines.
+fn changed_parts<'a>(record: &Record<'_>, standing: &'a [StandingLine], mut parts: Vec<Part>) -> Vec<Change<'a>> {
+    for line in standing {
+        if parts.iter().all(|part| part.name != line.part) {
+            parts.push(Part {
+                name: line.part.clone(),
+                lines: Vec::new(),
+            });
+        }
+    }
+    let changes = parts.into_iter().map(|Part { name, lines }| Change {
+        wanted: net(lines),
+        standing: standing.iter().filter(|line| line.part == name).collect(),
+        name,
+    });
+    changes
+        .filter(|change| !is_shown(&change.wanted, &change.standing, record.day))
+        .collect()
+}
+
+/// On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
+fn date_of_new_entry(record: &Record<'_>, standing: &[&StandingLine]) -> Date {
+    let same_day = standing.iter().find(|line| line.counts_on() == record.day);
+    same_day.map_or(record.entry_day.unwrap_or(record.day), |line| line.entry_date)
 }
 
 /// Whether these lines of a part stand already and count on this day.
@@ -248,37 +268,139 @@ pub(crate) async fn written_on(workspace_id: Uuid, day: Date) -> laravel::Result
     books.days(day, day)
 }
 
-/// A line of the entry that would take back what stands for a record.
-pub(crate) struct TakeBackLine {
-    /// The date of the entry that is taken back.
-    pub old_date: Date,
+/// A line of an entry that `show` would post.
+pub(crate) struct PlannedLine {
+    pub part: String,
+    /// Whether its entry takes an older one back.
+    pub takes_back: bool,
+    /// The date that the entry has while the books are open there.
+    pub own_date: Date,
     pub entry_date: Date,
     pub tax_day: Option<Date>,
     pub account_id: Uuid,
     pub amount: Decimal,
 }
 
-/// What `show` without parts posts for the record. It only reads, and refuses what `show` refuses.
-pub(crate) async fn take_back_lines(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<TakeBackLine>> {
+/// What `show` with these parts posts for the record. It only reads, and refuses what `show` refuses.
+pub(crate) async fn planned_lines(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    parts: Vec<Part>,
+) -> laravel::Result<Vec<PlannedLine>> {
     let books: Books = db::query!(
         "SELECT functional_currency, timezone, books_closed_through FROM workspaces WHERE id = {workspace_id}"
     )
     .select_one_as()
     .await?
     .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    let standing = read_standing_lines(workspace_id, record).await?;
     let mut lines = Vec::new();
-    for line in read_standing_lines(workspace_id, record).await? {
-        let (entry_date, tax_day) = books.days(line.entry_date, line.counts_on())?;
-        JournalService::assert_not_in_finalized_reconciliation(line.journal_id).await?;
-        lines.push(TakeBackLine {
-            old_date: line.entry_date,
+    for change in changed_parts(record, &standing, parts) {
+        for line in &change.standing {
+            let (entry_date, tax_day) = books.days(line.entry_date, line.counts_on())?;
+            JournalService::assert_not_in_finalized_reconciliation(line.journal_id).await?;
+            lines.push(PlannedLine {
+                part: change.name.clone(),
+                takes_back: true,
+                own_date: line.entry_date,
+                entry_date,
+                tax_day,
+                account_id: line.account_id,
+                amount: -&line.amount,
+            });
+        }
+        if change.wanted.is_empty() {
+            continue;
+        }
+        let own_date = date_of_new_entry(record, &change.standing);
+        let (entry_date, tax_day) = books.days(own_date, record.day)?;
+        lines.extend(change.wanted.into_iter().map(|line| PlannedLine {
+            part: change.name.clone(),
+            takes_back: false,
+            own_date,
             entry_date,
             tax_day,
             account_id: line.account_id,
-            amount: -line.amount,
-        });
+            amount: line.amount,
+        }));
     }
     Ok(lines)
+}
+
+/// What the books showed for the record before this receipt changed it. A part that the receipt did not change is as it
+/// stands.
+pub(crate) async fn parts_before(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    receipt_id: Uuid,
+) -> laravel::Result<Vec<Part>> {
+    #[derive(db::FromRow)]
+    struct OldLine {
+        part: String,
+        account_id: Uuid,
+        party_id: Option<Uuid>,
+        tax_code_id: Option<Uuid>,
+        location_id: Option<Uuid>,
+        amount: Decimal,
+    }
+    let (record_type, record_id) = (record.kind, record.id);
+    let changed: Vec<String> = db::query!(
+        "SELECT DISTINCT part FROM entry_sources
+         WHERE workspace_id = {workspace_id} AND receipt_id = {receipt_id} AND record_type = {record_type}
+           AND record_id = {record_id}"
+    )
+    .select_as()
+    .await?;
+    let old_lines: Vec<OldLine> = db::query!(
+        "SELECT source.part, jl.account_id, jl.party_id, jl.tax_code_id, jl.location_dimension_id AS location_id,
+                jl.debit - jl.credit AS amount
+         FROM entry_sources source
+         INNER JOIN journal_headers jh ON jh.workspace_id = source.workspace_id AND jh.id = source.journal_id
+         INNER JOIN journal_lines jl
+             ON jl.workspace_id = jh.workspace_id AND jl.journal_header_id = jh.reverses_journal_id
+         WHERE source.workspace_id = {workspace_id} AND source.receipt_id = {receipt_id}
+           AND source.record_type = {record_type} AND source.record_id = {record_id} AND source.takes_back
+         ORDER BY source.part, jl.journal_header_id, jl.line_number"
+    )
+    .select_as()
+    .await?;
+    let standing = read_standing_lines(workspace_id, record).await?;
+    let unchanged = standing.iter().filter(|line| !changed.contains(&line.part));
+    let lines = unchanged.map(|line| (line.part.clone(), line.line()));
+    let lines = lines.chain(old_lines.into_iter().map(|line| {
+        let OldLine {
+            part,
+            account_id,
+            party_id,
+            tax_code_id,
+            location_id,
+            amount,
+        } = line;
+        let line = DoorLine {
+            account_id,
+            party_id,
+            tax_code_id,
+            location_id,
+            amount,
+        };
+        (part, line)
+    }));
+    Ok(in_parts(lines))
+}
+
+/// Puts the lines with the same part together, in the order in which the parts come.
+pub(crate) fn in_parts(lines: impl IntoIterator<Item = (String, DoorLine)>) -> Vec<Part> {
+    let mut parts: Vec<Part> = Vec::new();
+    for (name, line) in lines {
+        match parts.iter_mut().find(|part| part.name == name) {
+            Some(part) => part.lines.push(line),
+            None => parts.push(Part {
+                name,
+                lines: vec![line],
+            }),
+        }
+    }
+    parts
 }
 
 /// The lines of the entries that stand for the record, entry by entry. It locks the entries, so that their bank matches

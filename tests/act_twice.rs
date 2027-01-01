@@ -604,9 +604,9 @@ async fn close_again(jen: &Business, mut closing: Value, asked: &Value) -> larav
     jen.balance("40100").await
 }
 
-const DAY_IS_SAVED: &str = "This day is saved. Take the day back, add the cost, and close it again.";
+const DAY_IS_SAVED: &str = "This day is saved. Fix the day to add this cost.";
 const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
-const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Take the day back first.";
+const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Fix the day to change it.";
 
 /// A change of the currency holds the places and then takes the row of the business, so nobody may hold that row before
 /// the places.
@@ -766,6 +766,56 @@ async fn first_numbers_and_closing_at_the_same_moment(_app: Application) -> lara
                 );
                 assert_eq!(jen.balance("40100").await?, Decimal::from(-3_760));
             }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// The body of a fix of January 18, as somebody saw it.
+async fn seen_fix(jen: &Business, key: &str, shop_id: Uuid, changes: Value) -> Value {
+    let fix = with(json!({ "shop": shop_id, "day": "2027-01-18" }), changes);
+    jen.seen("day.fix", key, fix).await
+}
+
+#[laravel::test]
+async fn two_fixes_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let evening = evening_without_ice(&jen, shop_id).await?;
+        jen.done("day.close", "day-key-1", evening, json!({})).await?;
+        let one = seen_fix(&jen, "fix-key-1", shop_id, json!({ "i_took": "400" })).await;
+        let other = seen_fix(&jen, "fix-key-2", shop_id, json!({ "drawer_now": "3,370" })).await;
+        let (saved, asked) = one_after_the_other(&jen, &mut third, one, other.clone()).await?;
+        assert_eq!(saved["answer"], "done", "{saved}");
+        // The second one sees the first fix, and both count.
+        assert_eq!(close_again(&jen, other, &asked).await?, Decimal::from(-3_960));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_fix_and_an_undo_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for undo_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+            let taken_back = jen
+                .seen("undo", &day, undo_body(&day, json!({}))["blanks"].clone())
+                .await;
+            let fix = seen_fix(&jen, "fix-key-1", shop_id, json!({ "i_took": "400" })).await;
+            let (first, second, why, sold) = if undo_is_first {
+                let why = "This day is not saved yet, so there is nothing to fix.";
+                (taken_back, fix, why, 0)
+            } else {
+                let why = "Something newer changed this day. Take that back first.";
+                (fix, taken_back, why, -3_860)
+            };
+            let (saved, refused) = one_after_the_other(&jen, &mut third, first, second).await?;
+            assert_eq!(saved["answer"], "done", "{saved}");
+            assert_eq!((&refused["answer"], &refused["why"]), (&json!("refused"), &json!(why)));
+            assert_eq!(jen.balance("40100").await?, Decimal::from(sold));
             Ok(())
         })
         .await?;

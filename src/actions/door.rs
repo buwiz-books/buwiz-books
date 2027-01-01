@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 
 use super::cost_save::CostSave;
 use super::day_close::DayClose;
+use super::day_fix::DayFix;
+use super::day_rest::DayRest;
+use super::day_show;
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
@@ -69,6 +72,11 @@ pub(crate) enum Answer {
         shown: Value,
         seen_hash: String,
     },
+    /// What an action that only shows was asked for.
+    Shown {
+        #[serde(flatten)]
+        shown: Value,
+    },
     Done {
         receipt: Receipt,
     },
@@ -90,7 +98,17 @@ pub(crate) enum Answer {
         /// What is saved under the same key.
         #[serde(skip_serializing_if = "Option::is_none")]
         receipt: Option<Receipt>,
+        /// The saved day that takes this change as a fix.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fix_day: Option<DayToFix>,
     },
+}
+
+/// What a page needs to offer "Fix the day".
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DayToFix {
+    pub shop: Uuid,
+    pub day: Date,
 }
 
 impl fmt::Display for Answer {
@@ -106,6 +124,14 @@ impl Answer {
         Self::Question { question }.into()
     }
 
+    pub fn refused(why: String) -> Self {
+        Self::Refused {
+            why,
+            receipt: None,
+            fix_day: None,
+        }
+    }
+
     pub fn needs(name: &'static str, why: impl Into<String>) -> laravel::Error {
         let blanks = vec![NeedsBlank::new(name, why)];
         Self::NeedsBlank { blanks }.into()
@@ -113,7 +139,7 @@ impl Answer {
 
     fn or_roll_back(self) -> laravel::Result<Self> {
         match self {
-            Self::Done { .. } => Ok(self),
+            Self::Done { .. } | Self::Shown { .. } => Ok(self),
             Self::Ready { .. }
             | Self::AlreadyDone { .. }
             | Self::AlreadyTakenBack { .. }
@@ -227,12 +253,18 @@ pub(crate) async fn knock(
     }
 
     let answer = with_workspace_context(workspace_id, Some(actor_user_id), role, async move |_| {
+        // On the heap, because each action has a large future of its own.
         let answer = match action {
-            Action::ShopSave => open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act).await,
-            Action::CostSave => open::<CostSave>(workspace_id, actor_user_id, role, listed, &act).await,
-            Action::StartNumbers => open::<StartNumbers>(workspace_id, actor_user_id, role, listed, &act).await,
-            Action::DayClose => open::<DayClose>(workspace_id, actor_user_id, role, listed, &act).await,
-            Action::Undo => open::<Undo>(workspace_id, actor_user_id, role, listed, &act).await,
+            Action::ShopSave => Box::pin(open::<ShopSave>(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::CostSave => Box::pin(open::<CostSave>(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::StartNumbers => {
+                Box::pin(open::<StartNumbers>(workspace_id, actor_user_id, role, listed, &act)).await
+            }
+            Action::DayClose => Box::pin(open::<DayClose>(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::DayFix => Box::pin(open::<DayFix>(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::DayRest => Box::pin(open::<DayRest>(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::DayShow => Box::pin(show_day(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::Undo => Box::pin(open::<Undo>(workspace_id, actor_user_id, role, listed, &act)).await,
         };
         answer?.or_roll_back()
     })
@@ -249,7 +281,7 @@ pub(crate) async fn knock(
         return Err(error);
     }
     // The transaction is rolled back, so a refusal in the middle of the work leaves nothing either.
-    refusal_message(error).map(|why| Answer::Refused { why, receipt: None })
+    refusal_message(error).map(Answer::refused)
 }
 
 /// Why nothing new is saved on a day in a closed month.
@@ -265,6 +297,43 @@ pub(crate) fn write_this_today(closed: Date, today: Date, tax_day: Option<Date>)
     )
 }
 
+/// Decided: an action that only shows does not use its key and leaves no receipt, and every member may ask, also while a move from
+/// another program holds up the saves. The price is that the door has a second, shorter way through.
+async fn show_day(
+    workspace_id: Uuid,
+    actor_user_id: i64,
+    role: WorkspaceRole,
+    listed: &'static Listed,
+    act: &Act,
+) -> laravel::Result<Answer> {
+    assert_may(workspace_id, actor_user_id, role, listed).await?;
+    let blanks = match Blanks::fill(listed.blanks, &act.blanks) {
+        Ok(blanks) => blanks,
+        Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
+    };
+    let shown = day_show::show(workspace_id, &blanks).await?;
+    Ok(Answer::Shown { shown })
+}
+
+/// Holds the role of the member until the transaction ends.
+async fn assert_may(
+    workspace_id: Uuid,
+    actor_user_id: i64,
+    role: WorkspaceRole,
+    listed: &Listed,
+) -> laravel::Result<()> {
+    if let Err(error) = WorkspaceMember::hold_role(workspace_id, actor_user_id, role).await {
+        if error.is::<DatabaseError>() {
+            return Err(error);
+        }
+        laravel::abort!(403, "{error}");
+    }
+    if !listed.who.includes(role) {
+        laravel::abort!(403, "Your role can not do this: {}", listed.words);
+    }
+    Ok(())
+}
+
 async fn open<W: Work>(
     workspace_id: Uuid,
     actor_user_id: i64,
@@ -276,16 +345,7 @@ async fn open<W: Work>(
     // it gives the same answer as a save. The price is that it waits while a move from another program changes its state,
     // or while the role of this member changes.
     assert_operational_write_allowed(workspace_id).await?;
-    if let Err(error) = WorkspaceMember::hold_role(workspace_id, actor_user_id, role).await {
-        if error.is::<DatabaseError>() {
-            return Err(error);
-        }
-        laravel::abort!(403, "{error}");
-    }
-
-    if !listed.who.includes(role) {
-        laravel::abort!(403, "Your role can not do this: {}", listed.words);
-    }
+    assert_may(workspace_id, actor_user_id, role, listed).await?;
 
     let blanks = match Blanks::fill(listed.blanks, &act.blanks) {
         Ok(blanks) => blanks,
@@ -316,6 +376,7 @@ async fn open<W: Work>(
             Answer::Refused {
                 why: "This was saved before, with other values. Nothing was changed.".into(),
                 receipt: Some(receipt),
+                fix_day: None,
             }
         } else if receipt.is_taken_back {
             Answer::AlreadyTakenBack { receipt }
@@ -341,8 +402,7 @@ async fn open<W: Work>(
         if let Some(closed) = PeriodCloseService::closed_through(workspace_id).await?
             && day <= closed
         {
-            let why = closed_month(closed);
-            return Ok(Answer::Refused { why, receipt: None });
+            return Ok(Answer::refused(closed_month(closed)));
         }
     }
 

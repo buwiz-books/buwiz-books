@@ -1,0 +1,834 @@
+//! "Fix the day", "We were closed", and one day in simple numbers.
+
+use laravel::db;
+use laravel::numeric::Decimal;
+use laravel::str::Uuid;
+use laravel::testing::prelude::*;
+use report_snapshot::{ReportSnapshot, amount};
+use serde_json::{Value, json};
+use shop::{Business, with};
+
+#[path = "support/evening.rs"]
+mod evening;
+#[path = "support/report_snapshot.rs"]
+mod report_snapshot;
+#[path = "support/shop.rs"]
+mod shop;
+#[path = "support/undo.rs"]
+mod undo;
+
+const DRAWER: &str = "10100";
+const BOX: &str = "10110";
+const GCASH: &str = "10120";
+const OWED_TO_US: &str = "11000";
+const CAPITAL: &str = "30100";
+const SOLD: &str = "40100";
+const COST_OF_FOOD: &str = "50100";
+const COSTS: &str = "60100";
+
+const MONDAY: &str = "2027-01-18";
+const NEWER_DAY: &str = "Something newer changed this day. Take that back first.";
+const NOTHING_IS_DIFFERENT: &str = "Nothing is different. The day stays as it is saved.";
+
+/// The Carinderia after its evening of January 18, with the receipt of the closing.
+async fn closed(app: &Application) -> laravel::Result<(Business, Uuid, String)> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(app, "carinderia").await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let receipt = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    Ok((jen, shop_id, receipt))
+}
+
+fn of_monday(shop_id: Uuid, changes: Value) -> Value {
+    with(json!({ "shop": shop_id, "day": MONDAY }), changes)
+}
+
+/// What `day.show` says about a day. It writes nothing.
+async fn show(jen: &Business, shop_id: Uuid, day: &str) -> laravel::Result<Value> {
+    let before = jen.everything().await?;
+    let body = json!({
+        "action": "day.show", "version": 1, "repeat_key": "show-key-1", "save": false,
+        "blanks": { "shop": shop_id, "day": day },
+    });
+    let shown = jen.knock(&jen.owner, body).await;
+    shown.assert_status(200);
+    let shown = shown.json();
+    assert_eq!(shown["answer"], "shown", "{shown}");
+    assert_eq!(jen.everything().await?, before);
+    Ok(shown)
+}
+
+/// The ID of the line with these words, or of this person.
+fn line(shown: &Value, list: &str, name: &str) -> Value {
+    let mut lines = shown["numbers"][list].as_array().expect("lines").iter();
+    let line = lines.find(|line| line["what"] == name || line["person"]["name"] == name);
+    line.unwrap_or_else(|| panic!("no {name} in {shown}"))["line"].clone()
+}
+
+/// What the answer of the door says to the person.
+fn said(answer: &Value) -> &str {
+    let words = answer.get("why").or(answer.get("words"));
+    let words = words.or(answer.get("blanks").and_then(|blanks| blanks[0].get("why")));
+    words.and_then(Value::as_str).unwrap_or("")
+}
+
+/// Looks at a fix, and gives the card.
+async fn card(jen: &Business, blanks: &Value, answers: Value) -> Value {
+    let body = json!({
+        "action": "day.fix", "version": 1, "repeat_key": "look-key-1", "save": false, "blanks": blanks,
+        "answers": answers,
+    });
+    jen.knock(&jen.owner, body).await.json()
+}
+
+fn debits(lines: &Value) -> Decimal {
+    let lines = lines.as_array().expect("lines").iter();
+    lines
+        .filter(|line| line["side"] == "debit")
+        .map(|line| amount(&line["amount"]))
+        .sum()
+}
+
+/// Every account with what it holds.
+async fn accounts(jen: &Business) -> laravel::Result<Vec<(String, Decimal)>> {
+    let id = jen.id;
+    db::query!(
+        "SELECT a.account_number, SUM(l.debit - l.credit) FROM journal_lines l
+         JOIN accounts a ON a.id = l.account_id
+         WHERE l.workspace_id = {id}
+         GROUP BY a.account_number
+         HAVING SUM(l.debit - l.credit) <> 0
+         ORDER BY 1"
+    )
+    .select_as()
+    .await
+}
+
+async fn undone(jen: &Business, receipt: &str) -> laravel::Result<()> {
+    let answer = jen.undo(receipt, json!({})).await?;
+    assert_eq!(answer["answer"], "done", "{answer}");
+    jen.assert_the_evenings_fit().await
+}
+
+#[laravel::test]
+async fn the_market_was_1400(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let market = line(&show(&jen, shop_id, MONDAY).await?, "costs", "Market");
+    let fix = of_monday(shop_id, json!({ "paid_out": [{ "line": market, "amount": "1,400" }] }));
+    let look = card(&jen, &fix, json!({})).await;
+    assert_eq!(look["answer"], "ready", "{look}");
+    for (number, was, will_be) in [
+        ("sold", "3850", "3750"),
+        ("paid_out", "2090", "1990"),
+        ("drawer_now", "3270", "3270"),
+    ] {
+        assert_eq!(
+            (&look["was"][number], &look["will_be"][number]),
+            (&json!(was), &json!(will_be))
+        );
+    }
+    assert_eq!(debits(&look["takes_back"]), Decimal::from(3_850 + 2_090));
+    assert_eq!(debits(&look["lines"]), Decimal::from(3_750 + 1_990));
+
+    let [entries, _, _, receipts, ..] = jen.everything().await?;
+    jen.done("day.fix", "fix-key-1", fix, json!({})).await?;
+    let [entries_now, _, _, receipts_now, ..] = jen.everything().await?;
+    assert_eq!((entries_now - entries, receipts_now - receipts), (4, 1));
+    assert_eq!(
+        jen.balances([SOLD, COST_OF_FOOD, DRAWER, BOX]).await?,
+        [-3_750, 1_400, 2_700, 6_400]
+    );
+    let id = jen.id;
+    let states: Vec<(String, i32)> =
+        db::query!("SELECT state, rev FROM sales WHERE workspace_id = {id} AND kind = 'day_total' ORDER BY rev")
+            .select_as()
+            .await?;
+    assert_eq!(states, [("replaced".to_string(), 1), ("counted".to_string(), 2)]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_sale_after_the_total(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let plate = |is_inside| of_monday(shop_id, json!({ "sale_after": "120", "is_inside": is_inside }));
+    let inside = jen.press("day.fix", "fix-key-1", plate(true), json!({})).await?;
+    assert_eq!(
+        (&inside["answer"], said(&inside)),
+        (&json!("refused"), NOTHING_IS_DIFFERENT)
+    );
+
+    let [entries, ..] = jen.everything().await?;
+    jen.done("day.fix", "fix-key-2", plate(false), json!({})).await?;
+    let shown = show(&jen, shop_id, MONDAY).await?;
+    for (number, expected) in [
+        ("drawer_now", "3390"),
+        ("stays_for_tomorrow", "2820"),
+        ("sold", "3970"),
+        ("to_box", "570"),
+    ] {
+        assert_eq!(shown["numbers"][number], expected, "{number}");
+    }
+    assert_eq!(jen.everything().await?[0] - entries, 2);
+    assert_eq!(jen.balances([DRAWER, BOX, SOLD]).await?, [2_820, 6_400, -3_970]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_morning_ice_was_100(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let ice_receipt = jen
+        .done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let mut evening = jen.evening_of_the_carinderia(shop_id).await?;
+    evening["paid_out"].as_array_mut().expect("lines").pop();
+    let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let before = accounts(&jen).await?;
+
+    let shown = show(&jen, shop_id, MONDAY).await?;
+    let ice = line(&shown, "costs", "Ice");
+    let elsewhere = json!({ "paid_out": [{ "line": ice, "from": jen.place(BOX).await? }] });
+    let refused = jen
+        .press("day.fix", "fix-key-1", of_monday(shop_id, elsewhere), json!({}))
+        .await?;
+    assert_eq!(refused["answer"], "refused", "{refused}");
+
+    let fix_ice = |amount: &str| of_monday(shop_id, json!({ "paid_out": [{ "line": ice, "amount": amount }] }));
+    let fix = jen.done("day.fix", "fix-key-2", fix_ice("100"), json!({})).await?;
+    assert_eq!(jen.balances([COSTS, SOLD, DRAWER]).await?, [100, -3_860, 2_700]);
+    // It is the same row, in its next version.
+    let id = jen.id;
+    let costs: Vec<(Decimal, i32, String)> =
+        db::query!("SELECT total, rev, state FROM costs WHERE workspace_id = {id} AND what = 'Ice'")
+            .select_as()
+            .await?;
+    assert_eq!(costs, [(Decimal::from(100), 2, "counted".to_string())]);
+    let refused = jen.undo(&ice_receipt, json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "Something newer changed this cost. Take that back first."
+    );
+
+    undone(&jen, &fix).await?;
+    assert_eq!(accounts(&jen).await?, before);
+    assert_eq!(show(&jen, shop_id, MONDAY).await?["numbers"], shown["numbers"]);
+
+    // The ice was never bought.
+    let fix = jen.done("day.fix", "fix-key-3", fix_ice("0"), json!({})).await?;
+    assert_eq!(jen.balances([COSTS, SOLD, DRAWER]).await?, [0, -3_760, 2_700]);
+    undone(&jen, &fix).await?;
+    assert_eq!(accounts(&jen).await?, before);
+
+    // After the last Undo the older receipts can be taken back again.
+    undone(&jen, &day).await?;
+    undone(&jen, &ice_receipt).await?;
+    assert_eq!(jen.balances([COSTS, SOLD, DRAWER]).await?, [0, 0, 2_700]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn undo_of_a_fix_brings_back_the_day_before_it(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, day) = closed(&app).await?;
+    let (before, shown) = (accounts(&jen).await?, show(&jen, shop_id, MONDAY).await?);
+    assert_eq!(shown["numbers"]["sold"], "3850");
+    let market = line(&shown, "costs", "Market");
+    let fix = |amount: &str| of_monday(shop_id, json!({ "paid_out": [{ "line": market, "amount": amount }] }));
+    let first = jen.done("day.fix", "fix-key-1", fix("1,400"), json!({})).await?;
+    let (after_first, shown_first) = (accounts(&jen).await?, show(&jen, shop_id, MONDAY).await?);
+    let second = of_monday(shop_id, json!({ "drawer_now": "3,300", "i_took": "350" }));
+    let second = jen.done("day.fix", "fix-key-2", second, json!({})).await?;
+    for older in [&first, &day] {
+        let refused = jen.undo(older, json!({})).await?;
+        assert_eq!((&refused["answer"], said(&refused)), (&json!("refused"), NEWER_DAY));
+    }
+
+    undone(&jen, &second).await?;
+    assert_eq!(accounts(&jen).await?, after_first);
+    assert_eq!(show(&jen, shop_id, MONDAY).await?, shown_first);
+    undone(&jen, &first).await?;
+    assert_eq!(accounts(&jen).await?, before);
+    assert_eq!(show(&jen, shop_id, MONDAY).await?, shown);
+    undone(&jen, &day).await?;
+    assert_eq!(jen.balances([DRAWER, SOLD, OWED_TO_US]).await?, [2_700, 0, 795]);
+    Ok(())
+}
+
+/// Each change runs the whole evening again, and its Undo brings every account and every number back.
+#[laravel::test]
+async fn every_line_can_be_fixed(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let (before, shown) = (accounts(&jen).await?, show(&jen, shop_id, MONDAY).await?);
+    let (helper, ice) = (line(&shown, "costs", "Helper"), line(&shown, "costs", "Ice"));
+    let (dodong, tess) = (
+        line(&shown, "not_paid", "Dodong"),
+        line(&shown, "old_debts_paid", "Tess"),
+    );
+    let gcash = jen.place(GCASH).await?;
+    let owed = json!({ "owed_before": { "romy": true } });
+    let table = [
+        (
+            json!({ "drawer_now": "3,370" }),
+            json!({}),
+            [3_950, 2_700, 6_500, 14_669, 905],
+        ),
+        (
+            json!({ "stays_for_tomorrow": "2,000" }),
+            json!({}),
+            [3_850, 2_000, 7_100, 14_669, 905],
+        ),
+        (
+            json!({ "i_took": "400" }),
+            json!({}),
+            [3_950, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "said_total": "3,800" }),
+            json!({}),
+            [3_800, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "wallet_in": [{ "place": gcash, "amount": "880" }] }),
+            json!({}),
+            [3_950, 2_700, 6_400, 14_769, 905],
+        ),
+        (
+            json!({ "paid_out": [{ "line": helper, "amount": "0" }] }),
+            json!({}),
+            [3_350, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "paid_out": [{ "line": ice, "from": gcash }] }),
+            json!({}),
+            [3_760, 2_700, 6_400, 14_579, 905],
+        ),
+        (
+            json!({ "paid_out": [{ "what": "Rice", "amount": "60" }] }),
+            json!({}),
+            [3_910, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "not_paid": [{ "line": dodong, "amount": "0" }] }),
+            json!({}),
+            [3_590, 2_700, 6_400, 14_669, 645],
+        ),
+        (
+            json!({ "not_paid": [{ "line": dodong, "person": "Lito" }] }),
+            json!({}),
+            [3_850, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "old_debts_paid": [{ "line": tess, "amount": "100" }] }),
+            json!({}),
+            [3_900, 2_700, 6_400, 14_669, 955],
+        ),
+        (
+            json!({ "old_debts_paid": [{ "person": "Romy", "amount": "150" }] }),
+            owed,
+            [3_700, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "money_in_no_sale": [{ "why": "owner_put", "amount": "200" }] }),
+            json!({}),
+            [3_650, 2_700, 6_400, 14_669, 905],
+        ),
+        (
+            json!({ "money_in_no_sale": [{ "why": "deposit", "person": "Lito", "amount": "200", "place": gcash }] }),
+            json!({}),
+            [3_650, 2_700, 6_400, 14_669, 905],
+        ),
+    ];
+    for (position, (changes, answers, [sold, drawer, at_home, wallet, owed])) in table.into_iter().enumerate() {
+        let key = format!("fix-key-{position}");
+        let fix = jen
+            .done("day.fix", &key, of_monday(shop_id, changes.clone()), answers)
+            .await?;
+        assert_eq!(
+            jen.balances([SOLD, DRAWER, BOX, GCASH, OWED_TO_US]).await?,
+            [-sold, drawer, at_home, wallet, owed],
+            "{changes}"
+        );
+        undone(&jen, &fix).await?;
+        assert_eq!(accounts(&jen).await?, before, "{changes}");
+        assert_eq!(show(&jen, shop_id, MONDAY).await?, shown, "{changes}");
+    }
+    Ok(())
+}
+
+/// A debt from before that a fix leaves alone keeps its row, and one that changes is written again.
+#[laravel::test]
+async fn a_debt_from_before_is_fixed_with_its_payment(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let romy = json!({ "old_debts_paid": [{ "person": "Romy", "amount": "150" }] });
+    let evening = with(jen.evening_of_the_carinderia(shop_id).await?, romy);
+    jen.done(
+        "day.close",
+        "day-key-1",
+        evening,
+        json!({ "owed_before": { "romy": true } }),
+    )
+    .await?;
+    let (before, shown) = (accounts(&jen).await?, show(&jen, shop_id, MONDAY).await?);
+    let capital = jen.balances([CAPITAL]).await?[0];
+    let (romy, market) = (line(&shown, "old_debts_paid", "Romy"), line(&shown, "costs", "Market"));
+    let id = jen.id;
+    for (changes, sold, owner, debts) in [
+        (
+            json!({ "paid_out": [{ "line": market, "amount": "1,400" }] }),
+            3_750,
+            0,
+            1,
+        ),
+        (
+            json!({ "old_debts_paid": [{ "line": romy, "amount": "200" }] }),
+            3_800,
+            -50,
+            2,
+        ),
+        (
+            json!({ "old_debts_paid": [{ "line": romy, "amount": "0" }] }),
+            4_000,
+            150,
+            3,
+        ),
+    ] {
+        let key = format!("fix-key-{debts}");
+        let fix = jen
+            .done("day.fix", &key, of_monday(shop_id, changes.clone()), json!({}))
+            .await?;
+        assert_eq!(
+            jen.balances([SOLD, CAPITAL, OWED_TO_US]).await?,
+            [-sold, capital + owner, 1_055],
+            "{changes}"
+        );
+        undone(&jen, &fix).await?;
+        assert_eq!(accounts(&jen).await?, before, "{changes}");
+        assert_eq!(show(&jen, shop_id, MONDAY).await?, shown, "{changes}");
+        let counted: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM sales
+             WHERE workspace_id = {id} AND kind = 'old_debt' AND shop_day_id IS NOT NULL AND state = 'counted'"
+        )
+        .scalar()
+        .await?;
+        assert_eq!(counted, Some(1), "{changes}");
+    }
+    Ok(())
+}
+
+/// Rule 1 of the table "What day.fix answers" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn a_fix_with_later_days_leaves_the_drawer(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let stays = json!({ "stays_for_tomorrow": "2,600" });
+    let moved = jen
+        .done("day.fix", "fix-key-1", of_monday(shop_id, stays), json!({}))
+        .await?;
+    let tuesday = json!({ "shop": shop_id, "day": "2027-01-19", "drawer_now": "2,600" });
+    let tuesday = jen.done("day.close", "day-key-2", tuesday, json!({})).await?;
+    let open = "This changes what stays in the drawer, and later days are saved. Take the later days back first, the last one \
+                first: 2027-01-19.";
+    let in_closed_books = "This changes what stays in the drawer, and later days are saved. The books are closed until \
+                           2027-01-19. Open them first, then take the later days back, the last one first: 2027-01-19.";
+    let market = line(&show(&jen, shop_id, MONDAY).await?, "costs", "Market");
+    for (position, (changes, closed_until, why)) in [
+        (json!({ "stays_for_tomorrow": "2,500" }), "2026-12-31", open),
+        (json!({ "sale_after": "120", "is_inside": false }), "2026-12-31", open),
+        (json!({ "stays_for_tomorrow": "2,500" }), "2027-01-19", in_closed_books),
+        (json!({ "drawer_now": "3,300" }), "2026-12-31", ""),
+        (
+            json!({ "paid_out": [{ "line": market, "amount": "1,450" }] }),
+            "2026-12-31",
+            "",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        jen.closed_until(closed_until).await?;
+        let key = format!("later-key-{position}");
+        let answer = jen
+            .press("day.fix", &key, of_monday(shop_id, changes.clone()), json!({}))
+            .await?;
+        assert_eq!(said(&answer), why, "{changes}");
+        if why.is_empty() {
+            let receipt = answer["receipt"]["id"].as_str().expect("a receipt");
+            undone(&jen, receipt).await?;
+        }
+    }
+    assert_eq!(said(&jen.undo(&moved, json!({})).await?), open);
+    undone(&jen, &tuesday).await?;
+    undone(&jen, &moved).await?;
+    assert_eq!(jen.balances([DRAWER, BOX]).await?, [2_700, 6_400]);
+    Ok(())
+}
+
+/// The rows of "What day.fix answers" that write nothing.
+#[laravel::test]
+async fn a_fix_that_can_not_be_writes_nothing(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let shown = show(&jen, shop_id, MONDAY).await?;
+    let (market, dodong) = (line(&shown, "costs", "Market"), line(&shown, "not_paid", "Dodong"));
+    let gcash = jen.place(GCASH).await?;
+    for (position, (changes, answer, why)) in [
+        (json!({}), "refused", NOTHING_IS_DIFFERENT),
+        (json!({ "drawer_now": "3,270" }), "refused", NOTHING_IS_DIFFERENT),
+        (json!({ "paid_out": [{ "line": market, "amount": "1,500" }] }), "refused", NOTHING_IS_DIFFERENT),
+        (json!({ "day": "2027-01-19" }), "refused", "This day is not saved yet, so there is nothing to fix."),
+        (
+            json!({ "not_paid": [{ "line": market, "amount": "10" }] }),
+            "refused",
+            "This line is not in the saved day any more. Look at the day again.",
+        ),
+        (
+            json!({ "not_paid": [{ "line": dodong, "amount": "10" }, { "line": dodong, "amount": "20" }] }),
+            "needs_blank",
+            "Write each line once.",
+        ),
+        (json!({ "paid_out": [{ "what": "Rice" }] }), "needs_blank", "A new line needs all its blanks."),
+        (
+            json!({ "paid_out": [{ "what": "Rice", "amount": "0" }] }),
+            "needs_blank",
+            "Write an amount above zero, or leave the line out.",
+        ),
+        (
+            json!({ "wallet_in": [{ "place": gcash, "amount": "1" }, { "place": gcash, "amount": "2" }] }),
+            "needs_blank",
+            "Write each place once.",
+        ),
+        (json!({ "sale_after": "120" }), "needs_blank", "Is this sale in the total already?"),
+        (
+            json!({ "sale_after": "120", "is_inside": false, "drawer_now": "3,390" }),
+            "needs_blank",
+            "Write the sale or the new numbers, not both.",
+        ),
+        (
+            json!({ "money_in_no_sale": [{ "why": "deposit", "amount": "10" }] }),
+            "needs_blank",
+            "Name the person for a deposit and for borrowed money, and nobody for money of the owner.",
+        ),
+        (
+            json!({ "paid_out": [{ "what": "ice", "amount": "90" }] }),
+            "question",
+            "ice 90 is saved for 2027-01-18 already. Is this another one? If not, leave it out.",
+        ),
+        (
+            json!({ "old_debts_paid": [{ "person": "Dodong", "amount": "10" }] }),
+            "refused",
+            "Dodong is in 'not paid' and in 'paid an old debt' today. What they bought and paid today is a normal sale. \
+             Write only what they still owe, or only what they paid of their old debt.",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fix-key-{position}");
+        let given = jen
+            .press("day.fix", &key, of_monday(shop_id, changes.clone()), json!({}))
+            .await?;
+        assert_eq!((given["answer"].as_str(), said(&given)), (Some(answer), why), "{changes}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_debt_that_was_paid_later_stays(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let dodong = line(&show(&jen, shop_id, MONDAY).await?, "not_paid", "Dodong");
+    let tuesday = json!({
+        "shop": shop_id, "day": "2027-01-19", "drawer_now": "2,960",
+        "old_debts_paid": [{ "person": "Dodong", "amount": "260" }],
+    });
+    jen.done("day.close", "day-key-2", tuesday, json!({})).await?;
+    let less = json!({ "not_paid": [{ "line": dodong, "amount": "200" }] });
+    let refused = jen
+        .press("day.fix", "fix-key-1", of_monday(shop_id, less), json!({}))
+        .await?;
+    assert_eq!(
+        said(&refused),
+        "Dodong paid this debt already. Take back the day of the payment first."
+    );
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cost_of_a_saved_day_points_to_the_fix(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let ice = jen
+        .done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    jen.done("day.close", "day-key-1", evening, json!({ "another_one": true }))
+        .await?;
+    let late = with(jen.ice(shop_id).await?, json!({ "what": "Rice" }));
+    let late = jen.press("cost.save", "rice-key-1", late, json!({})).await?;
+    for refused in [late, jen.undo(&ice, json!({})).await?] {
+        assert_eq!(refused["answer"], "refused", "{refused}");
+        assert_eq!(refused["fix_day"], json!({ "shop": shop_id, "day": MONDAY }));
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_fix_in_a_closed_month_keeps_the_tax_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
+    jen.today_is(MONDAY)?;
+    let id = jen.id;
+    db::query!("UPDATE workspaces SET tax_id = '123-456-789-00000', country_code = 'PH' WHERE id = {id}")
+        .update()
+        .await?;
+    let december = with(
+        jen.evening_of_the_carinderia(shop_id).await?,
+        json!({ "day": "2026-12-31", "drawer_start": "2,700", "drawer_now": "3,120", "old_debts_paid": [] }),
+    );
+    jen.done("day.close", "day-key-1", december, json!({})).await?;
+    jen.closed_until("2026-12-31").await?;
+    let bases = async || {
+        let mut bases = Vec::new();
+        for [from, to] in [["2026-10-01", "2026-12-31"], ["2027-01-01", "2027-03-31"]] {
+            let report = ReportSnapshot::read(id, jen.owner.id as i64, from, to).await?;
+            let sources = report.tax_summary["income_sources"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            bases.push(
+                sources
+                    .iter()
+                    .map(|source| amount(&source["gross_amount"]))
+                    .sum::<Decimal>(),
+            );
+        }
+        Ok::<_, laravel::Error>(bases)
+    };
+    assert_eq!(bases().await?, [3_850, 0].map(Decimal::from));
+    let before = accounts(&jen).await?;
+
+    let fix = json!({ "shop": shop_id, "day": "2026-12-31", "drawer_now": "3,220" });
+    let same = with(fix.clone(), json!({ "drawer_now": "3,120" }));
+    assert_eq!(
+        said(&jen.press("day.fix", "fix-key-0", same, json!({})).await?),
+        NOTHING_IS_DIFFERENT
+    );
+    let asked = jen.press("day.fix", "fix-key-1", fix.clone(), json!({})).await?;
+    let question = "The books are closed until 2026-12-31. Write this today, 2027-01-18? It still counts for tax on \
+                    2026-12-31.";
+    assert_eq!((&asked["answer"], said(&asked)), (&json!("question"), question));
+    let receipt = jen
+        .done("day.fix", "fix-key-1", fix, json!({ "write_today": true }))
+        .await?;
+    assert_eq!(bases().await?, [3_950, 0].map(Decimal::from));
+    let entries: Vec<(bool, Decimal, String, String)> = db::query!(
+        "SELECT e.takes_back, SUM(l.credit), h.entry_date::text, h.tax_day::text FROM entry_sources e
+         JOIN journal_headers h ON h.id = e.journal_id
+         JOIN journal_lines l ON l.journal_header_id = h.id
+         WHERE e.workspace_id = {id} AND e.receipt_id = {receipt}::text::uuid
+         GROUP BY e.id, e.takes_back, h.entry_date, h.tax_day
+         ORDER BY e.takes_back DESC, 2 DESC"
+    )
+    .select_as()
+    .await?;
+    let on_monday = |takes_back, amount: i64| {
+        (
+            takes_back,
+            Decimal::from(amount),
+            MONDAY.to_string(),
+            "2026-12-31".to_string(),
+        )
+    };
+    // The box gets 100 more too.
+    assert_eq!(
+        entries,
+        [
+            on_monday(true, 3_850),
+            on_monday(true, 420),
+            on_monday(false, 3_950),
+            on_monday(false, 520)
+        ]
+    );
+
+    // The entries of the fix are in the open month, so its Undo asks nothing.
+    undone(&jen, &receipt).await?;
+    assert_eq!(accounts(&jen).await?, before);
+    assert_eq!(bases().await?, [3_850, 0].map(Decimal::from));
+
+    // The entries of this one are in the month that is closed after it.
+    jen.closed_until("2026-11-30").await?;
+    let rice = json!({
+        "shop": shop_id, "day": "2026-12-31", "paid_out": [{ "what": "Rice", "amount": "60" }],
+    });
+    let in_december = jen.done("day.fix", "fix-key-2", rice, json!({})).await?;
+    jen.closed_until("2026-12-31").await?;
+    let asked = jen.undo(&in_december, json!({})).await?;
+    assert_eq!(asked["answer"], "question", "{asked}");
+    let done = jen.undo(&in_december, json!({ "write_today": true })).await?;
+    assert_eq!(done["answer"], "done", "{done}");
+    jen.assert_the_evenings_fit().await?;
+    assert_eq!(accounts(&jen).await?, before);
+    Ok(())
+}
+
+async fn state_of(jen: &Business, day: &str) -> laravel::Result<Option<String>> {
+    let id = jen.id;
+    db::query!("SELECT state FROM shop_days WHERE workspace_id = {id} AND day = {day}::text::date")
+        .scalar()
+        .await
+}
+
+fn rest(shop_id: Uuid, day: &str, how_often: &str) -> Value {
+    json!({ "shop": shop_id, "day": day, "how_often": how_often })
+}
+
+#[laravel::test]
+async fn we_were_closed_today(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let [entries, ..] = jen.everything().await?;
+    let receipt = jen
+        .done("day.rest", "rest-key-1", rest(shop_id, MONDAY, "once"), json!({}))
+        .await?;
+    assert_eq!(jen.everything().await?[0], entries);
+    assert_eq!(show(&jen, shop_id, MONDAY).await?["state"], "rest");
+    let again = jen
+        .press("day.rest", "rest-key-2", rest(shop_id, MONDAY, "once"), json!({}))
+        .await?;
+    assert_eq!(said(&again), "2027-01-18 is a rest day already.");
+    let refused = jen.undo(&receipt, json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "A rest day is not taken back. Close the day, or change the open days of the shop."
+    );
+
+    // A cost of that day makes it an open day again, and a closing wins over a rest day.
+    jen.done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    assert_eq!(state_of(&jen, MONDAY).await?.as_deref(), Some("open"));
+    let tuesday = "2027-01-19";
+    jen.done("day.rest", "rest-key-3", rest(shop_id, tuesday, "once"), json!({}))
+        .await?;
+    let closing = json!({ "shop": shop_id, "day": tuesday, "drawer_now": "2,610" });
+    jen.done("day.close", "day-key-1", closing, json!({})).await?;
+    assert_eq!(state_of(&jen, tuesday).await?.as_deref(), Some("saved"));
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_closed_sunday_is_never_missing(app: Application) -> laravel::Result<()> {
+    let every_day = json!({ "open_days": "1234567" });
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", every_day).await?;
+    jen.today_is("2027-01-26")?;
+    let start = with(
+        jen.start_of_the_carinderia(shop_id).await?,
+        json!({ "first_day": "2027-01-15" }),
+    );
+    jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+    let missing = async || {
+        let body = json!({
+            "action": "day.close", "version": 1, "repeat_key": "look-key-1", "save": false,
+            "blanks": { "shop": shop_id, "day": "2027-01-25", "drawer_now": "2,700" },
+        });
+        let look = jen.knock(&jen.owner, body).await.json();
+        assert_eq!(look["answer"], "ready", "{look}");
+        let days = look["open_days_before"].as_array().expect("days").clone();
+        days.iter()
+            .map(|day| day.as_str().expect("a day")[8..].to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // The days before the first day are never in the list.
+    assert_eq!(missing().await, "15 16 17 18 19 20 21 22 23 24");
+    for (key, day, how_often, left) in [
+        ("rest-key-1", "2027-01-20", "once", "15 16 17 18 19 21 22 23 24"),
+        ("rest-key-2", "2027-01-17", "every_week", "15 16 18 19 21 22 23"),
+    ] {
+        jen.done("day.rest", key, rest(shop_id, day, how_often), json!({}))
+            .await?;
+        assert_eq!(missing().await, left, "{day} {how_often}");
+    }
+    for day in ["2027-01-17", "2027-01-24"] {
+        assert_eq!(show(&jen, shop_id, day).await?["state"], "rest", "{day}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_day_with_money_can_not_be_a_rest_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let ice = jen
+        .done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let monday = rest(shop_id, MONDAY, "once");
+    let refused = jen.press("day.rest", "rest-key-1", monday.clone(), json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "Ice 90 is saved for 2027-01-18, so it is not a rest day."
+    );
+    undone(&jen, &ice).await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let refused = jen.press("day.rest", "rest-key-1", monday.clone(), json!({})).await?;
+    assert_eq!(said(&refused), "2027-01-18 is saved, so it is not a rest day.");
+    assert_eq!(refused["receipt"]["id"], json!(day));
+    for (day, why) in [
+        ("2027-01-21", "This day is after today."),
+        ("1999-12-31", "This day is too long ago. Check the year."),
+        (
+            "2027-01-17",
+            "The first day of this shop is 2027-01-18. Choose that day or a later one.",
+        ),
+    ] {
+        let refused = jen
+            .press("day.rest", "rest-key-2", rest(shop_id, day, "once"), json!({}))
+            .await?;
+        assert_eq!(said(&refused), why, "{day}");
+    }
+    undone(&jen, &day).await?;
+    jen.done("day.rest", "rest-key-3", monday, json!({})).await?;
+
+    let one_day =
+        json!({ "open_days": "2", "drawer": false, "box_at_home": false, "gcash": false, "stays_in_drawer": "" });
+    let small = jen.save_shop("shop-key-2", with(shop::shop("Small"), one_day)).await;
+    let refused = jen
+        .press(
+            "day.rest",
+            "rest-key-4",
+            rest(small, "2027-01-19", "every_week"),
+            json!({}),
+        )
+        .await?;
+    assert_eq!(said(&refused), "A shop is open on at least one day of the week.");
+    Ok(())
+}
+
+#[laravel::test]
+async fn one_day_never_says_profit(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    jen.done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let open = show(&jen, shop_id, MONDAY).await?;
+    assert_eq!((&open["state"], &open["numbers"]), (&json!("open"), &Value::Null));
+    assert_eq!(open["other_costs"], json!([{ "what": "Ice", "amount": "90" }]));
+    // Before the count nothing says what was in the drawer, or should be.
+    for word in ["drawer", "should", "2700", "2610"] {
+        assert!(!open.to_string().contains(word), "{word} in {open}");
+    }
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    jen.done("day.close", "day-key-1", evening, json!({ "another_one": true }))
+        .await?;
+
+    let viewer = jen.member("viewer").await?;
+    let before = jen.everything().await?;
+    let body = |action: &str, blanks: Value| json!({ "action": action, "version": 1, "repeat_key": "view-key-1", "save": true, "blanks": blanks });
+    let saved = jen
+        .knock(&viewer, body("day.show", of_monday(shop_id, json!({}))))
+        .await;
+    saved.assert_status(200);
+    let saved = saved.json();
+    assert_eq!((&saved["answer"], &saved["state"]), (&json!("shown"), &json!("saved")));
+    assert_eq!(saved["numbers"]["sold"], "3940");
+    for shown in [&open, &saved] {
+        assert!(!shown.to_string().to_lowercase().contains("profit"), "{shown}");
+    }
+    for (action, blanks) in [
+        ("day.fix", of_monday(shop_id, json!({ "drawer_now": "3,300" }))),
+        ("day.rest", rest(shop_id, "2027-01-19", "once")),
+    ] {
+        jen.knock(&viewer, body(action, blanks)).await.assert_status(403);
+    }
+    assert_eq!(jen.everything().await?, before);
+    Ok(())
+}

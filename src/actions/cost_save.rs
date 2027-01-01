@@ -54,12 +54,8 @@ impl Work for CostSave {
 
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
         let shop_id = self.shop_id;
-        if evening::is_drawer_of(workspace_id, self.place_id, shop_id).await? {
-            evening::hold_day(workspace_id, shop_id, self.day).await?;
-        }
-        db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
-            .statement()
-            .await?;
+        evening::hold_day(workspace_id, shop_id, self.day).await?;
+        evening::hold_shop(workspace_id, shop_id).await?;
         lock_financial_account_scope(workspace_id, self.place_id).await
     }
 
@@ -67,7 +63,7 @@ impl Work for CostSave {
         if !evening::is_drawer_of(workspace_id, self.place_id, self.shop_id).await? {
             return Ok(());
         }
-        let day_is_saved = "This day is saved. Take the day back, add the cost, and close it again.";
+        let day_is_saved = "This day is saved. Fix the day to add this cost.";
         evening::assert_drawer_is_open(workspace_id, self.shop_id, self.day, day_is_saved).await
     }
 
@@ -241,24 +237,22 @@ impl Plan for CostPlan {
         .insert()
         .await?;
 
-        let line = |account_id: Uuid, amount: Decimal| DoorLine {
+        // A day with money is no rest day any more.
+        db::query!(
+            "UPDATE shop_days SET state = 'open', updated_at = now()
+             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'rest'"
+        )
+        .update()
+        .await?;
+
+        let part = part(
             account_id,
-            party_id: person_id,
-            tax_code_id: None,
-            location_id: Some(self.shop.dimension_id),
-            amount,
-        };
-        let part = Part {
-            name: "cost".into(),
-            lines: vec![line(account_id, amount.clone()), line(self.place.account_id, -amount)],
-        };
-        let record = Record {
-            kind: "cost",
-            id: cost_id,
-            day,
-            entry_day: None,
-            words: &what,
-        };
+            self.place.account_id,
+            person_id,
+            self.shop.dimension_id,
+            &amount,
+        );
+        let record = record(cost_id, day, &what);
         let version = 1;
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, version, vec![part]).await?;
         Ok(Written {
@@ -266,6 +260,27 @@ impl Plan for CostPlan {
             records: json!([{ "type": "cost", "id": cost_id, "version": version, "entries": entries.len() }]),
             undoes: None,
         })
+    }
+}
+
+/// The entry of a cost: what it was for, against the place that paid it.
+pub(super) fn part(
+    account_id: Uuid,
+    place_account_id: Uuid,
+    person_id: Option<Uuid>,
+    location_id: Uuid,
+    amount: &Decimal,
+) -> Part {
+    let line = |account_id, amount| DoorLine {
+        account_id,
+        party_id: person_id,
+        tax_code_id: None,
+        location_id: Some(location_id),
+        amount,
+    };
+    Part {
+        name: "cost".into(),
+        lines: vec![line(account_id, amount.clone()), line(place_account_id, -amount)],
     }
 }
 
@@ -317,6 +332,16 @@ fn saved_version(receipt: &Receipt) -> laravel::Result<SavedVersion> {
     Ok(saved)
 }
 
+pub(super) fn record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+    Record {
+        kind: "cost",
+        id,
+        day,
+        entry_day: None,
+        words,
+    }
+}
+
 impl StandingCost {
     /// Decided: an Undo takes back only the version that its receipt made, so that it never takes a newer change with it.
     /// The price is that the newer change is taken back first.
@@ -328,26 +353,21 @@ impl StandingCost {
         .select_one_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("The cost of this receipt is gone"))?;
-        if cost.state != "counted" || cost.rev != version {
+        let counts = evening::version_that_counts(workspace_id, "cost", cost.id, cost.rev).await?;
+        if cost.state != "counted" || counts != version {
             return Err(laravel::Error::msg(
                 "Something newer changed this cost. Take that back first.",
             ));
         }
         if let Some((shop_id, day)) = day_of_the_drawer(workspace_id, id).await? {
-            let day_is_saved = "This cost is counted in a saved day. Take the day back first.";
+            let day_is_saved = "This cost is counted in a saved day. Fix the day to change it.";
             evening::assert_drawer_is_open(workspace_id, shop_id, day, day_is_saved).await?;
         }
         Ok(cost)
     }
 
     pub fn record(&self) -> Record<'_> {
-        Record {
-            kind: "cost",
-            id: self.id,
-            day: self.day,
-            entry_day: None,
-            words: &self.what,
-        }
+        record(self.id, self.day, &self.what)
     }
 
     /// Marks the cost and its money, and takes its entries back. This is a new version of the cost.

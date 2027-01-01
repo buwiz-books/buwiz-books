@@ -595,7 +595,7 @@ What a card does when something around it changes. Each row has its test in `act
 | src/actions/day_sum.rs | new | The sum, and the parts for the journal: sales, costs, owner, old_debts, other_in, to_box. It names roles such as "drawer", not account numbers. |
 | src/actions/start_numbers.rs | new | First day, amount in each place, who owes you, what you owe. An empty line is "not known yet", never 0. An old bill is a row in costs with the account Owner's Capital and came_from 'start': it is owed, but it never counts as a cost. |
 | src/actions/day_close.rs | new | Finds the morning number, the costs of the day and the open days before. Writes the rows. Copies the income account and its tax labels into the sale. With save true it first makes the row of the day (ON CONFLICT DO NOTHING), then locks it (FOR UPDATE), then reads the state again. If the day is saved already, it answers with the saved day. A look makes no row. |
-| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | When a cost is paid from the drawer of a shop, both take the row of that shop day right after the key token, in the same way as day.close. If the day is saved, the answer is refused and nothing is written. cost.save says: "This day is saved. Take the day back, add the cost, and close it again." Undo says: "This cost is counted in a saved day. Take the day back first." From 9 on, both point to "Fix the day". A cost from the bank, GCash or the box is saved as before, because it is not in the count of the drawer. |
+| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | When a cost is paid from the drawer of a shop, both take the row of that shop day right after the key token, in the same way as day.close. If the day is saved, the answer is refused and nothing is written. cost.save says: "This day is saved. Fix the day to add this cost." Undo says: "This cost is counted in a saved day. Fix the day to change it." Both answers name the shop and the day for the button "Fix the day" (9). A cost from the bank, GCash or the box is saved as before, because it is not in the count of the drawer. |
 | src/actions/mod.rs | made in 3 | Two more actions. |
 | src/models/day.rs | made in 4b | ShopDay and Sale. |
 | src/lock_order.rs | exists | The shop day row stands after the key token and before level 2. |
@@ -651,8 +651,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | Rule | What comes | The answer |
 |---|---|---|
 | A. The first numbers are open only while no day of the shop is saved | a first save, a change of any line, or their Undo | "Days are saved with these numbers. Take the days back first, last one first." A wrong first number that is found later is corrected by taking the days back, or by a journal entry of the bookkeeper |
-| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
-| B | its Undo | "This cost is counted in a saved day. Take the day back first." |
+| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Fix the day to add this cost." The answer has `fix_day` with the shop and the day |
+| B | its Undo | "This cost is counted in a saved day. Fix the day to change it." The same `fix_day` |
 | B | such a cost, or its Undo, on an open day with a saved day after it | "A later day is saved. Take the days back first." |
 | B | such a cost, or its Undo, when the shop had no drawer on those saved days, so they have no count of it | done |
 | B | a cost from the box, GCash or the bank, or its Undo | done, as before |
@@ -808,6 +808,83 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 **Migration.** None.
 
 **Routes.** GET /w/{slug}/today takes shop and day. No other route.
+
+**What day.fix takes**
+
+shop, day, and only what changes. An empty blank stays as it was saved.
+
+| Blank | What it means |
+|---|---|
+| drawer_now, i_took, said_total, stays_for_tomorrow | the new number |
+| sale_after, is_inside | a sale for the drawer that came after the count. Inside the total already: nothing changes. Not inside: it is added to the drawer, to what stays and to the total that was said. Not together with a new number for these |
+| wallet_in | the new number of a place. The other places stay |
+| paid_out, not_paid, old_debts_paid, money_in_no_sale | with `line`, the ID that day.show gives: only the filled blanks change, and the amount 0 takes the line out. Without `line`: a new line |
+
+The morning number is not in it. A wrong morning takes the days back, by rules A and I of 8.
+
+**What day.fix answers.** Every answer except done writes nothing. The first row that fits counts.
+
+| What is there | The answer |
+|---|---|
+| The day is not saved | refused: "This day is not saved yet, so there is nothing to fix." |
+| A new cost has the words and the amount of a saved cost of that day | "Is this another one?" |
+| A line that the saved day does not have any more | refused: "This line is not in the saved day any more. Look at the day again." |
+| A cost that the drawer paid before the closing gets another place | refused: take it out here, and save it again from the other place |
+| What a closing refuses or asks about the evening | the same answer. A gap and an old debt that did not change are not asked again |
+| Rule 2. Nothing is different | refused, without any question and also in closed books: "Nothing is different. The day stays as it is saved." with the receipt of the day |
+| Rule 1. What stays in the drawer changes, and a later day that counted the drawer is saved | refused: "This changes what stays in the drawer, and later days are saved. Take the later days back first, the last one first: 2027-01-19." When one of them is in the closed books: "Open them first, then take the later days back" |
+| Rule 1. Anything else changes, and later days are saved | done |
+| A person would have paid more than they owe on a later day | refused: that payment goes first |
+| Rule 4. The entries that change are in closed books | "Write this today?" Yes: the take-back and the new entry are dated today, with the day as their tax day |
+| Anything else | done. Rule 3: one receipt. The card shows the day as it was and as it will be, and the entries that are taken back and posted. Only the parts that change are posted again |
+
+**What a fix writes.** The rows of the evening become replaced, and the new ones point to them. A cost with a receipt of its own, and the row of the day, stay one row with the next version. A debt from before that did not change keeps its row.
+
+**Undo of a fix**
+
+| What is there | The answer |
+|---|---|
+| The fix is the newest change of its day | done. The rows, the numbers and the entries of the day before the fix count again, in a new version of the day |
+| A newer fix is there. The Undo of a closing that a fix changed is refused in the same way | refused: "Something newer changed this day. Take that back first." |
+| An old cost that a fix changed | refused: "Something newer changed this cost. Take that back first." After the Undo of the fix it can be taken back again |
+| What stays in the drawer would change, and a later day is saved | refused, as in rule 1 |
+| The entries of the fix are in closed books | "Write this today?" The day stays saved, so it is not refused like the Undo of a closing. A fix that was written in the open month is taken back there without a question, with the same tax day |
+
+**What day.rest answers** (shop, day, how_often: once or every_week)
+
+| What is there | The answer |
+|---|---|
+| The day is saved | refused: "2027-01-18 is saved, so it is not a rest day." with the receipt of the day |
+| Rule 5. Money of the shop on that day | refused, and it names it: "Ice 90 is saved for 2027-01-18, so it is not a rest day." A first number is a count, and not money of the day |
+| The day is after today, before the year 2000 or before the first day of the shop | refused |
+| every_week on the only open weekday of the shop | refused: "A shop is open on at least one day of the week." |
+| It is a rest day already, and nothing else changes | refused: "2027-01-18 is a rest day already." |
+| once | done. The day is a rest day. 0 entries, also in closed books |
+| every_week | done. The same, and the weekday leaves the open days of the shop. The price: earlier days of that weekday are not missing any more either |
+| Its Undo | refused. A closing wins over a rest day, and a cost makes it an open day again |
+
+missing_days(shop, from, to) gives the days on which the shop is open and that are neither saved nor a rest day. It never gives a day before the first day of the shop. The closing uses it for the open days before.
+
+**What day.show answers** (shop, day). Rule 6: it only reads, also with save true. Every member may ask, also a viewer.
+
+| The day | The answer |
+|---|---|
+| saved | sold, paid out, what each place got, debts, the drawer, what stays, the gap, and the ID of each line for day.fix. Costs of other places are in other_costs |
+| open | the costs so far. No number of the drawer and nothing that it should have, so that the person counts first |
+| a rest day, or a weekday on which the shop is closed and that has no cost | "rest" |
+
+No answer names a profit.
+
+**Two people at the same moment**
+
+| Who is first | The other one |
+|---|---|
+| A fix | a second fix is asked to look again, and then both count |
+| A fix | an Undo of the closing is refused: something newer changed the day |
+| An Undo of the closing | a fix is refused: the day is not saved |
+| A cost, or a closing | a rest day is refused |
+
+All of them take the row of the shop day first, and then the row of the shop, as in 8. A cost from any place takes the row of its day from now on, so that a rest day sees it.
 
 **What the page says after Save.** "Saved at 8:41 pm." Sold 3,850. Undo. "Leave 2,700 in the drawer. Put 570 in the box at home." "One invoice for all small sales of today: 3,850."
 

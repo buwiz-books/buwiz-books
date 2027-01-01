@@ -9,7 +9,7 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::books::{self, Part, Record, TakeBackLine};
+use super::books::{self, Part, PlannedLine, Record};
 use super::door::{Plan, Save, Work, Written, closed_month};
 use super::evening::{
     self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, saved_record,
@@ -285,7 +285,7 @@ impl Work for StartNumbers {
         } else {
             (
                 self.closed_month(workspace_id, old.as_ref()).await?,
-                books::take_back_lines(workspace_id, &record).await?,
+                books::planned_lines(workspace_id, &record, Vec::new()).await?,
             )
         };
 
@@ -552,7 +552,7 @@ pub(crate) struct StartPlan {
     is_written: bool,
     /// The first numbers that this change replaces.
     before: Option<Value>,
-    takes_back: Vec<TakeBackLine>,
+    takes_back: Vec<PlannedLine>,
     not_known_yet: Vec<String>,
     places: Vec<(ShopPlace, Decimal)>,
     owed_to_us: Vec<(Person, Decimal)>,
