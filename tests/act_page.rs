@@ -62,10 +62,17 @@ async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::
 }
 
 #[laravel::test]
-async fn an_open_page_gets_only_the_day_of_the_business(app: Application) -> laravel::Result<()> {
-    let jen = Business::without_vat(&app, "carinderia").await?;
+async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) -> laravel::Result<()> {
+    let (jen, _) = Business::with_shop(&app, "carinderia").await?;
+    Business::with_shop(&app, "carwash").await?;
     let url = "/w/carinderia/today";
     let ws_id = jen.id;
+    let party_id = str::uuid();
+    db::query!(
+        "INSERT INTO parties (id, workspace_id, name, party_type) VALUES ({party_id}, {ws_id}, 'Dodong', 'employee')"
+    )
+    .insert()
+    .await?;
     // At noon in Manila it is still the day before in Pago Pago.
     let mut days = Vec::new();
     for timezone in ["Asia/Manila", "Pacific/Pago_Pago"] {
@@ -79,7 +86,13 @@ async fn an_open_page_gets_only_the_day_of_the_business(app: Application) -> lar
             .header("Accept", "application/json")
             .await;
         day.assert_status(200);
-        assert_eq!(day.json(), json!({ "today": page["today"] }));
+        assert_eq!(
+            day.json(),
+            json!({ "today": page["today"], "shops": page["shops"], "people": page["people"] })
+        );
+        assert_eq!(names(&day.json()["shops"]), ["The Carinderia"]);
+        assert!(!names(&day.json()["shops"][0]["places"]).is_empty());
+        assert_eq!(names(&day.json()["people"]), ["Dodong"]);
         days.push(page["today"].clone());
     }
     assert_ne!(days[0], days[1]);

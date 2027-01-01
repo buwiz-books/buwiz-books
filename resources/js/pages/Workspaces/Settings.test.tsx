@@ -5,6 +5,7 @@ import type { WebhookDeliveryItem, WebhookEndpointItem, WorkspaceApiTokenItem } 
 import WorkspaceSettings from './Settings';
 
 const showToast = vi.hoisted(() => vi.fn());
+const business = vi.hoisted(() => ({ is_practice: false }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -15,7 +16,16 @@ vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: { reload: vi.fn() },
     usePage: () => ({
-        props: { workspace: { slug: 'acme', role: 'owner', functional_currency: 'PHP', timezone: 'Asia/Manila' } },
+        props: {
+            auth: { user: { id: 1, email_verified: true } },
+            workspace: {
+                slug: 'acme',
+                role: 'owner',
+                functional_currency: 'PHP',
+                timezone: 'Asia/Manila',
+                is_practice: business.is_practice,
+            },
+        },
     }),
     useForm: (data: object) => ({ data, setData: vi.fn(), errors: {}, processing: false }),
 }));
@@ -126,6 +136,14 @@ it.each(actions)("%s: shows the server's reason, or only this when there is none
     expect(await shown()).toBe(general);
     fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     expect(await shown()).toBe(general);
+});
+
+it.each([true, false])('a practice business says why nobody can be invited: %s', (isPractice) => {
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab="members" countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('Nothing goes out, so nobody can be invited.')).toBe(isPractice);
+    expect(text.includes('Invite Member')).toBe(!isPractice);
 });
 
 it('says when a waiting delivery is tried again', () => {

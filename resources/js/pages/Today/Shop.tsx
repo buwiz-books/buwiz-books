@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip } from '@/components/act/Blank';
 import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Card, type Filling, type Offered } from '@/lib/act';
-import { askPage } from '@/lib/askPage';
+import { useNewest, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -19,10 +19,18 @@ type ShopBlanks = Record<
 
 export type LoadedShop = ShopBlanks & { updated_at: string };
 
-export interface TodayShopProps {
-    canSave: boolean;
+/** What the page asks for again. */
+interface ShopValues {
     shops: LoadedShop[];
     people: Array<{ id: string; name: string }>;
+}
+
+export interface TodayShopProps extends ShopValues {
+    canSave: boolean;
+}
+
+function isWhole({ shops, people }: Partial<ShopValues>): boolean {
+    return Array.isArray(shops) && Array.isArray(people);
 }
 
 const NEW_SHOP: LoadedShop = {
@@ -47,12 +55,13 @@ function offeredOf(people: TodayShopProps['people']): Offered {
     return { choices: () => ({ who_closes: people.map(({ id }) => id) }) };
 }
 
-export default function TodayShop(props: TodayShopProps) {
+export default function TodayShop({ canSave, ...given }: TodayShopProps) {
+    const { newest, ask } = useNewest<ShopValues>('/shop', given, isWhole);
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
     return (
         <SimpleLayout title={t('Shops')}>
-            {props.canSave ? <EditShop {...props} /> : <ShopList {...props} />}
+            {canSave ? <EditShop {...newest} ask={ask} /> : <ShopList shops={newest.shops} />}
             <Link
                 href={workspacePath(workspace?.slug ?? '', '/today')}
                 className="inline-flex min-h-11 items-center text-base font-semibold text-slate-700 underline underline-offset-4 dark:text-slate-300"
@@ -63,20 +72,31 @@ export default function TodayShop(props: TodayShopProps) {
     );
 }
 
-function EditShop(props: TodayShopProps) {
+/** Puts the newest shop on a card that nobody touched: the same one, or the first one when there was none. */
+function useNewestShop({ act }: Card, shops: LoadedShop[]) {
+    const before = useRef(shops);
+    useEffect(() => {
+        const had = before.current;
+        before.current = shops;
+        if (!act.isUntouched) return;
+        const same = ({ shop }: LoadedShop) => shop === act.view.blanks.shop;
+        const now = act.view.blanks.shop || had.length > 0 ? shops.find(same) : shops.at(0);
+        if (now && now.updated_at !== had.find(same)?.updated_at) act.load(fillingOf(now));
+    }, [shops]);
+}
+
+function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<PageAnswer<ShopValues>> }) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const [{ shops, people }, setLoaded] = useState<Pick<TodayShopProps, 'shops' | 'people'>>(props);
     const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), offeredOf(people));
+    useNewestShop(card, shops);
     const { blanks, says } = card.view;
 
     /** Loads the shops again, and gives the card of this one. */
     const loadAgain = async (shopId: unknown, onLoaded: (filling: Filling) => void): Promise<Loaded> => {
-        const answer = await askPage(workspacePath(workspace?.slug ?? '', '/shop'));
+        const answer = await ask();
         if (answer.kind !== 'values') return answer.kind;
-        const now = answer.values as Partial<TodayShopProps>;
-        if (!Array.isArray(now.shops) || !Array.isArray(now.people)) return 'none';
-        setLoaded({ shops: now.shops, people: now.people });
+        const now = answer.values;
         // The card needs the new people first, or the person who closes now would not be one of them.
         card.act.follow(offeredOf(now.people));
         onLoaded(fillingOf(now.shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
@@ -228,7 +248,7 @@ function OpenDays({ card }: { card: Card }) {
     );
 }
 
-function ShopList({ shops }: TodayShopProps) {
+function ShopList({ shops }: Pick<ShopValues, 'shops'>) {
     const { t } = useTexts();
     const days = useDays();
     if (shops.length === 0) return <p className="text-base">{t('The owner sets up the shop first.')}</p>;

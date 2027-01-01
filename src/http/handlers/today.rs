@@ -32,13 +32,10 @@ struct OfferedShop {
     places: Vec<Named<Uuid>>,
 }
 
-/// The card "Add a cost". A page that is open already asks for JSON, and gets only the day.
+/// The card "Add a cost". A page that is open already asks for JSON, and gets everything that it shows of the business.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
     let today = date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone);
-    if request.wants_json() {
-        return Ok(Json(json!({ "today": today })).into_response());
-    }
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         let people: Vec<Named<Uuid>> = db::query!(
@@ -51,6 +48,9 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         Ok((offered_shops(ws_id).await?, people))
     })
     .await?;
+    if request.wants_json() {
+        return Ok(Json(json!({ "today": today, "shops": shops, "people": people })).into_response());
+    }
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
         .render(

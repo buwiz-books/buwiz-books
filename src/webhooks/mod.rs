@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::jobs::{DeliverWebhookJob, ProcessInboundWebhookJob};
 use crate::lock_order::lock_workspace_no_key_update;
-use crate::models::{WebhookDelivery, WebhookEndpoint, WorkspaceRole};
+use crate::models::{GoesOut, WebhookDelivery, WebhookEndpoint, Workspace, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 pub const DEFAULT_REPLAY_WINDOW_SECS: i64 = 300;
@@ -224,21 +224,6 @@ fn validate_events(events: &[String]) -> laravel::Result<Vec<String>> {
     Ok(out)
 }
 
-/// Decided: a practice business makes no key and no address for another program, so nothing that is made up in it goes
-/// out. The price is that a connection can only be tried in a real business.
-async fn assert_not_practice(workspace_id: Uuid) -> laravel::Result<()> {
-    let is_practice: Option<bool> = db::query!("SELECT is_practice FROM workspaces WHERE id = {workspace_id}")
-        .scalar()
-        .await?;
-    match is_practice {
-        Some(false) => Ok(()),
-        Some(true) => Err(laravel::Error::msg(
-            "This business is only for practice. Nothing goes out.",
-        )),
-        None => Err(laravel::Error::msg("Workspace not found")),
-    }
-}
-
 pub struct WebhookService;
 
 impl WebhookService {
@@ -260,7 +245,7 @@ impl WebhookService {
         actor_user_id: i64,
         input: CreateWebhookEndpointInput,
     ) -> laravel::Result<CreatedWebhookEndpoint> {
-        assert_not_practice(workspace_id).await?;
+        Workspace::assert_may_send(workspace_id, GoesOut::Connection).await?;
         let parsed = validate_webhook_url(&input.url, false)?;
         let events = validate_events(&input.events)?;
         let events_csv = events.join(",");
@@ -728,7 +713,7 @@ impl WorkspaceApiTokenService {
         scopes: Vec<String>,
         lifetime: ApiTokenLifetime,
     ) -> laravel::Result<CreatedWorkspaceApiToken> {
-        assert_not_practice(workspace_id).await?;
+        Workspace::assert_may_send(workspace_id, GoesOut::Connection).await?;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(laravel::Error::msg("API token name cannot be empty"));

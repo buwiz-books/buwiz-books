@@ -98,6 +98,11 @@ export class Act {
         return this.kept() !== null;
     }
 
+    /** Whether nobody typed, pressed or kept anything on this card, so that a newer one may take its place. */
+    get isUntouched(): boolean {
+        return this.isStarting && !this.view.says && this.picked.length === 0 && !this.isKept;
+    }
+
     /** Brings back what was kept, and looks what became of it. */
     open(show: (view: ActView) => void) {
         this.show = show;

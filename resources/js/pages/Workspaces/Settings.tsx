@@ -49,6 +49,7 @@ import type {
     WorkspaceRole,
 } from '@/types/books';
 import { saveError } from '@/lib/saveError';
+import { useTexts } from '@/lib/texts';
 
 export type SettingsTab = 'general' | 'members' | 'mappings' | 'webhooks' | 'tokens' | 'ai';
 
@@ -119,6 +120,7 @@ export default function WorkspaceSettings({
 }: WorkspaceSettingsProps) {
     const { auth, workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
+    const { t, locale } = useTexts();
     const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -888,7 +890,14 @@ export default function WorkspaceSettings({
                                         5 workspace roles: Owner, Admin, Accountant, Bookkeeper, and Viewer.
                                     </p>
                                 </div>
-                                {canManage && auth.user?.email_verified && (
+                                {canManage && workspace?.is_practice && (
+                                    <p lang={locale} className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                                        {t(
+                                            'This business is only for practice. Nothing goes out, so nobody can be invited.',
+                                        )}
+                                    </p>
+                                )}
+                                {canManage && !workspace?.is_practice && auth.user?.email_verified && (
                                     <button
                                         type="button"
                                         onClick={() => setInviteModalOpen(true)}
@@ -898,7 +907,7 @@ export default function WorkspaceSettings({
                                         Invite Member
                                     </button>
                                 )}
-                                {canManage && !auth.user?.email_verified && (
+                                {canManage && !workspace?.is_practice && !auth.user?.email_verified && (
                                     <Link
                                         href={`/verify-email?redirect=${encodeURIComponent(workspacePath(slug, '/settings?tab=members'))}`}
                                         className="flex h-9 items-center gap-2 rounded-xl bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#23867a]"

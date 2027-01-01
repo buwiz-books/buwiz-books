@@ -1,12 +1,11 @@
-import { useEffect, useState } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
 import { BIG_BUTTON } from '@/components/act/QuestionCard';
 import { SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { useCard } from '@/lib/act';
-import { askPage } from '@/lib/askPage';
+import { useCard, type Filling } from '@/lib/act';
+import { useNewest, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -22,24 +21,33 @@ interface OfferedShop extends Named {
     places: Named[];
 }
 
-export interface TodayShowProps {
-    canSave: boolean;
-    canSetUpShops: boolean;
+/** What the page asks for again. */
+interface TodayValues {
     /** The day of the business, by the server. */
     today: string;
     shops: OfferedShop[];
     people: Named[];
 }
 
-export default function TodayShow(props: TodayShowProps) {
-    const { canSave, canSetUpShops, shops } = props;
+export interface TodayShowProps extends TodayValues {
+    canSave: boolean;
+    canSetUpShops: boolean;
+}
+
+function isWhole({ today, shops, people }: Partial<TodayValues>): boolean {
+    return typeof today === 'string' && Array.isArray(shops) && Array.isArray(people);
+}
+
+export default function TodayShow({ canSave, canSetUpShops, ...given }: TodayShowProps) {
+    const { newest, ask } = useNewest<TodayValues>('/today', given, isWhole);
+    const { shops } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
     const shopPage = workspacePath(workspace?.slug ?? '', '/shop');
 
     return (
         <SimpleLayout title={t('Today')}>
-            {canSave && shops.length > 0 && <AddCost {...props} />}
+            {canSave && shops.length > 0 && <AddCost {...newest} ask={ask} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&
                 (canSetUpShops ? (
@@ -61,56 +69,35 @@ export default function TodayShow(props: TodayShowProps) {
     );
 }
 
-/**
- * The day of the business, also when the page stays open past midnight or comes back from the history of the browser.
- */
-function useDay(today: string) {
-    const { workspace } = usePage<SharedProps>().props;
-    const [day, setDay] = useState(today);
-    const url = workspacePath(workspace?.slug ?? '', '/today');
-    const askForTheDay = async () => {
-        const answer = await askPage(url);
-        // After every failure the card goes on with the day that it has.
-        if (answer.kind === 'values' && typeof answer.values.today === 'string') setDay(answer.values.today);
+/** A new card. The only shop and its drawer are picked. */
+function emptyCost({ today, shops }: TodayValues): Filling {
+    const onlyShop = shops.length === 1 ? shops[0] : undefined;
+    return {
+        blanks: {
+            amount: '',
+            what: '',
+            shop: onlyShop?.id ?? '',
+            paid_from: onlyShop?.drawer_id ?? '',
+            who_got_it: '',
+            day: today,
+        },
+        filledFrom: '',
     };
-
-    useEffect(() => {
-        void askForTheDay();
-        const askWhenSeen = () => {
-            if (document.visibilityState === 'visible') void askForTheDay();
-        };
-        document.addEventListener('visibilitychange', askWhenSeen);
-        return () => document.removeEventListener('visibilitychange', askWhenSeen);
-    }, []);
-
-    return { day, askForTheDay };
 }
 
-function AddCost({ today, shops, people }: TodayShowProps) {
+function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnswer<TodayValues>> }) {
+    const { today, shops, people } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
-    const { day, askForTheDay } = useDay(today);
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
-    const empty = {
-        amount: '',
-        what: '',
-        shop: onlyShop?.id ?? '',
-        paid_from: onlyShop?.drawer_id ?? '',
-        who_got_it: '',
-        day,
-    };
-    const card = useCard(
-        'cost.save',
-        { blanks: empty, filledFrom: '' },
-        {
-            follows: { day },
-            choices: (blanks) => ({
-                shop: shops.map(({ id }) => id),
-                paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],
-                who_got_it: people.map(({ id }) => id),
-            }),
-        },
-    );
+    const card = useCard('cost.save', emptyCost(newest), {
+        follows: { day: today },
+        choices: (blanks) => ({
+            shop: shops.map(({ id }) => id),
+            paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],
+            who_got_it: people.map(({ id }) => id),
+        }),
+    });
     const { blanks, says } = card.view;
 
     if (says?.kind === 'saved') {
@@ -127,8 +114,9 @@ function AddCost({ today, shops, people }: TodayShowProps) {
                 hasUndo
                 nextLabel={t('Add a cost')}
                 onNext={async () => {
-                    await askForTheDay();
-                    card.act.next({ blanks: empty, filledFrom: '' });
+                    const answer = await ask();
+                    // After every failure the next card goes on with what the page has.
+                    card.act.next(emptyCost(answer.kind === 'values' ? answer.values : newest));
                     return 'loaded';
                 }}
             />
@@ -137,7 +125,7 @@ function AddCost({ today, shops, people }: TodayShowProps) {
 
     const places = placesOf(shops, blanks.shop);
     return (
-        <SaveCard card={card} title={t('Add a cost')} empty={{ blanks: empty, filledFrom: '' }}>
+        <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (

@@ -1,7 +1,9 @@
 //! A business that is only for practice sends nothing out.
 
+use app::mail::WorkspaceInvitationMailable;
 use app::models::User;
 use laravel::db;
+use laravel::mail;
 use laravel::testing::prelude::*;
 use practice::assert_nothing_goes_out;
 use serde_json::{Value, json};
@@ -47,6 +49,30 @@ async fn no_key_and_no_address_for_other_programs(app: Application) -> laravel::
             .await
             .assert_status(201);
     }
+    assert_nothing_goes_out("practice").await
+}
+
+#[laravel::test]
+async fn nobody_is_invited_to_a_practice_business(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let jen = User::factory().create().await?;
+    make(&app, &jen, "practice", Some(true)).await;
+    make(&app, &jen, "real", None).await;
+    let invite = |slug: &str| {
+        app.post(format!("/w/{slug}/invitations"))
+            .acting_as(&jen)
+            .json(json!({ "email": "ana@example.com", "role": "bookkeeper" }))
+    };
+    let refused = invite("practice").await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "This business is only for practice. Nothing goes out, so nobody can be invited."
+    );
+    mail.assert_sent_times::<WorkspaceInvitationMailable>(0);
+
+    invite("real").await.assert_status(201);
+    mail.assert_sent_times::<WorkspaceInvitationMailable>(1);
     assert_nothing_goes_out("practice").await
 }
 

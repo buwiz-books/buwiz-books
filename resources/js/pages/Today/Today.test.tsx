@@ -139,7 +139,11 @@ const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave shops={shops} pe
 
 const valueOf = (mounted: Mounted, id: string) => mounted.find((props) => props.id === id).value;
 const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in props).disabled;
-const dayIs = (today: string) => () => new Response(JSON.stringify({ today }));
+/** What the address of Today answers on another day, or with other shops. */
+const dayIs =
+    (today: string, shops = TODAY.shops) =>
+    () =>
+        new Response(JSON.stringify({ today, shops, people: TODAY.people }));
 
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
@@ -167,6 +171,75 @@ it('a page from the history of the browser asks for the day before the first pre
     const mounted = mount(<TodayShow {...TODAY} />);
     await vi.advanceTimersByTimeAsync(0);
     expect(valueOf(mounted, 'day')).toBe('2027-01-19');
+});
+
+it('a page from the history of the browser shows the shop that was set up after it', async () => {
+    dayOfTheBusiness = dayIs('2027-01-18');
+    const mounted = mount(<TodayShow {...TODAY} shops={[]} />);
+    expect(mounted.text()).not.toContain('How much?');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain('How much?');
+    mounted.change('amount', '90');
+    await look(READY);
+    expect(sent.at(-1)?.blanks).toMatchObject({ shop: 'shop-1', paid_from: 'drawer' });
+});
+
+it('the page of the shops asks when it opens, and shows the shop that was saved after it', async () => {
+    loadsNext(CARWASH);
+    const mounted = mount(shopPage());
+    expect(valueOf(mounted, 'name')).toBe('');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'name')).toBe('Carwsh');
+
+    // The same shop, saved again somewhere else.
+    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
+    const now = { ...CARWASH, name: 'Carwash', updated_at: '2027-01-18T12:05:00Z' };
+    loadsNext({ ...CARWASH, shop: 'shop-0', name: 'Another' }, now);
+    becomesVisible();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'name')).toBe('Carwash');
+    await look({ ...READY, shop_now: { updated_at: now.updated_at } });
+    expect(sent.at(-1)?.blanks).toMatchObject({ shop: 'shop-1', name: 'Carwash' });
+});
+
+it('what arrives does not replace a shop card that has something on it', async () => {
+    const typed = mount(shopPage());
+    typed.change('name', 'Bakery');
+    loadsNext(CARWASH);
+    becomesVisible();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(typed, 'name')).toBe('Bakery');
+    expect(typed.text()).toContain('Which shop?');
+
+    await look({ ...READY, shop_now: null });
+    await save(typed, 'lost');
+    replies.push(READY);
+    const locked = mount(shopPage());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(locked, 'name')).toBe('Bakery');
+    expect(isReadOnly(locked)).toBe(true);
+});
+
+it('"New shop" stays when the shops arrive again', async () => {
+    const mounted = mount(shopPage(CARWASH));
+    const chips = mounted.find((props) => Array.isArray(props.children) && props.children[1] === 'New shop');
+    (chips.children as Array<{ props: { onChange: () => void } }>)[0].props.onChange();
+    await look({ ...READY, shop_now: null });
+    loadsNext({ ...CARWASH, updated_at: '2027-01-18T12:05:00Z' });
+    becomesVisible();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'name')).toBe('');
+});
+
+it('an answer that was overtaken does not bring older values back', async () => {
+    const older = onItsWay<Response>();
+    dayOfTheBusiness = () => older.request;
+    const mounted = mount(<TodayShow {...TODAY} />);
+    dayOfTheBusiness = dayIs('2027-01-20');
+    becomesVisible();
+    await vi.advanceTimersByTimeAsync(0);
+    await older.answer(dayIs('2027-01-19')());
+    expect(valueOf(mounted, 'day')).toBe('2027-01-20');
 });
 
 /** A request that is on its way until it is answered. */
@@ -438,7 +511,8 @@ it.each<[string, () => Response]>([
     ['401', () => new Response('{"message":"Unauthenticated."}', { status: 401 })],
     ['500', () => new Response('{"today":"2027-01-19"}', { status: 500 })],
     ['a page of the network', () => new Response('<html>')],
-    ['no day', () => new Response('null')],
+    ['no values', () => new Response('null')],
+    ['no shops', () => new Response('{"today":"2027-01-19","people":[]}')],
 ])('asking for the day never leaves the card: %s', async (_name, answer) => {
     const mounted = mount(<TodayShow {...TODAY} />);
     mounted.change('amount', '90');

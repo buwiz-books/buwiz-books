@@ -414,7 +414,8 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and two routes. |
 | src/models/workspace.rs, src/http/middleware/workspace.rs, src/http/middleware/handle_inertia_requests.rs, src/http/handlers/workspaces.rs | exists | is_practice, also in the three column lists that build a Workspace (src/http/middleware/workspace.rs:30, src/http/handlers/workspaces.rs:187, 710). It is written only when the business is made. |
 | tests/rbac_and_last_owner.rs | exists | is_practice in the column list that builds a Workspace (lines 27-28). |
-| src/webhooks/mod.rs | exists | A practice business can not make a key or an address for another program. |
+| src/webhooks/mod.rs, src/http/handlers/invitations.rs | exists | A practice business can not make a key or an address for another program, and nobody is invited to it. The rule is `Workspace::assert_may_send`. |
+| resources/js/pages/Workspaces/Settings.tsx | exists | In a practice business the sentence stands in place of the button for an invitation. |
 | resources/js/pages/Workspaces/Create.tsx | exists | One tick: "Only for practice. Nothing goes out." |
 | resources/js/layouts/AppLayout.tsx, resources/js/layouts/SimpleLayout.tsx | exists, made in 2 | One line: "Practice. Nothing goes out." |
 | resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
@@ -430,7 +431,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
 
-**Routes.** GET /w/{slug}/today, which gives only the day to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
+**What "Nothing goes out" covers.** Connections to other programs, keys and invitations. The mails for the sign-in of a person belong to the person and not to a business.
+
+**Routes.** GET /w/{slug}/today, which gives the day, the shops with their places and the people to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
 
 **What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, and the phone keeps the key and the numbers exactly until a receipt of that key is on the card.
 
@@ -454,7 +457,8 @@ What a card does when something around it changes. Each row has its test in `act
 |---|---|---|
 | A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
-| The business has a new day (the page asks when it opens, also from the history of the browser, when it is seen again, and before the next card) | A day that nobody touched becomes the new one when the card catches up (the next row). A day that the person picked stays. The question is a plain request for JSON: when it fails, also without a session, the card stays as it is. | kept |
+| The page opens, also from the history of the browser, or is seen again | A page of cards does not trust what the history gives back: it asks its own address with a plain request for JSON for everything that it shows. Today: the day, the shops, their places and the people, also before the next card. Shops: the shops and the people. A failure, also without a session, keeps what is there. A card that is locked or has something typed on it is not replaced. An untouched shop card becomes the newest of its shop, or the first shop when there was none. | kept |
+| The business has a new day | A day that nobody touched becomes the new one when the card catches up (the next row). A day that the person picked stays. | kept |
 | The card catches up with the business | At two moments only: when it starts (an empty card, the next card, a card brought back that is not locked), which lasts until the first change or press, and when the person changes a blank. Never right after an answer, and never while a question or a refusal is on the card: the answer to a press is shown on exactly the card that was sent. | as on the card |
 | The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
 | The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out." with Sign in, and "Your numbers are kept." only when the phone keeps this card. The button is there again. | as they were |
@@ -493,10 +497,10 @@ What a card does when something around it changes. Each row has its test in `act
 - `act.test: a locked card sends the same request again`: every answer, and which of them opens the card.
 - `act.test: a kept card keeps what is on the card now`. `act.test: a locked card can be left after a second try without an answer`.
 - `language::only_a_path_of_this_app_is_opened_after_the_language`: a table of paths.
-- `act_page::an_open_page_gets_only_the_day_of_the_business`.
+- `act_page::an_open_page_gets_the_day_the_shops_and_the_people`.
 - `act_page::the_page_opens_for_a_person_who_may_book`: a bookkeeper and a viewer see no Save.
 - `act_page::only_open_places_of_this_business_are_offered`.
-- `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `practice_stays_practice`: the settings can not change it.
+- `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `nobody_is_invited_to_a_practice_business`: 422 and no mail. `practice_stays_practice`: the settings can not change it.
 
 **Done when**
 
@@ -982,7 +986,7 @@ Not needed in step 1.
 
 - Bank files and how their lines are matched: step 3.
 - A browser script that plays the pages: pictures are made by hand with the test browser.
-- A separate invitation link for a practice business, and a check at every sender: two refusals and "not in the sum" are enough.
+- A separate invitation link for a practice business, and a check at every sender: the refusals of keys, connections and invitations, and "not in the sum", are enough.
 - A ping to an outside address when the copy is good: it comes with the watcher in step 2.
 - "Is Dodng the same as Dodong?": the name is asked as a new person.
 - parties.also_called, same_as_id, keeps_tax_rate, and also_called on shops and places: learned_answers does it.
