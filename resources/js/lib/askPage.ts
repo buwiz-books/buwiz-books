@@ -71,6 +71,8 @@ export function useNewest<Values extends object>(
     const [newest, setNewest] = useState(given);
     /** The turn of the request that brought `newest`. */
     const [turn, setTurn] = useState(0);
+    /** The path of that request. */
+    const [answered, setAnswered] = useState('');
     const pathNow = useRef(path);
     pathNow.current = path;
     const lastAsked = useRef<string>(undefined);
@@ -99,6 +101,7 @@ export function useNewest<Values extends object>(
                 shown.current = mine;
                 setNewest(rest as Values);
                 setTurn(turnOfThis);
+                setAnswered(askedPath);
             }
         }
         if (hasDay) return { kind: 'values', values: rest as Values };
@@ -126,8 +129,8 @@ export function useNewest<Values extends object>(
     }, []);
 
     useEffect(() => {
-        if (lastAsked.current !== path) void ask(PAGE_WAIT_MS);
+        if (lastAsked.current !== path && answered !== path) void ask(PAGE_WAIT_MS);
     }, [path]);
 
-    return { newest, turn, ask };
+    return { newest, turn, answered, ask };
 }

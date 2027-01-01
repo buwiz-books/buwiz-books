@@ -14,6 +14,7 @@ import {
     save,
     SAVED,
     settle,
+    SOFTWARE,
     server,
     startServer,
     stopServer,
@@ -108,17 +109,6 @@ it('a card that comes back with its sentence, because the day is open again, lea
     await comes(mounted, { ...OPEN });
     expect(mounted.text()).toContain('Fill this in.');
     expect(server.focused).toEqual(['drawer_now']);
-});
-
-it('the saved day reads itself again when the door said to the card behind it that nothing is saved', async () => {
-    const mounted = await open();
-    await tap(mounted, 'We were closed');
-    await tap(mounted, 'We were open');
-    await save(mounted, refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY);
-    expect(mounted.text()).toContain('Saved at 8:41 pm.');
-    await look({ ...READY, lines: [] }, { ...DAY, state: 'open', numbers: null, receipt_id: undefined });
-    await settle(mounted);
-    expect(mounted.text()).not.toContain('Saved at');
 });
 
 describe('the table of the evening', () => {
@@ -379,14 +369,13 @@ describe('the table of the day that changes', () => {
             async () => {
                 const mounted = await openWithCount();
                 mounted.change('drawer_now', '');
-                await look(READY);
+                await look();
                 return mounted;
             },
         ],
         ['the person may only look', () => open({ ...viewer })],
     ])('an open evening without a number follows the day of its shop: %s', async (_name, show) => {
         const mounted = await show();
-        if (server.sent.length > 0) server.replies.push(READY);
         await moveOn(mounted);
         await look();
         expect(mounted.text()).toContain('January 19, 2027');
@@ -437,7 +426,7 @@ describe('the table of the day that changes', () => {
         expect(valueOf(mounted, 'drawer_now')).toBe('');
         expect(mounted.text()).not.toContain('January 18, 2027');
         expect(keptInTab()).toEqual([]);
-        await look(READY);
+        await look();
     });
 
     it('a kept evening comes back on its own day', async () => {
@@ -451,7 +440,7 @@ describe('the table of the day that changes', () => {
     it('a kept evening without a number comes back on the day of the shop', async () => {
         const first = await openWithCount();
         first.change('drawer_now', '');
-        const again = await open({ evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } }, READY);
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } });
         expect(again.text()).not.toContain('January 18, 2027');
         again.change('drawer_now', '90');
         await look(READY);
@@ -508,21 +497,21 @@ it.each<[string, (mounted: Awaited<ReturnType<typeof open>>) => Promise<void>]>(
         async (mounted) => {
             mounted.change('drawer_now', '3');
             mounted.change('drawer_now', '');
-            await look(READY);
+            await look();
         },
     ],
-    ['a line without anything in it', async (mounted) => tap(mounted, 'Not paid yet').then(() => look(READY))],
+    ['a line without anything in it', async (mounted) => tap(mounted, 'Not paid yet').then(() => look())],
 ])('an empty evening offers "We were closed" after %s, also after a reload', async (_name, touch) => {
     const mounted = await open();
     await touch(mounted);
     expect(mounted.text()).toContain('We were closed');
-    const again = await open({}, READY);
+    const again = await open();
     expect(again.text()).toContain('We were closed');
     again.change('drawer_now', '3');
     expect(again.text()).not.toContain('We were closed');
 
     again.change('drawer_now', '');
-    const saved = await open({ evening: SAVED }, refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY, {
+    const saved = await open({ evening: SAVED }, DAY, {
         answer: 'ready',
         lines: [],
         seen_hash: 'undo-1',
@@ -686,6 +675,252 @@ describe('a card is emptied only when what replaces it is there', () => {
     });
 });
 
+describe('the door does not take the day of the card any more', () => {
+    const GO_ON = 'Go on to January 19, 2027';
+    const ON_THE_19TH = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
+    const WHY = 'This is before the first day of the shop, 2027-01-19.';
+    const moves = () => {
+        server.page = { ...PAGE, today: '2027-01-19', evening: ON_THE_19TH };
+        server.refused = ['2027-01-18'];
+    };
+    const ofTheDay = () => (page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-18');
+
+    it.each<[string, () => Promise<Mounted>]>([
+        [
+            'the page asks again',
+            async () => {
+                const mounted = await openWithCount();
+                moves();
+                server.replies.push(refused(WHY));
+                await vi.advanceTimersByTimeAsync(60_000);
+                return mounted;
+            },
+        ],
+        [
+            'the page loads again',
+            async () => {
+                await openWithCount();
+                moves();
+                return open({ today: '2027-01-19', evening: ON_THE_19TH }, refused(WHY), refused(WHY));
+            },
+        ],
+        [
+            'the page loads again on the address of the day',
+            async () => {
+                ofTheDay();
+                await openWithCount();
+                moves();
+                return open({ today: '2027-01-19', evening: null }, refused(WHY), refused(WHY));
+            },
+        ],
+    ])('the numbers stay with the sentence of the door, and nothing is asked again: %s', async (_name, show) => {
+        const mounted = await show();
+        await settle(mounted);
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+        expect(mounted.text()).toContain('Monday, January 18, 2027');
+        expect(mounted.text()).toContain(WHY);
+        expect(mounted.text()).toContain('Add a cost');
+        expect(keptInTab()).toHaveLength(1);
+        server.replies.length = 0;
+        const [asked, sent] = [server.asked.length, server.sent.length];
+        await vi.advanceTimersByTimeAsync(50_000);
+        await settle(mounted);
+        expect([server.asked.length, server.sent.length]).toEqual([asked, sent]);
+        expect(server.asked.at(-1)).toBe('/w/carinderia/today?shop=shop-1&day=2027-01-18');
+
+        await tap(mounted, GO_ON);
+        await tap(mounted, 'Leave them');
+        if (page.url.includes('day=')) {
+            expect(page.visit.mock.calls[0][0]).toBe('/w/carinderia/today?shop=shop-1');
+            return;
+        }
+        expect(mounted.text()).toContain('Tuesday, January 19, 2027');
+        expect(keptInTab()).toEqual([]);
+    });
+
+    it.each([false, true])('a locked card keeps its two ways, on the address of the day: %s', async (isOfTheDay) => {
+        if (isOfTheDay) ofTheDay();
+        await save(await openWithCount(), 'lost');
+        moves();
+        const mounted = await open({ today: '2027-01-19', evening: isOfTheDay ? null : ON_THE_19TH }, 'lost');
+        expect(mounted.text()).toContain('Save again');
+        await save(mounted, 'lost');
+        expect(mounted.text()).toContain('Leave this one');
+        await save(mounted, refused(WHY));
+        expect(mounted.text()).toContain(WHY);
+        expect(mounted.text()).toContain(GO_ON);
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+    });
+
+    it('an evening without a number follows the day of its shop', async () => {
+        const mounted = await open();
+        moves();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle(mounted);
+        expect(mounted.text()).toContain('Tuesday, January 19, 2027');
+        expect(server.asked.slice(-2).map((url) => url.slice(-10))).toEqual(['2027-01-18', '2027-01-19']);
+    });
+
+    it('the address of such a day shows no evening when nothing is kept for it', async () => {
+        ofTheDay();
+        moves();
+        const mounted = await open({ today: '2027-01-19', evening: null });
+        expect(mounted.text()).not.toContain('In the drawer now');
+        expect(server.sent).toEqual([]);
+    });
+});
+
+describe('an evening with nothing on it has no sum', () => {
+    const ZERO = { ...READY, sold: '0', lines: [] };
+    const ON_THE_19TH = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
+    const shops = [SOFTWARE];
+    const typed = async () => {
+        const mounted = await open({ shops });
+        mounted.change('wallet-gcash', '780');
+        await look(READY);
+        return mounted;
+    };
+    const arrives = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+        server.page = { ...PAGE, shops, evening };
+        server.replies.push(...replies);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+
+    it.each<[string, () => Promise<Mounted>]>([
+        ['it opens', () => open({ shops })],
+        [
+            'the number is cleared',
+            async () => {
+                const mounted = await typed();
+                mounted.change('wallet-gcash', '');
+                return mounted;
+            },
+        ],
+        [
+            'it comes back from the tab',
+            async () => {
+                (await typed()).change('wallet-gcash', '');
+                return open({ shops });
+            },
+        ],
+        [
+            '"Go on"',
+            async () => {
+                const mounted = await typed();
+                await arrives(mounted, ON_THE_19TH);
+                await tap(mounted, 'Go on to January 19, 2027');
+                await tap(mounted, 'Leave them');
+                return mounted;
+            },
+        ],
+        [
+            '"Load again", and then the day is open again',
+            async () => {
+                const mounted = await typed();
+                await arrives(mounted, SAVED, refused(SAVED_ALREADY, { receipt: RECEIPT }));
+                await tap(mounted, 'Load again');
+                await tap(mounted, 'Leave them', DAY, { ...READY, lines: [] });
+                await arrives(mounted, OPEN);
+                return mounted;
+            },
+        ],
+    ])('no look is sent for it, and the first press on Save only looks: %s', async (_name, show) => {
+        const mounted = await show();
+        const sent = server.sent.length;
+        await look();
+        await settle(mounted);
+        expect(server.sent).toHaveLength(sent);
+        expect(mounted.text()).not.toContain('Sold');
+        await save(mounted, ZERO);
+        expect(server.sent.at(-1)).toMatchObject({ action: 'day.close', save: false });
+        expect(mounted.text()).toContain('Sold₱0');
+        expect(mounted.text()).toContain('Is this right? Press again.');
+        await save(mounted, DONE, DAY, { ...READY, lines: [] });
+        expect(server.sent.filter(({ save }) => save)).toHaveLength(1);
+    });
+
+    it('the sum of such a press goes when the day changed since', async () => {
+        const mounted = await open({ shops });
+        await save(mounted, ZERO);
+        await arrives(mounted, { ...OPEN, state: 'rest' });
+        await tap(mounted, 'We were open');
+        await arrives(mounted, OPEN);
+        expect(mounted.text()).not.toContain('Sold');
+    });
+});
+
+describe('a card that the person types on while another one gets its answer', () => {
+    const REST = { ...RECEIPT, action: 'day.rest', blanks: { ...RECEIPT.blanks, how_often: 'once' } };
+    const rested = async () => {
+        const mounted = await open();
+        await tap(mounted, 'We were closed');
+        await look({ ...READY, lines: [] });
+        server.page = { ...PAGE, evening: { ...OPEN, state: 'rest' } };
+        server.pageAfter = 8_000;
+        await save(mounted, { answer: 'done', receipt: REST });
+        return mounted;
+    };
+    const typesACost = (mounted: Mounted) => {
+        mounted.click('Add a cost');
+        mounted.enter('amount');
+        mounted.change('amount', '90');
+    };
+
+    it('the answer of the page after "We were closed" leaves the focus and the digits', async () => {
+        const mounted = await rested();
+        expect(server.focused).toEqual(['Monday, January 18, 2027']);
+        typesACost(mounted);
+        await look({ ...READY, lines: [] });
+        const field = server.active();
+        await vi.advanceTimersByTimeAsync(8_000);
+        await settle(mounted);
+        expect(server.focused).toHaveLength(1);
+        expect(server.active()).toBe(field);
+        expect(valueOf(mounted, 'amount')).toBe('90');
+    });
+
+    it.each<[string, object]>([
+        ['saved', DONE],
+        ['a question', GAP],
+        ['a blank', { answer: 'needs_blank', blanks: [{ name: 'i_took', why: 'Fill this in.' }] }],
+    ])('the answer to a Save leaves the focus too: %s', async (_name, answer) => {
+        const mounted = await openWithCount();
+        let come: (answer: object) => void = () => {};
+        await save(mounted, new Promise<object>((resolve) => (come = resolve)));
+        typesACost(mounted);
+        const field = server.active();
+        server.replies.push(...(answer === DONE ? [DAY, { ...READY, lines: [] }] : []));
+        come(answer);
+        await settle(mounted);
+        expect(server.focused).toEqual([]);
+        expect(server.active()).toBe(field);
+        expect(valueOf(mounted, 'amount')).toBe('90');
+    });
+
+    it('a cost on a rest day opens the day, and its Undo asks the page again', async () => {
+        const COST = { ...RECEIPT, action: 'cost.save', blanks: { amount: '90', what: 'Ice', day: '2027-01-18' } };
+        const LOOK = { ...READY, lines: [] };
+        const mounted = await open({ evening: { ...OPEN, state: 'rest' } });
+        expect(mounted.text()).toContain('Closed');
+        typesACost(mounted);
+        await look(LOOK);
+        server.page = PAGE;
+        const form = mounted.find((props) => props['aria-label'] === 'Add a cost' && 'onSubmit' in props);
+        server.replies.push({ answer: 'done', receipt: COST }, LOOK);
+        (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+        await settle(mounted);
+        expect(mounted.text()).toContain('In the drawer now');
+        expect(mounted.text()).not.toContain('Closed');
+        server.page = { ...PAGE, evening: { ...OPEN, state: 'rest' } };
+        const asked = server.asked.length;
+        await tap(mounted, 'Undo', { answer: 'done', receipt: { ...COST, action: 'undo' } });
+        expect(server.asked.slice(asked)).toEqual(['/w/carinderia/today?shop=shop-1&day=2027-01-18']);
+        expect(mounted.text()).toContain('Closed');
+        expect(mounted.text()).toContain('Taken back');
+    });
+});
+
 describe('the sentence of the door stands at the box that it is about', () => {
     const places = [...CARINDERIA.places, { id: 'maya', name: 'Maya', takes_money: true, is_wallet: true }];
     const shop = { ...CARINDERIA, places };
@@ -808,8 +1043,8 @@ describe('we were closed', () => {
         expect(mounted.text()).toContain('Closed');
         mounted.click('We were open');
         expect(valueOf(mounted, 'drawer_now')).toBe('');
-        await look({ ...refused('2027-01-18 is a rest day already.') });
-        expect(mounted.text()).not.toContain('rest day already');
+        await look();
+        expect(mounted.text()).not.toContain('Sold');
     });
 
     it('every week is only for who may change the shop', async () => {

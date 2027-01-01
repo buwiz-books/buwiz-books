@@ -50,6 +50,8 @@ export interface ActOptions {
     userId?: string;
     /** The only key that the action takes: an Undo has the ID of its receipt. */
     ownKey?: string;
+    /** Whether nothing is on the card. */
+    isEmpty?: (blanks: Blanks) => boolean;
     /** An action that only shows something asks as soon as it opens, and again with each press. */
     onlyShows?: boolean;
 }
@@ -168,6 +170,13 @@ export class Act {
         if (this.isUntouched && !isSame) this.replace({ blanks, filledFrom });
     }
 
+    /** An empty card that nobody is on. It does not look. */
+    clear({ blanks, filledFrom }: Filling) {
+        if (this.view.busy || this.view.isLocked) return;
+        this.forget();
+        this.replace({ key: `card-${randomKey()}`, blanks, filledFrom });
+    }
+
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
     load({ blanks, filledFrom }: Filling) {
         if (this.view.busy || this.view.isLocked) return;
@@ -190,13 +199,25 @@ export class Act {
         await this.send('press');
     }
 
-    /** Looks again when the page knows something newer, and shows no sum until the door has answered. */
-    look() {
+    /**
+     * Looks again when the page knows something newer, and shows no sum until the door has answered. With `isTelling` the
+     * card says it when the door refuses.
+     */
+    look(isTelling = false) {
         const { busy, isLocked, says } = this.view;
         if (busy || isLocked || says?.kind === 'saved') return;
         clearTimeout(this.timer);
         this.set({ shown: null, says: says?.kind === 'check' ? null : says });
-        void this.send('look');
+        this.lookByItself(isTelling);
+    }
+
+    /**
+     * Decided: a card with nothing on it looks only at a press, because a sum of nothing is not what the person put in and
+     * the next press would save it. The price is a second press for an evening that is zero.
+     */
+    private lookByItself(isTelling = false) {
+        if (!this.view.isLocked && this.options.isEmpty?.(this.view.blanks)) return;
+        void this.send(isTelling ? 'telling look' : 'look');
     }
 
     /** `words` is what the person writes about a gap. */
@@ -335,10 +356,10 @@ export class Act {
     /** New blanks need a new look, and an answer to a question was about the old ones. */
     private refill(card: Partial<Kept> & { blanks: Blanks }) {
         this.replace(card);
-        this.timer = setTimeout(() => void this.send('look'), LOOK_AFTER_MS);
+        this.timer = setTimeout(() => this.lookByItself(), LOOK_AFTER_MS);
     }
 
-    private async send(why: 'look' | 'press') {
+    private async send(why: 'look' | 'telling look' | 'press') {
         const mine = ++this.newest;
         const turn = nextTurn();
         const seenHash = why === 'press' ? this.view.shown?.seen_hash : undefined;
@@ -358,7 +379,9 @@ export class Act {
         const state = outcome.answer === 'shown' ? outcome.state : undefined;
         if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, state, receipt, turn } });
         if (seenHash !== undefined || wasLocked) this.lock(outcome, seenHash !== undefined);
-        this.take(outcome, why === 'press', wasLocked);
+        if (why === 'telling look' && outcome.answer === 'refused' && !outcome.receipt)
+            this.set({ shown: null, says: { kind: 'refused', why: outcome.why } });
+        else this.take(outcome, why === 'press', wasLocked);
     }
 
     private lock(outcome: Outcome, isSave: boolean) {
@@ -449,7 +472,7 @@ export class Act {
     private bringBack(kept: Kept) {
         this.replace({ ...kept, says: kept.isLocked ? { kind: 'no_answer' } : undefined });
         this.isTouched = true;
-        void this.send('look');
+        this.lookByItself();
     }
 
     private set(changes: Partial<ActView>) {
@@ -627,8 +650,23 @@ export function cardsOf(userId: string | undefined): string {
     return `books.act.1:${userId}:`;
 }
 
+function keptAs(userId: string | undefined, slug: string, action: string, of?: string): string {
+    return `${cardsOf(userId)}${slug}:${action}${of ? `:${of}` : ''}`;
+}
+
+/** Whether the tab or the phone holds a card of this kind. */
+export function isAnyKept(userId: string | undefined, slug: string, action: string, of: string): boolean {
+    const keepAs = keptAs(userId, slug, action, of);
+    return tabStorage.get(keepAs) !== null || phoneStorage.names(`${keepAs}:`).length > 0;
+}
+
 /** `of` is what the card is about, when each has a card of its own: an evening is kept for its shop. */
-export function useCard(action: string, { blanks, filledFrom }: Filling, of?: string): Card {
+export function useCard(
+    action: string,
+    { blanks, filledFrom }: Filling,
+    of?: string,
+    isEmpty?: ActOptions['isEmpty'],
+): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? '';
     return useAct({
@@ -636,7 +674,8 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, of?: st
         action,
         blanks,
         filledFrom,
-        keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}${of ? `:${of}` : ''}`,
+        keepAs: keptAs(auth.user?.id, slug, action, of),
+        isEmpty,
         userId: auth.user?.id,
     });
 }

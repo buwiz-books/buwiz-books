@@ -211,7 +211,7 @@ describe('the table of a day that changes on another phone', () => {
             ['Saved at', 'Load again'],
         ],
         ['saved, rested', saved, REST_PAGE, [], ['Closed', 'We were open'], ['Sold']],
-        ['saved here, rested', savedHere, REST_PAGE, [{ ...OPEN_DAY, state: 'rest' }, READY], ['Closed'], ['Sold']],
+        ['saved here, rested', savedHere, REST_PAGE, [{ ...OPEN_DAY, state: 'rest' }], ['Closed'], ['Sold']],
         ['saved, not read', saved, FIXED_PAGE, ['lost'], ['No answer yet.', 'Load again'], ['Sold', 'Undo']],
         ['taken back, saved', takenBack, FIXED_PAGE, [FIXED, LOOK_AT_UNDO], ['Sold₱3,950'], ['Taken back']],
         ['open and empty, saved', () => open(), SAVED, [DAY, LOOK_AT_UNDO], ['Sold₱3,850'], ['In the drawer now']],
@@ -314,8 +314,7 @@ describe('the table of a day that changes on another phone', () => {
         await tap(mounted, 'Load again');
         await tap(mounted, 'Leave them', DAY, LOOK_AT_UNDO);
         expect(mounted.text()).toContain('Sold₱3,850');
-        const why = '2027-01-18 is saved already. Nothing was changed.';
-        await look({ answer: 'refused', why, receipt: RECEIPT });
+        await look();
         expect(mounted.text()).not.toContain('is saved already');
     });
 
@@ -343,7 +342,6 @@ const CARDS = [
         leave: 'Leave them',
         done: [DONE, DAY, LOOK_AT_UNDO] as Reply[],
         result: 'Saved at 8:41 pm.',
-        focused: 'Saved at 8:41 pm.',
         savedAs: SAVED,
     },
     {
@@ -366,7 +364,6 @@ const CARDS = [
         leave: 'Leave it',
         done: [RESTED] as Reply[],
         result: 'Closed',
-        focused: 'Monday, January 18, 2027',
         savedAs: { ...OPEN, state: 'rest' } as Evening,
     },
 ];
@@ -454,8 +451,8 @@ describe.each(CARDS)('the card in work, by the same rows for both cards: $action
         await tap(mounted, 'Load again');
         await tap(mounted, card.leave, DAY, LOOK_AT_UNDO);
         expect(mounted.text()).toContain('Sold₱3,850');
-        expect(server.focused.at(-1)).toBe('Saved at 8:41 pm.');
-        await look(SAVED_ALREADY);
+        expect(server.focused.at(-1)).toBe('Monday, January 18, 2027');
+        await look();
     });
 
     it('filled, and rested elsewhere: it stays', async () => {
@@ -472,7 +469,7 @@ describe.each(CARDS)('the card in work, by the same rows for both cards: $action
         await tap(mounted, card.leave);
         expect(mounted.text()).toContain('January 19, 2027');
         expect(mounted.text()).not.toContain('January 18, 2027');
-        await look(READY);
+        await look();
     });
 
     it.each<[string, Evening, Reply[], string]>([
@@ -493,7 +490,7 @@ describe.each(CARDS)('the card in work, by the same rows for both cards: $action
         await save(mounted, ...card.done);
         expect(mounted.text()).toContain(card.result);
         expect(server.asked.slice(asked)).toEqual(['/w/carinderia/today?shop=shop-1&day=2027-01-18']);
-        expect(server.focused.at(-1)).toBe(card.focused);
+        expect(server.focused.at(-1)).toBe('Monday, January 18, 2027');
     });
 
     it('a look that finds its save after a reload does the same without the focus', async () => {
@@ -547,7 +544,7 @@ describe('a rest day that was saved here', () => {
         await arrives(mounted, evening, ...replies);
         expect(mounted.text()).toContain(words);
         expect(mounted.text()).not.toContain('How often?');
-        await look(...(evening.state === 'rest' ? [] : [READY_TO_REST]));
+        await look();
     });
 });
 
@@ -676,7 +673,7 @@ describe('"not saved" is said only of what the door did not save', () => {
         if (isAsked) return;
         expect(mounted.text()).toContain('January 19, 2027');
         expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('');
-        await look({ answer: 'needs_blank', blanks: [] });
+        await look();
     });
 });
 
@@ -710,7 +707,8 @@ it('when the day of the shop has ended, the saved day leads to the new one', asy
     expect(mounted.text()).toContain('₱3,850');
     await tap(mounted, 'Go on to January 19, 2027');
     expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('');
-    await look({ answer: 'needs_blank', blanks: [] });
+    mounted.change('drawer_now', '90');
+    await look(READY);
     expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
 });
 
@@ -741,12 +739,13 @@ describe('only a press moves the focus', () => {
         const mounted = await openWithCount();
         server.page = { ...PAGE, evening: SAVED };
         await save(mounted, DONE, 'lost');
-        expect(server.focused).toEqual(['Load again']);
+        // Its result has no number yet, so the focus goes to the day on the card.
+        expect(server.focused).toEqual(['Monday, January 18, 2027']);
         await tap(mounted, 'Load again', DAY, LOOK_AT_UNDO);
-        expect(server.focused.slice(1)).toEqual(['Saved at 8:41 pm.']);
+        expect(server.focused.slice(1)).toEqual(['Monday, January 18, 2027']);
         server.page = PAGE;
         await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
-        expect(server.focused.slice(2)).toEqual(['Taken back']);
+        expect(server.focused.slice(2)).toEqual(['Monday, January 18, 2027']);
         server.page = { ...PAGE, evening: ON_THE_19TH };
         await vi.advanceTimersByTimeAsync(86_401_000);
         await settle(mounted);
@@ -754,6 +753,5 @@ describe('only a press moves the focus', () => {
         await tap(mounted, 'Go on to January 19, 2027');
         await tap(mounted, 'Leave them');
         expect(server.focused.at(-1)).toBe('Tuesday, January 19, 2027');
-        await look({ answer: 'needs_blank', blanks: [] });
     });
 });

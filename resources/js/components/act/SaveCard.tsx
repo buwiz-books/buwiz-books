@@ -6,6 +6,7 @@ import {
     QuestionCard,
     BIG_BUTTON,
     QUIET_BUTTON,
+    moveFocus,
     useFocusAfterPress,
 } from '@/components/act/QuestionCard';
 import type { Card, Filling } from '@/lib/act';
@@ -62,7 +63,7 @@ export function SaveCard({
         told.current = view.says;
         if (view.says?.kind !== 'needs_blank') return;
         const why = form.current?.querySelector('[role="alert"]');
-        why?.parentElement?.querySelector<HTMLElement>('input, select')?.focus();
+        moveFocus(why?.parentElement?.querySelector<HTMLElement>('input, select'));
     }, [view.says]);
 
     return (

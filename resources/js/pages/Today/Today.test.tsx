@@ -560,33 +560,20 @@ it('a save on its way holds back the blanks and the chips', async () => {
     expect(valueOf(mounted, 'amount')).toBe('90');
 });
 
-/** Whether the button with this label takes the focus when it comes back. */
-function focusesOnItsReturn(mounted: Mounted, label: string, close: () => void): boolean {
-    close();
-    const focus = vi.fn();
-    const draw = mounted.find((props) => props.children === label && 'ref' in props).ref as (element: object) => void;
-    draw({ focus });
-    draw({ focus });
-    return focus.mock.calls.length === 1;
-}
-
 it('the focus goes to the first missing blank, or to the question', async () => {
-    const mounted = mount(<TodayShow {...TODAY} />);
-    const focus = vi.fn();
-    const blank = { querySelector: (names: string) => (names === 'input, select' ? { focus } : null) };
-    const form = mounted.find((props) => 'onSubmit' in props).ref as { current: object };
-    form.current = { querySelector: (name: string) => (name === '[role="alert"]' ? { parentElement: blank } : null) };
+    const focused: Array<Record<string, unknown>> = [];
+    const mounted = mount(<TodayShow {...TODAY} />, (element) => void focused.push(element));
     await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'amount', why: 'Fill this in.' }] });
     mounted.text();
-    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focused.map(({ id }) => id)).toEqual(['amount']);
 
     await save(mounted, { answer: 'question', question: 'another_one', words: 'Is this another one?' });
-    const question = mounted.find((props) => props.role === 'alertdialog');
-    expect(question.tabIndex).toBe(-1);
-    (question.ref as (element: object) => void)({ focus });
-    expect(focus).toHaveBeenCalledTimes(2);
+    mounted.text();
+    expect(focused.slice(1)).toMatchObject([{ role: 'alertdialog', tabIndex: -1 }]);
 
-    expect(focusesOnItsReturn(mounted, 'Save', () => mounted.click('No'))).toBe(true);
+    mounted.click('No');
+    mounted.text();
+    expect(focused.slice(2)).toMatchObject([{ type: 'submit', children: 'Save' }]);
 });
 
 it('a cost of Monday comes back on Tuesday with its day, unless the person said that it is there already', async () => {
@@ -609,7 +596,8 @@ it('a cost of Monday comes back on Tuesday with its day, unless the person said 
 });
 
 it('a locked card asks before it is left', async () => {
-    const mounted = mount(<TodayShow {...TODAY} />);
+    const focused: unknown[] = [];
+    const mounted = mount(<TodayShow {...TODAY} />, ({ children }) => void focused.push(children));
     mounted.change('amount', '90');
     await look(READY);
     await save(mounted, 'lost');
@@ -619,7 +607,8 @@ it('a locked card asks before it is left', async () => {
     const question = 'It may be saved. Look at the entries first. Leave it?';
     mounted.click('Leave this one');
     expect(mounted.text()).toContain(question);
-    expect(focusesOnItsReturn(mounted, 'Leave this one', () => mounted.click('Keep'))).toBe(true);
+    mounted.click('Keep');
+    expect(focused.at(-1)).toBe('Leave this one');
     expect(mounted.text()).not.toContain(question);
     expect(valueOf(mounted, 'amount')).toBe('90');
 

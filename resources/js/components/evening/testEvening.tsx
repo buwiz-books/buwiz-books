@@ -112,9 +112,13 @@ export const server = {
     pageAfter: 0,
     /** What the server has of each day. */
     days: {} as Record<string, Evening>,
+    /** The days that the door does not take. */
+    refused: [] as string[],
     /** What got the focus: the ID or the words of each element. */
     focused: [] as string[],
     asked: [] as string[],
+    /** The element that has the focus. */
+    active: (): object | null => null,
     tab: new Map<string, string>(),
     phone: new Map<string, string>(),
 };
@@ -128,8 +132,10 @@ export function startServer() {
         page: null,
         pageAfter: 0,
         days: {},
+        refused: [],
         focused: [],
         asked: [],
+        active: () => null,
         tab: new Map(),
         phone: new Map(),
     });
@@ -150,7 +156,15 @@ export function startServer() {
         },
     });
     const listens = { addEventListener: () => {}, removeEventListener: () => {} };
-    vi.stubGlobal('document', { querySelector: () => null, cookie: '', visibilityState: 'visible', ...listens });
+    vi.stubGlobal('document', {
+        querySelector: () => null,
+        cookie: '',
+        visibilityState: 'visible',
+        get activeElement() {
+            return server.active();
+        },
+        ...listens,
+    });
     vi.stubGlobal('window', listens);
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
@@ -177,6 +191,7 @@ export function startServer() {
 function eveningOf(day: string | null): Evening | null | undefined {
     const evening = server.page?.evening;
     if (!evening) return evening;
+    if (server.refused.includes(day ?? evening.day)) return null;
     server.days[evening.day] = evening;
     if (!day || day === evening.day) return evening;
     return { ...(server.days[day] ?? { ...OPEN, day }), shop_today: evening.shop_today };
@@ -215,6 +230,7 @@ export async function open(props: Partial<TodayShowProps> = {}, ...replies: Repl
     const mounted = mount(<TodayShow {...PAGE} {...props} />, (element) =>
         server.focused.push((element.id as string | undefined) ?? wordsOf(element.children)),
     );
+    server.active = mounted.active;
     await settle(mounted);
     return mounted;
 }

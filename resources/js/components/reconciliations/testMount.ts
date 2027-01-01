@@ -76,18 +76,23 @@ interface Stand {
     children: Stand[];
     focus: () => void;
     querySelector: (wanted: string) => Stand | null;
+    matches: (wanted: string) => boolean;
+    closest: (wanted: string) => Stand | null;
 }
 
 /**
  * Runs `root` and the function components in it. Elements of other kinds count as plain tags.
  *
  * With `onFocus` each tag with a `ref` gets a stand-in of its element, and `onFocus` hears the props of the one that gets
- * the focus.
+ * the focus. `active` is the element that has it, for `document.activeElement`.
  */
 export function mount(root: Element, onFocus?: (props: Record<string, unknown>) => void) {
     let instances = new Map<string, Slot[]>();
     let tags: Element[] = [];
     let nodes = new Map<Record<string, unknown>, Stand>();
+    /** An element stays the same one from drawing to drawing. */
+    let stands = new Map<string, Stand>();
+    let active: Stand | null = null;
     let text = '';
     type Ref = ((element: object | null) => void) | { current: unknown };
     let refs = new Map<string, Ref>();
@@ -104,24 +109,30 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
             if (before.get(id) !== ref || typeof ref !== 'function') give(ref, nodes.get(props)!);
     };
 
-    const standFor = ({ type, props }: Element, parentElement: Stand | null): Stand => {
-        const stand: Stand = {
-            tag: type as string,
+    const standFor = ({ type, props }: Element, path: string, parentElement: Stand | null): Stand => {
+        const tag = type as string;
+        const below = (stand: Stand): Stand[] => stand.children.flatMap((child) => [child, ...below(child)]);
+        const stand = stands.get(path) ?? ({} as Stand);
+        Object.assign(stand, {
+            tag,
             role: props.role,
             parentElement,
             children: [],
-            focus: () => onFocus?.(props),
-            querySelector: (wanted) => {
-                const isWanted = ({ tag, role }: Stand) =>
-                    wanted.split(', ').some((one) => one === tag || one === `[role="${role as string}"]`);
-                const below = (stand: Stand): Stand[] => stand.children.flatMap((child) => [child, ...below(child)]);
-                return below(stand).find(isWanted) ?? null;
+            focus: () => {
+                active = stand;
+                onFocus?.(props);
             },
-        };
+            querySelector: (wanted) => below(stand).find((one) => one.matches(wanted)) ?? null,
+            matches: (wanted) =>
+                wanted.split(', ').some((one) => one === tag || one === `[role="${props.role as string}"]`),
+            closest: (wanted) => (stand.matches(wanted) ? stand : (parentElement?.closest(wanted) ?? null)),
+        } satisfies Stand);
         parentElement?.children.push(stand);
         nodes.set(props, stand);
+        drawn.set(path, stand);
         return stand;
     };
+    let drawn = new Map<string, Stand>();
 
     const visit = (node: ReactNode, path: string, live: Map<string, Slot[]>, parent: Stand | null = null) => {
         if (Array.isArray(node)) {
@@ -140,8 +151,9 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
                 visit((type as Component)(props), id, live, parent);
             } else {
                 tags.push(node as Element);
-                if (onFocus && props.ref) found.set(`${path}/${type as string}`, [props.ref as Ref, props]);
-                visit(props.children as ReactNode, path, live, standFor(node as Element, parent));
+                const own = `${path}/${String(type)}${key ?? ''}`;
+                if (onFocus && props.ref) found.set(own, [props.ref as Ref, props]);
+                visit(props.children as ReactNode, own, live, standFor(node as Element, own, parent));
             }
         }
     };
@@ -152,6 +164,7 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
             isStale = false;
             tags = [];
             nodes = new Map();
+            drawn = new Map();
             text = '';
             effects = [];
             found = new Map();
@@ -159,6 +172,8 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
             visit(root, '', live);
             for (const [id, gone] of instances) if (!live.has(id)) gone.forEach((own) => own.cleanup?.());
             instances = live;
+            stands = drawn;
+            if (active && ![...stands.values()].includes(active)) active = null;
             if (onFocus) connect();
             effects.forEach((run) => run());
         }
@@ -195,10 +210,16 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
             update();
             return text;
         },
+        active: () => active,
+        hasFocus: (id: string) => active !== null && active === nodes.get(find((props) => props.id === id)),
+        /** The person goes to this field, or away from every field. */
+        enter: (id?: string) => void (active = id ? nodes.get(find((props) => props.id === id))! : null),
         change: (id: string, value: string) => act(find((props) => props.id === id).onChange, { target: { value } }),
-        click: (label: string) =>
+        click: (label: string) => {
+            active = null;
             act(find((props) => 'onClick' in props && labelOf(props.children as ReactNode).trim() === label).onClick, {
                 preventDefault: () => {},
-            }),
+            });
+        },
     };
 }

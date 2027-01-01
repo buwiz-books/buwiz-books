@@ -31,6 +31,7 @@ export function SavedDay({
     shop,
     day,
     known,
+    knownTurn,
     shopName,
     why,
     canUndo,
@@ -38,6 +39,7 @@ export function SavedDay({
     isToday,
     onUndoing,
     onUndone,
+    onRead,
     onNotSaved,
     onOpen,
     onChanged,
@@ -47,6 +49,8 @@ export function SavedDay({
     day: string;
     /** What the page knows of this day. Nothing while it has no answer about it. */
     known?: Evening;
+    /** When that was asked for, in the count of `nextTurn`. */
+    knownTurn: number;
     shopName: string;
     /** The sentence of the door, when the day was saved before with another card. */
     why?: string;
@@ -57,6 +61,8 @@ export function SavedDay({
     onUndoing: () => void;
     /** The save with this receipt was taken back here. Asks for the newest values of the page. */
     onUndone: (receipt?: string) => Promise<PageAnswer<object>>;
+    /** What the door says of the day. */
+    onRead: (heard?: Heard) => void;
     /** The door says that the day is not saved. */
     onNotSaved: (state: DayShown['state']) => void;
     /** Shows the boxes of the day that was taken back. */
@@ -109,9 +115,11 @@ export function SavedDay({
         if (now.state === known.state && (now.receipt_id ?? null) === known.receipt_id) return;
         setBefore(undefined);
         setHasChanged(true);
-        void card.act.press();
+        // The door was asked later than the page, so its answer is the day as it is now.
+        if (knownTurn > (card.view.heard?.turn ?? -1)) void card.act.press();
     }, [known, now, isUndoing, pageAnswer]);
     useEffect(() => {
+        if (now) onRead(card.view.heard);
         if (now && now.state !== 'saved') onNotSaved(now.state);
     }, [now]);
     useEffect(() => {
@@ -132,34 +140,34 @@ export function SavedDay({
 
     return (
         <section className={CARD} aria-label={t('The saved day')}>
-            <ShopAndDay name={shopName} day={day} />
+            {/* Its numbers can come long after the press, so the focus goes to what is there at once. */}
+            <ShopAndDay name={shopName} day={day} here={focus.here} />
             {why && (
                 <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">{said(why)}</p>
             )}
-            {shown && (
-                <>
-                    <h2
-                        ref={focus.here}
-                        tabIndex={-1}
-                        className="flex items-center gap-2 text-base font-bold text-emerald-800 focus:outline-none dark:text-emerald-300"
-                    >
-                        {isTakenBack ? (
-                            <Undo2 aria-hidden className="size-5" />
-                        ) : (
-                            <Check aria-hidden className="size-5" />
-                        )}
-                        {isTakenBack ? t('Taken back') : t('Saved at :time.', { time: at(savedAt ?? '') })}
-                    </h2>
-                    <div>
-                        <p className="text-base font-semibold">{t('Sold')}</p>
-                        <p
-                            className={`tabular-figures text-5xl font-bold wrap-anywhere ${isTakenBack ? 'line-through' : ''}`}
-                        >
-                            {money(numbers?.sold)}
-                        </p>
-                    </div>
-                </>
-            )}
+            {/* The focus is on the day above by then, so this is said. */}
+            <div role="status" className="space-y-5 empty:hidden">
+                {shown && (
+                    <>
+                        <h2 className="flex items-center gap-2 text-base font-bold text-emerald-800 dark:text-emerald-300">
+                            {isTakenBack ? (
+                                <Undo2 aria-hidden className="size-5" />
+                            ) : (
+                                <Check aria-hidden className="size-5" />
+                            )}
+                            {isTakenBack ? t('Taken back') : t('Saved at :time.', { time: at(savedAt ?? '') })}
+                        </h2>
+                        <div>
+                            <p className="text-base font-semibold">{t('Sold')}</p>
+                            <p
+                                className={`tabular-figures text-5xl font-bold wrap-anywhere ${isTakenBack ? 'line-through' : ''}`}
+                            >
+                                {money(numbers?.sold)}
+                            </p>
+                        </div>
+                    </>
+                )}
+            </div>
             {saved && (
                 <div className="space-y-1 text-base">
                     {stays != null && (
@@ -188,13 +196,9 @@ export function SavedDay({
                 </p>
             )}
             {failure ? <NotLoaded failure={failure} /> : <Note says={says} />}
-            {isGone && (
-                <p ref={focus.here} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
-                    {t('Not closed yet')}
-                </p>
-            )}
+            {isGone && <p className="text-2xl font-bold">{t('Not closed yet')}</p>}
             {(failure || says) && (
-                <button ref={focus.here} type="button" onClick={readAgain} className={QUIET_BUTTON}>
+                <button type="button" onClick={readAgain} className={QUIET_BUTTON}>
                     {t('Load again')}
                 </button>
             )}

@@ -123,6 +123,7 @@ it('a wallet is a line only while its box holds something', async () => {
     mounted.change('wallet-gcash', '7');
     mounted.change('wallet-gcash', '78');
     await look(READY);
+    mounted.change('drawer_now', '3,270');
     mounted.change('wallet-gcash', '');
     await look(READY);
     expect(server.sent.map(({ blanks }) => blanks.wallet_in)).toEqual([[{ place: 'gcash', amount: '78' }], []]);
@@ -149,7 +150,6 @@ it('without a drawer each line names its place', async () => {
     expect(has(mounted, 'paid_out.0.person')).toBe(false);
     mounted.click('Something else');
     expect(mounted.text()).not.toContain('Paid into another place');
-    await look(READY);
 });
 
 const KEPT_AS = 'books.act.1:1:carinderia:day.close:shop-1';
@@ -234,7 +234,7 @@ it('a box that the door asked for, or that held something, stays on the card', a
     const why = 'Write what was in the drawer in the morning.';
     await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why }] });
     // The answer came after the press, and a reload still knows it.
-    expect(has(await open({}, READY), 'drawer_start')).toBe(true);
+    expect(has(await open(), 'drawer_start')).toBe(true);
     for (const value of ['2', '']) {
         mounted.change('drawer_start', value);
         expect(mounted.find((props) => props.id === 'drawer_start').value).toBe(value);
@@ -252,8 +252,7 @@ it('a box that the door asked for, or that held something, stays on the card', a
         expect(has(again, id)).toBe(true);
     }
     expect(has(again, 'paid_out.0.from')).toBe(false);
-    await look(READY);
-    const third = await open({}, READY);
+    const third = await open();
     for (const id of ['drawer_start', 'said_total', 'paid_out.0.person']) expect(has(third, id)).toBe(true);
 });
 
@@ -265,7 +264,6 @@ it('another card does not keep the boxes of the one before', async () => {
     await settle(mounted);
     expect(mounted.text()).toContain('January 19, 2027');
     expect(has(mounted, 'drawer_start')).toBe(false);
-    await look(READY);
 });
 
 const NO_DRAWER = { ...CARINDERIA, has_drawer: false, drawer_id: null };

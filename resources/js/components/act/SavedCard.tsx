@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
-import { Note, NotLoaded, QUIET_BUTTON, QuestionCard, useFocusAfterPress } from '@/components/act/QuestionCard';
+import {
+    Note,
+    NotLoaded,
+    QUIET_BUTTON,
+    QuestionCard,
+    moveFocus,
+    useFocusAfterPress,
+} from '@/components/act/QuestionCard';
 import { CARD, ShownLines, useLoad, type Loaded } from '@/components/act/SaveCard';
 import { useUndo } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -13,6 +20,8 @@ interface SavedCardProps {
     hasUndo: boolean;
     nextLabel: string;
     onNext: () => Promise<Loaded>;
+    /** What was saved is taken back. */
+    onUndone?: () => void;
 }
 
 /**
@@ -20,7 +29,7 @@ interface SavedCardProps {
  * next card would hide the answer. The price is that an Undo without an answer holds them until it gets one, and a clear
  * no is one.
  */
-export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: SavedCardProps) {
+export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, onUndone }: SavedCardProps) {
     const { t } = useTexts();
     const [isUndone, setIsUndone] = useState(false);
     const [isUndoing, setIsUndoing] = useState(false);
@@ -31,7 +40,7 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
 
     // The Save button is gone, so the keyboard and the screen reader go on from here.
     useEffect(() => {
-        if (isPressed.current) heading.current?.focus();
+        if (isPressed.current) moveFocus(heading.current);
     }, [isTakenBack]);
 
     return (
@@ -64,6 +73,7 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
                             onUndone={(isPressedHere) => {
                                 isPressed.current = isPressedHere;
                                 setIsUndone(true);
+                                onUndone?.();
                             }}
                             onWaiting={setIsUndoing}
                         />
