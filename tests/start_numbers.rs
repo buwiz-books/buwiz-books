@@ -733,11 +733,11 @@ async fn a_first_number_of_0_is_the_only_one_too(app: Application) -> laravel::R
 #[laravel::test]
 async fn first_numbers_are_for_accounts_that_the_books_have_not_used(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
-    jen.imported("2027-01-18", BANK, CAPITAL, 45_571).await?;
+    jen.imported("2027-01-17", BANK, CAPITAL, 45_571).await?;
     jen.imported("2027-01-10", OWED_TO_US, CAPITAL, 12_000).await?;
     jen.imported("2027-01-10", CAPITAL, WE_OWE, 800).await?;
-    // It is after the first day.
-    jen.imported("2027-01-19", BOX, CAPITAL, 5).await?;
+    // It is not before the first day.
+    jen.imported("2027-01-18", BOX, CAPITAL, 5).await?;
     let start = jen.start_of_the_carinderia(shop_id).await?;
     let nobody = json!({ "owed_to_us": [], "we_owe": [] });
     let without = async |bank: &str| -> laravel::Result<Value> {
@@ -749,19 +749,23 @@ async fn first_numbers_are_for_accounts_that_the_books_have_not_used(app: Applic
         (
             "start-key-1",
             without("45,571").await?,
-            Some("Cash in Bank has 45,571.00 in the books already on 2027-01-18. Leave it out of the first numbers."),
+            Some(
+                "Cash in Bank has 45,571.00 in the books already before 2027-01-18. Leave it out of the first numbers.",
+            ),
         ),
         (
             "start-key-2",
             with(no_places.clone(), json!({ "we_owe": [] })),
             Some(
-                "Accounts Receivable has 12,000.00 in the books already on 2027-01-18. Leave it out of the first numbers.",
+                "Accounts Receivable has 12,000.00 in the books already before 2027-01-18. Leave it out of the first numbers.",
             ),
         ),
         (
             "start-key-3",
             with(no_places, json!({ "owed_to_us": [] })),
-            Some("Accounts Payable has 800.00 in the books already on 2027-01-18. Leave it out of the first numbers."),
+            Some(
+                "Accounts Payable has 800.00 in the books already before 2027-01-18. Leave it out of the first numbers.",
+            ),
         ),
         ("start-key-4", without("0").await?, None),
         ("start-key-5", without("").await?, None),
@@ -773,6 +777,50 @@ async fn first_numbers_are_for_accounts_that_the_books_have_not_used(app: Applic
         assert_eq!(given["answer"], if why.is_some() { "refused" } else { "done" });
     }
     assert_eq!(jen.balances([DRAWER, BOX, BANK]).await?, [2_700, 5_835, 45_571]);
+    Ok(())
+}
+
+/// Rule G again: a line that stands unchanged is not asked about.
+#[laravel::test]
+async fn an_entry_that_comes_later_leaves_the_first_numbers_open(app: Application) -> laravel::Result<()> {
+    for (slug, day, debit, credit, amount, in_the_bank) in [
+        ("withdrawal", "2027-01-18", CAPITAL, BANK, 500, 45_071),
+        ("import", "2027-01-10", BANK, CAPITAL, 1_000, 46_571),
+    ] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let start = jen.start_of_the_carinderia(shop_id).await?;
+        jen.done("start.numbers", "start-key-1", start.clone(), json!({}))
+            .await?;
+        jen.imported(day, debit, credit, amount).await?;
+        let changed = async |a_box: &str, bank: &str| -> laravel::Result<Value> {
+            let places = [(DRAWER, "2,700"), (BOX, a_box), (GCASH, "13,889"), (BANK, bank)];
+            Ok(with(start.clone(), json!({ "places": jen.places(&places).await? })))
+        };
+        let corrected = changed("5,900", "45,571").await?;
+        jen.done("start.numbers", "start-key-2", corrected.clone(), json!({}))
+            .await?;
+        assert_eq!(jen.balances([BOX, BANK]).await?, [5_900, in_the_bank], "{slug}");
+
+        let again = json!({
+            "action": "start.numbers", "version": 1, "repeat_key": "start-key-3", "save": false, "blanks": corrected,
+        });
+        let look = jen.knock(&jen.owner, again).await.json();
+        assert_eq!(
+            (&look["answer"], &look["lines"], &look["takes_back"]),
+            (&json!("ready"), &json!([]), &json!([])),
+            "{slug}: {look}"
+        );
+        let same = jen.press("start.numbers", "start-key-3", corrected, json!({})).await?;
+        assert_eq!(same["receipt"]["records"][0]["entries"], 0, "{slug}: {same}");
+
+        let other_bank = changed("5,900", "45,000").await?;
+        let given = jen.press("start.numbers", "start-key-4", other_bank, json!({})).await?;
+        let why = (slug == "import").then_some(
+            "Cash in Bank has 1,000.00 in the books already before 2027-01-18. Leave it out of the first numbers.",
+        );
+        assert_eq!(given.get("why").and_then(Value::as_str), why, "{slug}: {given}");
+        assert_eq!(given["answer"], if why.is_some() { "refused" } else { "done" });
+    }
     Ok(())
 }
 

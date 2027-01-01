@@ -796,7 +796,7 @@ impl DayClose {
             (Some(typed), None) => {
                 assert_can_be_the_first_number(workspace_id, shop.id, place, self.day).await?;
                 let account = LineAccount::of_place(workspace_id, place).await?;
-                let is_in_the_books = account.in_the_books_on(workspace_id, self.day).await?.is_some();
+                let is_in_the_books = account.in_the_books_before(workspace_id, self.day).await?.is_some();
                 first_number = (!is_in_the_books && !typed.is_zero()).then(|| typed.clone());
                 typed.clone()
             }

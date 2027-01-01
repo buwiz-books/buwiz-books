@@ -239,8 +239,27 @@ impl Work for StartNumbers {
             lines.push((account, Some(person.clone()), -amount));
         }
         lines.retain(|(.., amount)| !amount.is_zero());
-        for (account, ..) in &lines {
-            assert_not_in_the_books(workspace_id, account, self.first_day).await?;
+        let record = record(shop.id, self.first_day, "");
+        let location_id = Some(shop.dimension_id);
+        let for_the_books = |(account, person, amount): &(LineAccount, Option<Person>, Decimal)| {
+            Some(DoorLine {
+                account_id: account.id()?,
+                party_id: person.as_ref().map(|person| person.id),
+                tax_code_id: None,
+                location_id,
+                amount: amount.clone(),
+            })
+        };
+        let known_lines = lines.iter().filter_map(for_the_books).collect();
+        let changed = books::changed_lines(workspace_id, &record, known_lines).await?;
+        for (account, person, _) in &lines {
+            let person_id = person.as_ref().map(|person| person.id);
+            if changed
+                .iter()
+                .any(|line| Some(line.account_id) == account.id() && line.party_id == person_id)
+            {
+                assert_not_in_the_books(workspace_id, account, self.first_day).await?;
+            }
         }
         // What is left when everything that is owed is taken off belongs to the owner.
         let capital: Decimal = lines.iter().map(|(.., amount)| amount).sum();
@@ -254,23 +273,11 @@ impl Work for StartNumbers {
         let owed_by = owed_at_the_start(workspace_id, shop.id).await?;
         assert_nobody_paid_too_much(workspace_id, &owed_by, Without::StartOf(shop.id), &owed).await?;
 
-        let record = record(shop.id, self.first_day, "");
         let is_written = match &old {
-            Some(old) if old.first_day == self.first_day => {
-                let wanted = lines.iter().map(|(account, person, amount)| {
-                    Some(DoorLine {
-                        account_id: account.id()?,
-                        party_id: person.as_ref().map(|person| person.id),
-                        tax_code_id: None,
-                        location_id: Some(shop.dimension_id),
-                        amount: amount.clone(),
-                    })
-                });
-                match wanted.collect() {
-                    Some(wanted) => books::shows_already(workspace_id, &record, wanted).await?,
-                    None => false,
-                }
-            }
+            Some(old) if old.first_day == self.first_day => match lines.iter().map(for_the_books).collect() {
+                Some(wanted) => books::shows_already(workspace_id, &record, wanted).await?,
+                None => false,
+            },
             Some(_) | None => false,
         };
         let (closed_month, takes_back) = if is_written {
@@ -344,11 +351,12 @@ async fn assert_no_day_is_saved(workspace_id: Uuid, shop_id: Uuid) -> laravel::R
 }
 
 /// Decided: the first numbers are for accounts that the books have not used yet, because a balance that is there already
-/// would count twice. The price is that such a line is left out, and the books keep the number that they have.
+/// would count twice. Only a new or a changed line is asked. The price is that such a line is left out, and the books keep
+/// the number that they have.
 async fn assert_not_in_the_books(workspace_id: Uuid, account: &LineAccount, first_day: Date) -> laravel::Result<()> {
-    match account.in_the_books_on(workspace_id, first_day).await? {
+    match account.in_the_books_before(workspace_id, first_day).await? {
         Some(balance) => Err(laravel::Error::msg(format!(
-            "{} has {balance} in the books already on {first_day}. Leave it out of the first numbers.",
+            "{} has {balance} in the books already before {first_day}. Leave it out of the first numbers.",
             account.name()
         ))),
         None => Ok(()),

@@ -785,6 +785,33 @@ async fn a_morning_below_zero_says_what_can_be_done(app: Application) -> laravel
     Ok(())
 }
 
+/// Rule I again: the morning is compared with what the books held the evening before.
+#[laravel::test]
+async fn a_typed_morning_is_compared_with_the_evening_before(app: Application) -> laravel::Result<()> {
+    for (slug, imports, entries, drawer) in [
+        ("same-day", vec![("2027-01-18", DRAWER, CAPITAL, 50)], 1, 2_050),
+        (
+            "moved-out",
+            vec![
+                ("2027-01-10", DRAWER, CAPITAL, 2_000),
+                ("2027-01-18", CAPITAL, DRAWER, 2_000),
+            ],
+            0,
+            0,
+        ),
+    ] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        for (day, debit, credit, amount) in imports {
+            jen.imported(day, debit, credit, amount).await?;
+        }
+        let evening = json!({ "shop": shop_id, "day": "2027-01-18", "drawer_start": "2,000", "drawer_now": "2,000" });
+        let closed = jen.press("day.close", "day-key-1", evening, json!({})).await?;
+        assert_eq!(closed["receipt"]["records"][0]["entries"], entries, "{slug}: {closed}");
+        assert_eq!(jen.balances([DRAWER, CAPITAL]).await?, [drawer, -drawer], "{slug}");
+    }
+    Ok(())
+}
+
 /// Rule C in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md. Each answer is followed by what
 /// it says.
 #[laravel::test]

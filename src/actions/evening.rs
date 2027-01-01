@@ -492,9 +492,12 @@ impl LineAccount {
         }
     }
 
-    /// What the books have in this account at the end of `day` that no card wrote, such as an import, a journal or the
-    /// transactions page, in words on the side that the account grows on. Nothing when that is zero.
-    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<String>> {
+    /// What the books hold in this account before `day`: the balance of the entries that no card wrote, such as an import,
+    /// a journal or the transactions page, in words on the side that the account grows on. Nothing when that is zero.
+    ///
+    /// Decided: a first number and a typed morning are counts at the start of their day, so an entry of the day itself is
+    /// not compared with them. The price: a balance that is imported with the date of that day counts beside them.
+    pub async fn in_the_books_before(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<String>> {
         let Some(CostAccount { id, .. }) = self.account() else {
             return Ok(None);
         };
@@ -507,7 +510,7 @@ impl LineAccount {
              JOIN journal_headers h ON h.id = l.journal_header_id
              JOIN accounts a ON a.id = l.account_id
              WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
-               AND h.source <> 'system' AND h.entry_date <= {day}
+               AND h.source <> 'system' AND h.entry_date < {day}
              GROUP BY a.normal_balance
              HAVING SUM(l.debit - l.credit) <> 0"
         )

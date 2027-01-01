@@ -537,7 +537,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | A day after today, or before the year 2000 | refused | refused |
 | Anything after a day of the shop was saved | refused, by rule A | refused |
 | Something moved in a place before the first day of its first number | refused, by rule C | refused |
-| An amount for an account that has a balance from elsewhere | refused, by rule G | refused |
+| A new or a changed amount for an account that had a balance from elsewhere before the first day | refused, by rule G | refused |
 
 An empty drawer_start takes the number that is known. An empty place is the drawer. stays_for_tomorrow is what stays in the drawer, and the rest goes to the box at home. Empty means that everything stays.
 
@@ -571,12 +571,14 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | F. A shop holds a place when it has a money line there, or a first number that stands, also when that is 0 | a shop without a drawer needs one, and any shop holds Cash on Hand, also this shop itself | the shop gets a drawer account of its own. Cash on Hand becomes its drawer only while nothing has moved there: no money line of any shop and no first number. The price: such a shop has its earlier cash in Cash on Hand and its drawer in a second account |
 | F | a shop that has its drawer is saved again | it keeps the drawer, whatever moved there since |
 | F | another shop has a first number for a place that has its first number already | "GCash has its first number already, with The Carinderia. Leave it out here." |
-| G. The first numbers are for accounts that the books have not used yet | an amount for an account with a balance on the first day that no card wrote: an import, a journal, or the transactions page | "Cash in Bank has 45,571.00 in the books already on 2027-01-18. Leave it out of the first numbers." |
+| G. The first numbers are for accounts that the books have not used yet | a new or a changed amount for an account that had a balance before the first day that no card wrote: an import, a journal, or the transactions page | "Cash in Bank has 45,571.00 in the books already before 2027-01-18. Leave it out of the first numbers." |
 | G | such a line is left out, is empty, or is 0 | done. The books keep the number that they have |
+| G | a line that stands unchanged on the same first day, while another line is corrected or the same numbers are sent again | done. It is not asked about again |
+| G | an entry that no card wrote, dated on the first day or later | done. A first number is a count at the start of its day. The price: a balance that is imported with the date of the first day counts beside it |
 | H. Money comes in only to cash, a wallet or a bank account | a credit card in the first numbers, in wallet_in, or as the place of a payment or of money_in_no_sale | "BPI Credit Card is a debt, not a place of money. Leave it out." |
 | H | a cost that the credit card pays | done, as before |
 | I. A morning that is typed by hand is the first number of the drawer | the first closing with a drawer, and no first number for it | the part "start" of that day: the amount against Owner's Capital. Rules C and F count from that day, and the Undo of the day takes it back |
-| I | the same, and the account of the drawer has a balance that no card wrote, or the morning is 0 | nothing is posted for the morning. It is the first number all the same |
+| I | the same, and the account of the drawer had a balance before the day that no card wrote, or the morning is 0 | nothing is posted for the morning. It is the first number all the same |
 | I | the drawer paid something before that day | refused, by rule C: that day is closed first, or the cost is taken back |
 
 **Undo of a day and of the first numbers**

@@ -179,7 +179,8 @@ impl Business {
     }
 
     /// The account of a drawer holds what its last saved day says stays and what moved since. Before its first saved day it
-    /// holds what the cards wrote.
+    /// holds what the cards wrote. An entry that no card wrote is in the first count when it is dated before that day, and
+    /// a later one is left out.
     async fn assert_the_drawers_hold_what_stays(&self) -> laravel::Result<()> {
         let id = self.id;
         let drawers: Vec<(String, Decimal, Decimal)> = db::query!(
@@ -188,7 +189,9 @@ impl Business {
                  FROM money_lines WHERE workspace_id = {id} AND state = 'counted'
              ),
              counted AS (
-                 SELECT p.id, p.name, p.account_id, last.day AS last_day, last.stays
+                 SELECT p.id, p.name, p.account_id, last.day AS last_day, last.stays,
+                        (SELECT MIN(day) FROM shop_days
+                         WHERE shop_id = p.shop_id AND state = 'saved' AND counted_amount IS NOT NULL) AS first_day
                  FROM financial_accounts p
                  LEFT JOIN LATERAL (
                      SELECT day, COALESCE(stays_for_tomorrow, counted_amount) AS stays FROM shop_days
@@ -200,7 +203,7 @@ impl Business {
              SELECT c.name,
                     (SELECT COALESCE(SUM(l.debit - l.credit), 0) FROM journal_lines l
                      JOIN journal_headers h ON h.id = l.journal_header_id AND h.status = 'posted'
-                     WHERE l.account_id = c.account_id AND (h.source = 'system' OR c.last_day IS NOT NULL)),
+                     WHERE l.account_id = c.account_id AND (h.source = 'system' OR h.entry_date < c.first_day)),
                     CASE WHEN c.last_day IS NULL
                     THEN (SELECT COALESCE(SUM(amount), 0) FROM moved WHERE place_id = c.id)
                     ELSE c.stays

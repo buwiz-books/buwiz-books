@@ -211,6 +211,22 @@ pub(crate) async fn shows_already(
     Ok(is_shown(&net(lines), &standing.iter().collect::<Vec<_>>(), record.day))
 }
 
+/// The lines of the only part of the record that do not stand already, one for each account, person, tax code and place.
+pub(crate) async fn changed_lines(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    lines: Vec<DoorLine>,
+) -> laravel::Result<Vec<DoorLine>> {
+    let standing = read_standing_lines(workspace_id, record).await?;
+    let shown = net(standing
+        .iter()
+        .filter(|line| line.counts_on() == record.day)
+        .map(StandingLine::line));
+    let mut changed = net(lines);
+    changed.retain(|line| !shown.contains(line));
+    Ok(changed)
+}
+
 /// Locks what stands for all these records, in the order of the entries, before the first of them is taken back.
 pub(crate) async fn hold_entries(workspace_id: Uuid, records: &[Record<'_>]) -> laravel::Result<()> {
     let mut journal_ids = Vec::new();
