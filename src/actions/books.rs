@@ -14,6 +14,8 @@ pub(crate) struct Record<'a> {
     pub kind: &'a str,
     pub id: Uuid,
     pub day: Date,
+    /// The date of a new entry, when that is not `day`. Then `day` is its tax day.
+    pub entry_day: Option<Date>,
     /// The description of its entries.
     pub words: &'a str,
 }
@@ -120,9 +122,7 @@ pub(crate) async fn show(
     for Part { name, lines } in parts {
         let mut standing: Vec<&StandingLine> = standing.iter().filter(|line| line.part == name).collect();
         let wanted = net(lines);
-        let shown = net(standing.iter().map(|line| line.line()));
-        let same_lines = wanted.len() == shown.len() && wanted.iter().all(|line| shown.contains(line));
-        if same_lines && standing.iter().all(|line| line.counts_on() == record.day) {
+        if is_shown(&wanted, &standing, record.day) {
             continue;
         }
 
@@ -146,7 +146,7 @@ pub(crate) async fn show(
         if !wanted.is_empty() {
             // On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
             let same_day = standing.iter().find(|line| line.counts_on() == record.day);
-            let date = same_day.map_or(record.day, |line| line.entry_date);
+            let date = same_day.map_or(record.entry_day.unwrap_or(record.day), |line| line.entry_date);
             let (entry_date, tax_day) = books.days(date, record.day)?;
             let input = DoorEntryInput {
                 entry_date,
@@ -191,6 +191,61 @@ pub(crate) async fn show(
         .await?;
     }
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
+}
+
+/// Whether these lines of a part stand already and count on this day.
+fn is_shown(wanted: &[DoorLine], standing: &[&StandingLine], day: Date) -> bool {
+    let shown = net(standing.iter().map(|line| line.line()));
+    wanted.len() == shown.len()
+        && wanted.iter().all(|line| shown.contains(line))
+        && standing.iter().all(|line| line.counts_on() == day)
+}
+
+/// Whether `show` with these lines as the only part of the record posts nothing. It only reads.
+pub(crate) async fn shows_already(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    lines: Vec<DoorLine>,
+) -> laravel::Result<bool> {
+    let standing = read_standing_lines(workspace_id, record).await?;
+    Ok(is_shown(&net(lines), &standing.iter().collect::<Vec<_>>(), record.day))
+}
+
+/// The lines of the only part of the record that do not stand already, one for each account, person, tax code and place.
+pub(crate) async fn changed_lines(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    lines: Vec<DoorLine>,
+) -> laravel::Result<Vec<DoorLine>> {
+    let standing = read_standing_lines(workspace_id, record).await?;
+    let shown = net(standing
+        .iter()
+        .filter(|line| line.counts_on() == record.day)
+        .map(StandingLine::line));
+    let mut changed = net(lines);
+    changed.retain(|line| !shown.contains(line));
+    Ok(changed)
+}
+
+/// Locks what stands for all these records, in the order of the entries, before the first of them is taken back.
+pub(crate) async fn hold_entries(workspace_id: Uuid, records: &[Record<'_>]) -> laravel::Result<()> {
+    let mut journal_ids = Vec::new();
+    for record in records {
+        let standing = read_standing_lines(workspace_id, record).await?;
+        journal_ids.extend(standing.iter().map(|line| line.journal_id));
+    }
+    JournalService::lock_journals(workspace_id, &journal_ids).await
+}
+
+/// The entry date and the tax day that `show` gives a new entry on `day`. It only reads.
+pub(crate) async fn written_on(workspace_id: Uuid, day: Date) -> laravel::Result<(Date, Option<Date>)> {
+    let books: Books = db::query!(
+        "SELECT functional_currency, timezone, books_closed_through FROM workspaces WHERE id = {workspace_id}"
+    )
+    .select_one_as()
+    .await?
+    .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
+    books.days(day, day)
 }
 
 /// A line of the entry that would take back what stands for a record.

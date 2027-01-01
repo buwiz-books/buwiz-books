@@ -6,12 +6,14 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
-use super::books::{self, TakeBackLine};
+use super::books::{self, Record, TakeBackLine};
 use super::cost_save::{self, StandingCost};
 use super::cost_words::CostAccount;
-use super::door::{Plan, Save, Work, Written};
+use super::day_close::{self, StandingDay};
+use super::door::{Plan, Save, Work, Written, write_this_today};
 use super::kinds::{Blanks, NeedsBlank};
 use super::receipts::{self, Receipt};
+use super::start_numbers::{self, StandingStart};
 use super::{Action, TakenBack};
 use crate::accounting::PeriodCloseService;
 
@@ -49,6 +51,8 @@ impl Work for Undo {
         };
         match taken_back(&receipt)? {
             TakenBack::Cost => cost_save::hold_saved(workspace_id, &receipt).await?,
+            TakenBack::Start => start_numbers::hold_saved(workspace_id, &receipt).await?,
+            TakenBack::Day => day_close::hold_saved(workspace_id, &receipt).await?,
             TakenBack::Never(_) => {}
         }
         PeriodCloseService::lock_workspace_for_share(workspace_id).await
@@ -67,12 +71,18 @@ impl Work for Undo {
         let receipt = receipts::with_id(workspace_id, self.receipt_id)
             .await?
             .ok_or_else(|| laravel::Error::msg("This receipt is not in this business."))?;
-        let cost = match taken_back(&receipt)? {
-            TakenBack::Cost => StandingCost::of(workspace_id, &receipt).await?,
+        let standing = match taken_back(&receipt)? {
+            TakenBack::Cost => Standing::Cost(StandingCost::of(workspace_id, &receipt).await?),
+            TakenBack::Start => Standing::Start(StandingStart::of(workspace_id, &receipt).await?),
+            TakenBack::Day => Standing::Day(StandingDay::of(workspace_id, &receipt).await?),
             TakenBack::Never(why) => return Err(laravel::Error::msg(why)),
         };
         let mut lines = Vec::new();
-        for line in books::take_back_lines(workspace_id, &cost.record()).await? {
+        let mut taken = Vec::new();
+        for record in standing.records() {
+            taken.extend(books::take_back_lines(workspace_id, &record).await?);
+        }
+        for line in taken {
             let account_id = line.account_id;
             let account: CostAccount = db::query!(
                 "SELECT id, account_number, name FROM accounts WHERE workspace_id = {workspace_id} AND id = {account_id}"
@@ -85,16 +95,41 @@ impl Work for Undo {
         Ok(UndoPlan {
             receipt_id: receipt.id,
             closed_through: PeriodCloseService::closed_through(workspace_id).await?,
-            cost,
+            standing,
             lines,
         })
+    }
+}
+
+/// What a receipt saved and what still stands of it.
+enum Standing {
+    Cost(StandingCost),
+    Start(StandingStart),
+    Day(StandingDay),
+}
+
+impl Standing {
+    fn records(&self) -> Vec<Record<'_>> {
+        match self {
+            Self::Cost(cost) => vec![cost.record()],
+            Self::Start(start) => vec![start.record()],
+            Self::Day(day) => day.records(),
+        }
+    }
+
+    fn what_day_and_currency(&self) -> (&str, Date, &str) {
+        match self {
+            Self::Cost(cost) => (&cost.what, cost.day, &cost.currency),
+            Self::Start(start) => (&start.what, start.first_day, &start.currency),
+            Self::Day(day) => (&day.what, day.day, &day.currency),
+        }
     }
 }
 
 pub(crate) struct UndoPlan {
     receipt_id: Uuid,
     closed_through: Option<Date>,
-    cost: StandingCost,
+    standing: Standing,
     lines: Vec<(TakeBackLine, CostAccount)>,
 }
 
@@ -116,27 +151,29 @@ impl Plan for UndoPlan {
                 })
             })
             .collect();
+        let (what, day, currency) = self.standing.what_day_and_currency();
         json!({
-            "what": self.cost.what,
-            "day": self.cost.day,
-            "currency": self.cost.currency,
+            "what": what,
+            "day": day,
+            "currency": currency,
             "lines": lines,
         })
     }
 
-    /// Decided: an Undo in a closed month is asked and not refused, because it repairs a mistake and the closed month stays
-    /// as it is. The price is that the month of today shows the opposite.
+    /// Decided: an Undo of a cost in a closed month is asked and not refused, because it repairs a mistake and the closed
+    /// month stays as it is. The price is that the month of today shows the opposite. An old debt that an open day wrote
+    /// into a closed month is asked about in the same way.
     fn closed_month(&self) -> Option<String> {
         let closed = self.closed_through?;
         let (moved, _) = self.lines.iter().find(|(line, _)| line.entry_date != line.old_date)?;
-        Some(format!(
-            "The books are closed until {closed}. Write this today, {}? It still counts for tax on {}.",
-            moved.entry_date,
-            moved.tax_day.unwrap_or(moved.entry_date),
-        ))
+        Some(write_this_today(closed, moved.entry_date, moved.tax_day))
     }
 
     async fn write(self, save: &Save) -> laravel::Result<Written> {
-        self.cost.take_back(save, self.receipt_id).await
+        match self.standing {
+            Standing::Cost(cost) => cost.take_back(save, self.receipt_id).await,
+            Standing::Start(start) => start.take_back(save, self.receipt_id).await,
+            Standing::Day(day) => day.take_back(save, self.receipt_id).await,
+        }
     }
 }
