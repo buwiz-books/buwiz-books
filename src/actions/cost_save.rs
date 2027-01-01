@@ -14,7 +14,7 @@ use super::evening;
 use super::kinds::{Blanks, NeedsBlank, name_key};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
-use super::start_numbers::Start;
+use super::start_numbers::{InPlace, assert_fits_the_first_day};
 use crate::accounting::journal::DoorLine;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
@@ -84,7 +84,7 @@ impl Work for CostSave {
         let others: Vec<String> = db::query!(
             "SELECT what FROM costs
              WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'counted'
-               AND total = {amount}"
+               AND total = {amount} AND came_from <> 'start'"
         )
         .select_as()
         .await?;
@@ -112,14 +112,6 @@ impl Work for CostSave {
         // not saved here.
         if self.day < FIRST_DAY {
             return Err(laravel::Error::msg("This day is too long ago. Check the year."));
-        }
-        // Decided: nothing is written before the first day of a shop, because the first numbers have it already. The price
-        // is that an older cost needs an earlier first day. A shop without first numbers takes it.
-        if Start::of(workspace_id, shop.id)
-            .await?
-            .is_some_and(|start| self.day < start.first_day)
-        {
-            return Err(laravel::Error::msg("This is before the first day of the shop."));
         }
         let place_id = self.place_id;
         let place: ShopPlace = db::query!(
@@ -150,6 +142,7 @@ impl Work for CostSave {
                 place.name
             )));
         }
+        assert_fits_the_first_day(workspace_id, &place, InPlace::Line(self.day)).await?;
         if let Some(person_id) = self.person_id {
             let exists: Option<i64> = db::query!(
                 "SELECT 1::BIGINT FROM parties WHERE workspace_id = {workspace_id} AND id = {person_id} AND is_active"

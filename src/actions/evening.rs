@@ -181,17 +181,6 @@ pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) ->
     Ok(place)
 }
 
-/// A place that the standing first numbers name, also when the shop can not use it any more.
-pub(super) async fn standing_place(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<ShopPlace> {
-    db::query!(
-        "SELECT id, account_id, name, account_kind, shop_id FROM financial_accounts
-         WHERE workspace_id = {workspace_id} AND id = {place_id}"
-    )
-    .select_one_as()
-    .await?
-    .ok_or_else(|| laravel::Error::msg("A place of the first numbers is gone"))
-}
-
 #[derive(Debug, Clone)]
 pub(super) struct Person {
     pub id: Uuid,
@@ -218,39 +207,20 @@ impl Person {
 /// The people of a business, and those that this save would add.
 pub(super) struct People {
     all: Vec<Person>,
-    /// Those that nobody can choose any more.
-    inactive: Vec<Person>,
 }
 
 impl People {
     pub async fn of(workspace_id: Uuid) -> laravel::Result<Self> {
-        let known: Vec<(Uuid, String, bool)> =
-            db::query!("SELECT id, name, is_active FROM parties WHERE workspace_id = {workspace_id}")
+        let known: Vec<(Uuid, String)> =
+            db::query!("SELECT id, name FROM parties WHERE workspace_id = {workspace_id} AND is_active")
                 .select_as()
                 .await?;
-        let (active, inactive): (Vec<_>, Vec<_>) = known.into_iter().partition(|(.., is_active)| *is_active);
-        let people = |known: Vec<(Uuid, String, bool)>| {
-            let people = known.into_iter().map(|(id, name, _)| Person {
-                id,
-                name,
-                is_new: false,
-            });
-            people.collect()
-        };
-        Ok(Self {
-            all: people(active),
-            inactive: people(inactive),
-        })
-    }
-
-    /// A person whom the standing first numbers name, also when nobody can choose them any more.
-    pub fn standing(&mut self, who: &Who) -> laravel::Result<Person> {
-        if let Who::Known(id) = who
-            && let Some(person) = self.inactive.iter().find(|person| person.id == *id)
-        {
-            return Ok(person.clone());
-        }
-        self.find(who)
+        let all = known.into_iter().map(|(id, name)| Person {
+            id,
+            name,
+            is_new: false,
+        });
+        Ok(Self { all: all.collect() })
     }
 
     /// Decided: a typed name is the person whose name looks the same, by the rule of the door for names, and else a new
@@ -444,13 +414,25 @@ impl LineAccount {
 
     pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
         let account_id = place.account_id;
-        db::query!(
-            "SELECT id, account_number, name FROM accounts WHERE workspace_id = {workspace_id} AND id = {account_id}"
+        let account: Option<(Uuid, String, String, bool)> = db::query!(
+            "SELECT id, account_number, name, is_active FROM accounts
+             WHERE workspace_id = {workspace_id} AND id = {account_id}"
         )
         .select_one_as()
-        .await?
-        .map(Self::Known)
-        .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))
+        .await?;
+        let (id, account_number, name, is_active) =
+            account.ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+        if !is_active {
+            return Err(laravel::Error::msg(format!(
+                "The account '{account_number} {name}' of {} is not active. Activate it first.",
+                place.name
+            )));
+        }
+        Ok(Self::Known(CostAccount {
+            id,
+            account_number,
+            name,
+        }))
     }
 
     pub fn shown(&self, part: &str, person: Option<&Person>, amount: &Decimal) -> Value {

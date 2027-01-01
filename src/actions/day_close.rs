@@ -21,7 +21,7 @@ use super::evening::{
 use super::kinds::{Blanks, Filled, Kind, NeedsBlank, Who, name_key};
 use super::receipts::{self, Receipt};
 use super::shop_save::open_shop;
-use super::start_numbers::Start;
+use super::start_numbers::{InPlace, Start, assert_fits_the_first_day};
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::journal::DoorLine;
@@ -355,6 +355,14 @@ impl Work for DayClose {
             said_total: self.said_total.clone(),
         };
         let sum = evening.sum().map_err(|wrong| can_not_be(&wrong, &places))?;
+        let mut written_to = BTreeSet::new();
+        for line in sum.parts.iter().flat_map(|part| &part.lines) {
+            if let Role::Place(key) = &line.role
+                && written_to.insert(key)
+            {
+                assert_fits_the_first_day(workspace_id, places.get(key)?, InPlace::Line(self.day)).await?;
+            }
+        }
         if let Some(drawer) = &drawer {
             self.assert_next_day_fits(workspace_id, &shop, drawer).await?;
         }

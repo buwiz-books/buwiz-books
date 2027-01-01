@@ -6,7 +6,7 @@ use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::books::{self, Part, Record, TakeBackLine};
@@ -14,7 +14,7 @@ use super::door::{Plan, Save, Work, Written, closed_month};
 use super::evening::{
     self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, saved_record,
 };
-use super::kinds::{Blanks, NeedsBlank, Who, name_key};
+use super::kinds::{Blanks, NeedsBlank, Who};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
 use crate::accounting::PeriodCloseService;
@@ -27,51 +27,47 @@ pub(crate) struct StartNumbers {
     shop_id: Uuid,
     first_day: Date,
     places: Vec<(Uuid, Option<Decimal>)>,
-    owed_to_us: Vec<SentLine>,
-    we_owe: Vec<SentLine>,
-    deposits: Vec<SentLine>,
+    owed_to_us: Vec<(Who, Option<Decimal>)>,
+    we_owe: Vec<(Who, String, Option<Decimal>)>,
+    deposits: Vec<(Who, Option<Decimal>)>,
 }
 
-/// A line of a person. Only what the shop owes says what it was for.
-struct SentLine {
-    who: Who,
-    what: String,
-    amount: Option<Decimal>,
-}
-
-/// The first numbers of a shop that stand now, as the record of their receipt keeps them.
-#[derive(Deserialize)]
+/// The first numbers of a shop that stand now, as their receipt keeps them.
 pub(super) struct Start {
     pub version: i32,
     pub first_day: Date,
     places: Vec<StartPlace>,
-    owed_to_us: Vec<StartLine>,
-    we_owe: Vec<StartLine>,
-    deposits: Vec<StartLine>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct StartPlace {
     place: Uuid,
     amount: Option<Decimal>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct StartLine {
-    /// The ID, or the name of a person who is not added while the amount is not known.
-    person: String,
-    what: String,
-    amount: Option<Decimal>,
-}
-
 impl Start {
-    /// Decided: the record of the receipt holds all numbers that stand, also those that were left out of a change or are
-    /// not known yet, so no table repeats them. The price is that they are read from the last receipt.
+    /// Decided: the receipts are the only place that holds the first day and the lines that are not known yet, so no
+    /// table repeats them. The price is that they are read from the blanks of the last receipt.
     pub async fn of(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<Self>> {
         match last_receipt(workspace_id, shop_id).await? {
-            Some((action, _, record)) if action == "start.numbers" => Ok(Some(serde_json::from_value(record)?)),
+            Some((action, version, blanks)) if action == "start.numbers" => Ok(Some(Self::read(version, blanks)?)),
             Some(_) | None => Ok(None),
         }
+    }
+
+    fn read(version: i32, blanks: Value) -> laravel::Result<Self> {
+        #[derive(Deserialize)]
+        struct Kept {
+            first_day: Date,
+            #[serde(default)]
+            places: Vec<StartPlace>,
+        }
+        let Kept { first_day, places } = serde_json::from_value(blanks)?;
+        Ok(Self {
+            version,
+            first_day,
+            places,
+        })
     }
 
     /// The first number of this place, or nothing when it is not known yet.
@@ -81,10 +77,10 @@ impl Start {
     }
 }
 
-/// The action, the version and the record of the last save or Undo of the first numbers of this shop.
+/// The action, the version and the blanks of the last save or Undo of the first numbers of this shop.
 async fn last_receipt(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<(String, i32, Value)>> {
     db::query!(
-        "SELECT r.action, (saved.record->>'version')::integer, saved.record
+        "SELECT r.action, (saved.record->>'version')::integer, r.blanks
          FROM action_receipts r
          CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
          WHERE r.workspace_id = {workspace_id} AND r.action IN ('start.numbers', 'undo')
@@ -114,17 +110,20 @@ impl Work for StartNumbers {
             }
             lines
         };
-        let of_people = |lines: &[Blanks]| {
-            let lines = lines.iter().map(|line| SentLine {
-                who: line.who("person").expect("a needed blank"),
-                what: line.words("what").unwrap_or_default(),
-                amount: line.money("amount"),
-            });
-            lines.collect()
-        };
+        let who = |line: &Blanks| line.who("person").expect("a needed blank");
+        let of_people = |lines: &[Blanks]| lines.iter().map(|line| (who(line), line.money("amount"))).collect();
         let owed_to_us = of_people(above_zero("owed_to_us"));
         let deposits = of_people(above_zero("deposits"));
-        let we_owe = of_people(above_zero("we_owe"));
+        let we_owe = above_zero("we_owe")
+            .iter()
+            .map(|line| {
+                (
+                    who(line),
+                    line.words("what").expect("a needed blank"),
+                    line.money("amount"),
+                )
+            })
+            .collect();
         let places: Vec<(Uuid, Option<Decimal>)> = blanks
             .lines("places")
             .iter()
@@ -161,6 +160,10 @@ impl Work for StartNumbers {
         evening::hold_books(workspace_id, self.places.iter().map(|(place_id, _)| *place_id)).await
     }
 
+    async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        assert_no_day_is_saved(workspace_id, self.shop_id).await
+    }
+
     /// The first numbers of a shop exist once, so another save of them is a change.
     async fn same_again(&self, _workspace_id: Uuid) -> laravel::Result<Option<String>> {
         Ok(None)
@@ -182,44 +185,54 @@ impl Work for StartNumbers {
         }
         let old = Start::of(workspace_id, shop.id).await?;
         let closed_month = self.closed_month(workspace_id, old.as_ref()).await?;
-        let mut people = People::of(workspace_id).await?;
-        let numbers = match (SavedDays::of(workspace_id, shop.id).await?, &old) {
-            (Some(_), Some(old)) => self.under_saved_days(workspace_id, &shop, old, &mut people).await?,
-            (Some(saved), None) => {
-                let numbers = self.as_sent(workspace_id, &shop, &mut people).await?;
-                saved.assert_first_numbers_fit(self.first_day, &numbers)?;
-                assert_nothing_before(workspace_id, self.first_day, &numbers).await?;
-                numbers
-            }
-            (None, _) => {
-                let numbers = self.as_sent(workspace_id, &shop, &mut people).await?;
-                assert_nothing_before(workspace_id, self.first_day, &numbers).await?;
-                self.assert_debts_cover_payments(workspace_id, shop.id, &numbers)
-                    .await?;
-                numbers
-            }
-        };
-        for (place, amount) in &numbers.places {
-            if amount.is_some() {
-                assert_no_other_start(workspace_id, shop.id, place).await?;
-            }
+
+        let mut not_known_yet = Vec::new();
+        let mut places = Vec::new();
+        for (place_id, amount) in &self.places {
+            let place = evening::place_of(workspace_id, &shop, *place_id).await?;
+            let Some(amount) = amount else {
+                not_known_yet.push(place.name);
+                continue;
+            };
+            assert_no_other_start(workspace_id, shop.id, &place).await?;
+            assert_fits_the_first_day(workspace_id, &place, InPlace::FirstNumber(self.first_day)).await?;
+            places.push((place, amount.clone()));
         }
-        let not_known_yet = numbers.not_known_yet();
+        let mut people = People::of(workspace_id).await?;
+        let mut known = |who: &Who, amount: &Option<Decimal>| -> laravel::Result<Option<(Person, Decimal)>> {
+            let person = people.find(who)?;
+            if amount.is_none() {
+                not_known_yet.push(person.name.clone());
+            }
+            Ok(amount.clone().map(|amount| (person, amount)))
+        };
+        let mut owed_to_us = Vec::new();
+        for (who, amount) in &self.owed_to_us {
+            owed_to_us.extend(known(who, amount)?);
+        }
+        let mut we_owe = Vec::new();
+        for (who, what, amount) in &self.we_owe {
+            we_owe.extend(known(who, amount)?.map(|(person, amount)| (person, what.clone(), amount)));
+        }
+        let mut deposits = Vec::new();
+        for (who, amount) in &self.deposits {
+            deposits.extend(known(who, amount)?);
+        }
 
         let mut lines = Vec::new();
-        for (place, amount) in numbers.known_places() {
+        for (place, amount) in &places {
             let account = LineAccount::of_place(workspace_id, place).await?;
             lines.push((account, None, amount.clone()));
         }
-        for (person, _, amount) in known(&numbers.owed_to_us) {
+        for (person, amount) in &owed_to_us {
             let account = LineAccount::mapped(workspace_id, "accounts_receivable").await?;
             lines.push((account, Some(person.clone()), amount.clone()));
         }
-        for (person, _, amount) in known(&numbers.we_owe) {
+        for (person, _, amount) in &we_owe {
             let account = LineAccount::mapped(workspace_id, "accounts_payable").await?;
             lines.push((account, Some(person.clone()), -amount));
         }
-        for (person, _, amount) in known(&numbers.deposits) {
+        for (person, amount) in &deposits {
             let account = LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await?;
             lines.push((account, Some(person.clone()), -amount));
         }
@@ -227,6 +240,13 @@ impl Work for StartNumbers {
         let capital: Decimal = lines.iter().map(|(.., amount)| amount).sum();
         lines.push((LineAccount::mapped(workspace_id, "owner_equity").await?, None, -capital));
         lines.retain(|(.., amount)| !amount.is_zero());
+
+        let owed: Vec<(Uuid, Date, Decimal)> = owed_to_us
+            .iter()
+            .map(|(person, amount)| (person.id, self.first_day, amount.clone()))
+            .collect();
+        let owed_by = owed_at_the_start(workspace_id, shop.id).await?;
+        assert_nobody_paid_too_much(workspace_id, &owed_by, Without::StartOf(shop.id), &owed).await?;
 
         Ok(StartPlan {
             first_day: self.first_day,
@@ -238,253 +258,16 @@ impl Work for StartNumbers {
             shop,
             currency,
             not_known_yet,
-            numbers,
+            places,
+            owed_to_us,
+            we_owe,
             people,
             lines,
         })
     }
 }
 
-/// All first numbers of a shop, with those that are not known yet.
-struct Numbers {
-    places: Vec<(ShopPlace, Option<Decimal>)>,
-    owed_to_us: Vec<PersonLine>,
-    we_owe: Vec<PersonLine>,
-    deposits: Vec<PersonLine>,
-}
-
-#[derive(Clone)]
-struct PersonLine {
-    person: Person,
-    what: String,
-    amount: Option<Decimal>,
-}
-
-impl PersonLine {
-    fn is_same_as(&self, other: &Self) -> bool {
-        self.person.id == other.person.id
-            && name_key(&self.what) == name_key(&other.what)
-            && self.amount == other.amount
-    }
-}
-
-/// The lines with an amount: the person, what it was for, and the amount.
-fn known(lines: &[PersonLine]) -> impl Iterator<Item = (&Person, &str, &Decimal)> {
-    let known = |line: &PersonLine| line.amount.is_some();
-    lines.iter().filter(move |line| known(line)).map(|line| {
-        (
-            &line.person,
-            line.what.as_str(),
-            line.amount.as_ref().expect("a known amount"),
-        )
-    })
-}
-
-impl Numbers {
-    fn known_places(&self) -> impl Iterator<Item = (&ShopPlace, &Decimal)> {
-        self.places
-            .iter()
-            .filter_map(|(place, amount)| Some((place, amount.as_ref()?)))
-    }
-
-    fn not_known_yet(&self) -> Vec<String> {
-        let places = self.places.iter().filter(|(_, amount)| amount.is_none());
-        let people = self.owed_to_us.iter().chain(&self.we_owe).chain(&self.deposits);
-        let people = people.filter(|line| line.amount.is_none());
-        places
-            .map(|(place, _)| place.name.clone())
-            .chain(people.map(|line| line.person.name.clone()))
-            .collect()
-    }
-
-    /// For the record of the receipt.
-    fn kept(&self) -> Value {
-        let people = |lines: &[PersonLine]| -> Vec<StartLine> {
-            let kept = lines.iter().map(|PersonLine { person, what, amount }| StartLine {
-                person: if person.is_new && amount.is_none() {
-                    person.name.clone()
-                } else {
-                    person.id.to_string()
-                },
-                what: what.clone(),
-                amount: amount.clone(),
-            });
-            kept.collect()
-        };
-        let places = self.places.iter().map(|(place, amount)| StartPlace {
-            place: place.id,
-            amount: amount.clone(),
-        });
-        json!({
-            "places": places.collect::<Vec<_>>(),
-            "owed_to_us": people(&self.owed_to_us),
-            "we_owe": people(&self.we_owe),
-            "deposits": people(&self.deposits),
-        })
-    }
-}
-
-/// The saved days of a shop, when there are any.
-struct SavedDays {
-    first: Date,
-    counted_a_drawer: bool,
-}
-
-const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
-
-impl SavedDays {
-    async fn of(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<Self>> {
-        let days: Option<(Option<Date>, Option<bool>)> = db::query!(
-            "SELECT MIN(day), bool_or(start_amount IS NOT NULL) FROM shop_days
-             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved'"
-        )
-        .select_one_as()
-        .await?;
-        Ok(days.and_then(|(first, counted)| {
-            Some(Self {
-                first: first?,
-                counted_a_drawer: counted.unwrap_or(false),
-            })
-        }))
-    }
-
-    /// Decided: the first numbers may come after saved days, but not from a later day, and without a number for a drawer
-    /// that was counted already. The price is that such a drawer is known only when the days are taken back.
-    fn assert_first_numbers_fit(&self, first_day: Date, numbers: &Numbers) -> laravel::Result<()> {
-        if first_day > self.first {
-            return Err(laravel::Error::msg(format!(
-                "{} is saved already. The first day can not be after it.",
-                self.first
-            )));
-        }
-        if self.counted_a_drawer && numbers.known_places().any(|(place, _)| place.shop_id.is_some()) {
-            return Err(laravel::Error::msg(DAYS_ARE_SAVED));
-        }
-        Ok(())
-    }
-}
-
-/// Decided: the money of a place begins on the first day, so nothing may stand there before it, or it would count twice.
-/// The price is that such a line is taken back first, or the first day is earlier.
-async fn assert_nothing_before(workspace_id: Uuid, first_day: Date, numbers: &Numbers) -> laravel::Result<()> {
-    let mut earliest: Option<(Date, String, Decimal)> = None;
-    for (place, _) in &numbers.places {
-        let place_id = place.id;
-        let line: Option<(Date, String, Decimal)> = db::query!(
-            "SELECT m.day, COALESCE(c.what, 'Money'), m.amount FROM money_lines m
-             LEFT JOIN costs c ON c.workspace_id = m.workspace_id AND c.id = m.cost_id
-             WHERE m.workspace_id = {workspace_id} AND m.place_id = {place_id} AND m.state = 'counted'
-               AND m.why <> 'start' AND m.day < {first_day}
-             ORDER BY m.day, m.created_at, m.id
-             LIMIT 1"
-        )
-        .select_one_as()
-        .await?;
-        if let Some(line) = line
-            && earliest.as_ref().is_none_or(|(day, ..)| line.0 < *day)
-        {
-            earliest = Some(line);
-        }
-    }
-    match earliest {
-        Some((day, what, amount)) => Err(laravel::Error::msg(format!(
-            "{what} {} on {day} is before this first day. Pick an earlier first day, or take that back first.",
-            amount.normalized()
-        ))),
-        None => Ok(()),
-    }
-}
-
 impl StartNumbers {
-    async fn as_sent(&self, workspace_id: Uuid, shop: &Shop, people: &mut People) -> laravel::Result<Numbers> {
-        let mut places = Vec::new();
-        for (place_id, amount) in &self.places {
-            places.push((evening::place_of(workspace_id, shop, *place_id).await?, amount.clone()));
-        }
-        Ok(Numbers {
-            places,
-            owed_to_us: found(&self.owed_to_us, people)?,
-            we_owe: found(&self.we_owe, people)?,
-            deposits: found(&self.deposits, people)?,
-        })
-    }
-
-    /// Decided: under a saved day only the amounts of the box, GCash and the bank can change. Everything else has to be
-    /// sent as it stands or left out, because the saved days stand on it. The price is that the days are taken back first.
-    async fn under_saved_days(
-        &self,
-        workspace_id: Uuid,
-        shop: &Shop,
-        old: &Start,
-        people: &mut People,
-    ) -> laravel::Result<Numbers> {
-        let refusal = || laravel::Error::msg(DAYS_ARE_SAVED);
-        if self.first_day != old.first_day {
-            return Err(refusal());
-        }
-        let mut places = Vec::new();
-        for StartPlace { place, amount } in &old.places {
-            places.push((evening::standing_place(workspace_id, *place).await?, amount.clone()));
-        }
-        for (place_id, amount) in &self.places {
-            let standing = places.iter().position(|(place, _)| place.id == *place_id);
-            let stands = standing.and_then(|position| places[position].1.clone());
-            if standing.is_some() && stands == *amount {
-                continue;
-            }
-            let place = evening::place_of(workspace_id, shop, *place_id).await?;
-            if place.shop_id.is_some() && stands != *amount {
-                return Err(refusal());
-            }
-            match standing {
-                Some(position) => places[position].1.clone_from(amount),
-                None => places.push((place, amount.clone())),
-            }
-        }
-        let mut stands = |sent: &[SentLine], old: &[StartLine]| -> laravel::Result<Vec<PersonLine>> {
-            let mut standing = Vec::new();
-            for StartLine { person, what, amount } in old {
-                let who = person.parse().map_or_else(|_| Who::Named(person.clone()), Who::Known);
-                standing.push(PersonLine {
-                    person: people.standing(&who)?,
-                    what: what.clone(),
-                    amount: amount.clone(),
-                });
-            }
-            let mut not_sent = standing.clone();
-            for SentLine { who, what, amount } in sent {
-                let line = PersonLine {
-                    person: people.standing(who)?,
-                    what: what.clone(),
-                    amount: amount.clone(),
-                };
-                let same = not_sent.iter().position(|other| other.is_same_as(&line));
-                not_sent.swap_remove(same.ok_or_else(refusal)?);
-            }
-            Ok(standing)
-        };
-        Ok(Numbers {
-            places,
-            owed_to_us: stands(&self.owed_to_us, &old.owed_to_us)?,
-            we_owe: stands(&self.we_owe, &old.we_owe)?,
-            deposits: stands(&self.deposits, &old.deposits)?,
-        })
-    }
-
-    /// A debt of these first numbers can be paid in another shop.
-    async fn assert_debts_cover_payments(
-        &self,
-        workspace_id: Uuid,
-        shop_id: Uuid,
-        numbers: &Numbers,
-    ) -> laravel::Result<()> {
-        let owed: Vec<(Uuid, Date, Decimal)> = known(&numbers.owed_to_us)
-            .map(|(person, _, amount)| (person.id, self.first_day, amount.clone()))
-            .collect();
-        let people = owed_at_the_start(workspace_id, shop_id).await?;
-        assert_nobody_paid_too_much(workspace_id, &people, Without::StartOf(shop_id), &owed).await
-    }
-
     /// Refuses a first save in a closed month, and gives the question for a change. It counts the new and the old first
     /// day, because a change takes the old entry back.
     async fn closed_month(&self, workspace_id: Uuid, old: Option<&Start>) -> laravel::Result<Option<String>> {
@@ -505,15 +288,22 @@ impl StartNumbers {
     }
 }
 
-fn found(lines: &[SentLine], people: &mut People) -> laravel::Result<Vec<PersonLine>> {
-    let lines = lines.iter().map(|SentLine { who, what, amount }| {
-        Ok(PersonLine {
-            person: people.find(who)?,
-            what: what.clone(),
-            amount: amount.clone(),
-        })
-    });
-    lines.collect()
+/// Decided: the first numbers are open only while no day of the shop is saved, because every saved day stands on them. The
+/// price: a wrong first number that is found after days are saved is corrected by taking the days back, or by a journal
+/// entry of the bookkeeper.
+async fn assert_no_day_is_saved(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<()> {
+    let saved: Option<i64> = db::query!(
+        "SELECT 1::BIGINT FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' LIMIT 1"
+    )
+    .scalar()
+    .await?;
+    match saved {
+        Some(_) => Err(laravel::Error::msg(
+            "Days are saved with these numbers. Take the days back first, last one first.",
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The people who owe something by the first numbers of this shop.
@@ -527,24 +317,102 @@ async fn owed_at_the_start(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result
     Ok(people.into_iter().collect())
 }
 
-/// Decided: a place that shops share has one first number in the business, also when it is 0, so that its money is not
-/// counted twice. The price is that the second shop leaves the box, GCash and the bank out.
-async fn assert_no_other_start(workspace_id: Uuid, shop_id: Uuid, place: &ShopPlace) -> laravel::Result<()> {
-    let others: Vec<(Uuid, String)> = db::query!(
-        "SELECT id, name FROM shops WHERE workspace_id = {workspace_id} AND id <> {shop_id} ORDER BY name, id"
+/// The shop that holds the first number of a place, and its first day.
+struct Holder {
+    shop_id: Uuid,
+    shop: String,
+    first_day: Date,
+}
+
+/// Decided: it reads the receipts and not the money lines, because a first number of 0 has no line. The price is that it
+/// reads the standing first numbers of every shop of the business.
+async fn holder_of(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<Option<Holder>> {
+    let starts: Vec<(Uuid, String, i32, Value)> = db::query!(
+        "SELECT s.id, s.name, last.version, last.blanks
+         FROM shops s
+         JOIN LATERAL (
+             SELECT r.action, r.blanks, (saved.record->>'version')::integer AS version
+             FROM action_receipts r
+             CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+             WHERE r.workspace_id = s.workspace_id AND r.action IN ('start.numbers', 'undo')
+               AND saved.record->>'type' = 'start' AND saved.record->>'id' = s.id::text
+             ORDER BY version DESC
+             LIMIT 1
+         ) last ON last.action = 'start.numbers'
+         WHERE s.workspace_id = {workspace_id}"
     )
     .select_as()
     .await?;
-    for (other_id, name) in others {
-        let start = Start::of(workspace_id, other_id).await?;
-        if start.is_some_and(|start| start.amount_in(place.id).is_some()) {
-            return Err(laravel::Error::msg(format!(
-                "{} has its first number already, with {name}. Leave it out here.",
-                place.name
-            )));
+    for (shop_id, shop, version, blanks) in starts {
+        let start = Start::read(version, blanks)?;
+        if start.amount_in(place_id).is_some() {
+            return Ok(Some(Holder {
+                shop_id,
+                shop,
+                first_day: start.first_day,
+            }));
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// Decided: a place that shops share has one first number in the business, also when it is 0, so that its money is not
+/// counted twice. The price is that the second shop leaves the box, GCash and the bank out.
+async fn assert_no_other_start(workspace_id: Uuid, shop_id: Uuid, place: &ShopPlace) -> laravel::Result<()> {
+    match holder_of(workspace_id, place.id).await? {
+        Some(holder) if holder.shop_id != shop_id => Err(laravel::Error::msg(format!(
+            "{} has its first number already, with {}. Leave it out here.",
+            place.name, holder.shop
+        ))),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// What a save would write in a place.
+pub(super) enum InPlace {
+    /// A money line on this day.
+    Line(Date),
+    /// The first number of the place, on this first day.
+    FirstNumber(Date),
+}
+
+/// Decided: the money of a place begins with its first number, so no shop writes a line there before that day, or it would
+/// count twice. The price is that an older line needs an earlier first day. A place without a first number takes any day.
+pub(super) async fn assert_fits_the_first_day(
+    workspace_id: Uuid,
+    place: &ShopPlace,
+    writes: InPlace,
+) -> laravel::Result<()> {
+    let place_id = place.id;
+    match writes {
+        InPlace::Line(day) => match holder_of(workspace_id, place_id).await? {
+            Some(holder) if day < holder.first_day => Err(laravel::Error::msg(format!(
+                "This is before the first day of {}, {}.",
+                place.name, holder.first_day
+            ))),
+            Some(_) | None => Ok(()),
+        },
+        InPlace::FirstNumber(first_day) => {
+            let earliest: Option<(Date, String, Decimal)> = db::query!(
+                "SELECT m.day, COALESCE(c.what, 'Money'), m.amount FROM money_lines m
+                 LEFT JOIN costs c ON c.workspace_id = m.workspace_id AND c.id = m.cost_id
+                 WHERE m.workspace_id = {workspace_id} AND m.place_id = {place_id} AND m.state = 'counted'
+                   AND m.why <> 'start' AND m.day < {first_day}
+                 ORDER BY m.day, m.created_at, m.id
+                 LIMIT 1"
+            )
+            .select_one_as()
+            .await?;
+            match earliest {
+                Some((day, what, amount)) => Err(laravel::Error::msg(format!(
+                    "{what} {} on {day} in {} is before this first day. Pick an earlier first day, or take that back first.",
+                    amount.normalized(),
+                    place.name
+                ))),
+                None => Ok(()),
+            }
+        }
+    }
 }
 
 fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
@@ -564,7 +432,9 @@ pub(crate) struct StartPlan {
     next_version: i32,
     takes_back: Vec<TakeBackLine>,
     not_known_yet: Vec<String>,
-    numbers: Numbers,
+    places: Vec<(ShopPlace, Decimal)>,
+    owed_to_us: Vec<(Person, Decimal)>,
+    we_owe: Vec<(Person, String, Decimal)>,
     people: People,
     lines: Vec<(LineAccount, Option<Person>, Decimal)>,
 }
@@ -578,7 +448,7 @@ impl StartPlan {
         } = save;
         let (shop_id, first_day, version, currency) = (self.shop.id, self.first_day, self.next_version, &self.currency);
         set_state(workspace_id, shop_id, "replaced").await?;
-        for (place, amount) in self.numbers.known_places().filter(|(_, amount)| !amount.is_zero()) {
+        for (place, amount) in self.places.iter().filter(|(_, amount)| !amount.is_zero()) {
             let (id, place_id) = (str::uuid(), place.id);
             db::query!(
                 "INSERT INTO money_lines (
@@ -592,7 +462,7 @@ impl StartPlan {
             .insert()
             .await?;
         }
-        for (person, _, amount) in known(&self.numbers.owed_to_us) {
+        for (person, amount) in &self.owed_to_us {
             let (id, person_id) = (str::uuid(), person.id);
             db::query!(
                 "INSERT INTO sales (
@@ -608,7 +478,7 @@ impl StartPlan {
         }
         // Decided: an old bill stands against Owner's Capital and not against an account for costs, because it was a cost
         // before the books began. The price is that no report of costs shows it.
-        for (person, what, amount) in known(&self.numbers.we_owe) {
+        for (person, what, amount) in &self.we_owe {
             let (id, person_id) = (str::uuid(), person.id);
             db::query!(
                 "INSERT INTO costs (
@@ -716,15 +586,11 @@ impl Plan for StartPlan {
             }],
         )
         .await?;
-        let mut kept = self.numbers.kept();
-        kept["type"] = json!("start");
-        kept["id"] = json!(self.shop.id);
-        kept["version"] = json!(self.next_version);
-        kept["entries"] = json!(entries.len());
-        kept["first_day"] = json!(self.first_day);
         Ok(Written {
             before: None,
-            records: json!([kept]),
+            records: json!([{
+                "type": "start", "id": self.shop.id, "version": self.next_version, "entries": entries.len(),
+            }]),
             undoes: None,
         })
     }
@@ -752,26 +618,15 @@ pub(super) async fn hold_saved(workspace_id: Uuid, receipt: &Receipt) -> laravel
 
 impl StandingStart {
     /// Decided: an Undo takes the first numbers back in full, also when its receipt was a change, because every change
-    /// holds all of them. It waits until no day of the shop is saved, because each day stands on them. The price is that a
-    /// wrong first number under a saved day is changed and not taken back.
+    /// holds all of them. The price is that an older version is typed again.
     pub async fn of(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<Self> {
         let saved = saved_record(receipt)?;
         let shop_id = saved.id;
+        assert_no_day_is_saved(workspace_id, shop_id).await?;
         let start = Start::of(workspace_id, shop_id)
             .await?
             .filter(|start| start.version == saved.version)
             .ok_or_else(|| laravel::Error::msg("Something newer changed the first numbers. Take that back first."))?;
-        let last_saved: Option<Option<Date>> = db::query!(
-            "SELECT MAX(day) FROM shop_days
-             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved'"
-        )
-        .scalar()
-        .await?;
-        if let Some(day) = last_saved.flatten() {
-            return Err(laravel::Error::msg(format!(
-                "{day} is saved, and it stands on the first numbers. Take that day back first."
-            )));
-        }
         let people = owed_at_the_start(workspace_id, shop_id).await?;
         assert_nobody_paid_too_much(workspace_id, &people, Without::StartOf(shop_id), &[]).await?;
         let name: Option<String> =
