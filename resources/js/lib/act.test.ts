@@ -851,6 +851,29 @@ describe('a phone that lacks something', () => {
         expect(phone.size).toBe(0);
     });
 
+    it('the phone never holds an older card than the page', async () => {
+        let isFull = false;
+        vi.stubGlobal('localStorage', {
+            getItem: (name: string) => phone.get(name) ?? null,
+            removeItem: (name: string) => phone.delete(name),
+            setItem: (name: string, value: string) => {
+                // An index that gets shorter always has room.
+                if (isFull && name !== KEEP_AS) throw new DOMException('No', 'QuotaExceededError');
+                phone.set(name, value);
+            },
+        });
+        const act = await openWithIce();
+        phone.set(KEEP_AS, '["card-other"]');
+        await press(act, REFUSED);
+        expect(act.isKept).toBe(true);
+        isFull = true;
+        replies.push(READY);
+        act.change({ amount: '95' });
+        expect(act.isKept).toBe(false);
+        expect([...phone]).toEqual([[KEEP_AS, '["card-other"]']]);
+        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+    });
+
     it('makes the key on plain http', async () => {
         vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
         const act = await openWithIce();

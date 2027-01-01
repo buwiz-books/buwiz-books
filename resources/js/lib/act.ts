@@ -355,9 +355,11 @@ export class Act {
         const { key, answers, filledFrom } = this;
         const { blanks, shown } = this.view;
         const kept: Kept = { key, blanks, answers, filledFrom, isLocked, shown: isLocked ? shown : null };
-        if (!this.keys().includes(key)) phoneStorage.set(keepAs, [...this.keys(), key]);
+        const keys = this.keys();
         // A card that is not in the index would stay on the phone for good.
-        if (this.keys().includes(key)) phoneStorage.set(`${keepAs}:${key}`, kept);
+        const isListed = keys.includes(key) || phoneStorage.set(keepAs, [...keys, key]);
+        // The phone never holds an older card than the page.
+        if (!isListed || !phoneStorage.set(`${keepAs}:${key}`, kept)) this.forget();
     }
 
     private forget() {

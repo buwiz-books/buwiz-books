@@ -20,7 +20,8 @@ interface SavedCardProps {
 
 /**
  * Decided: while a request that the person started is on its way, the card holds back its other buttons, because the
- * next card would hide the answer. The price is that an Undo without an answer holds them until it has one.
+ * next card would hide the answer. The price is that an Undo without an answer holds them until it gets one, and a clear
+ * no is one.
  */
 export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: SavedCardProps) {
     const { t } = useTexts();
@@ -96,7 +97,7 @@ export function UndoButton({
     const { t, locale } = useTexts();
     const { says, shown, busy, isLocked } = card.view;
     const isUndone = says?.kind === 'saved';
-    const isWaiting = busy || isLocked;
+    const isWaiting = busy || (isLocked && says?.kind === 'no_answer');
     const focusBack = useFocusBack();
 
     useEffect(() => onWaiting?.(isWaiting), [isWaiting]);

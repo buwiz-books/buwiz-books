@@ -73,7 +73,7 @@ beforeEach(() => {
         if (!reply) throw new Error('One request too many');
         if (reply === 'lost') throw new TypeError('Failed to fetch');
         if (reply === 'signed out') return new Response('{}', { status: 401 });
-        return new Response(JSON.stringify(reply));
+        return reply instanceof Response ? reply : new Response(JSON.stringify(reply));
     });
 });
 
@@ -325,6 +325,26 @@ it.each<[string, object, string, boolean]>([
     mounted.click('Add a cost');
     await vi.advanceTimersByTimeAsync(0);
     expect(mounted.text().includes('How much?')).toBe(!isHeld);
+});
+
+it.each<[string, number, string]>([
+    ['signed out', 401, 'You are signed out.'],
+    ['not allowed', 403, 'Ask the owner.'],
+    ['a conflict', 409, 'Ask the owner.'],
+    ['not valid', 422, 'Ask the owner.'],
+])('an Undo that gets a clear no after no answer lets the next card go: %s', async (_name, status, words) => {
+    const mounted = await savedIce();
+    replies.push('lost');
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain('No answer yet.');
+    expect(buttonOf(mounted, 'Add a cost')['aria-disabled']).toBe(true);
+
+    replies.push(new Response(JSON.stringify({ message: 'Ask the owner.' }), { status }));
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain(words);
+    expect(buttonOf(mounted, 'Add a cost')['aria-disabled']).toBe(false);
+    await load(mounted, 'Add a cost');
+    expect(mounted.text()).toContain('How much?');
 });
 
 it('the way to the next card holds back the Undo', async () => {
