@@ -27,6 +27,9 @@ pub enum Says {
     CountThenAmount,
     /// The numbers are a date, and an amount with a money mark can come after it.
     Date,
+    /// The same, only in the first clause of the text or of a line. In the middle of a list "August 20" can be a person
+    /// and an amount.
+    DateAtTheStart,
 }
 
 /// A form is matched from the first word of a clause to the last one, and a comma goes on to the next clause.
@@ -40,8 +43,8 @@ pub enum Says {
 /// "tig", PER is "/", "per", "kada" or "bawat", and TIG-N is such as "tig-400".
 ///
 /// In the forms of a date, MONTH is a month with no other meaning and ANY-MONTH each of them. DAY is 1 to 31, also such as
-/// "18th" and "ika-18", YEAR is such as 2027, and DATE is a whole date in digits. LEAD is a word such as "noong" that
-/// begins a date, and ₱N is an amount with a money mark.
+/// "18th" and "ika-18", YEAR is such as 2027, DATE is a date in digits with its year, and SHORT-DATE is such as
+/// 1/18. LEAD is a word such as "noong" that begins a date, and ₱N is an amount with a money mark.
 ///
 /// After a form about the way of the money a tail can come: see `tail`.
 pub const FORMS: &[(&str, Says)] = &[
@@ -110,11 +113,15 @@ pub const FORMS: &[(&str, Says)] = &[
     ("(THING) COUNT ANY N each/apiece", Says::Count),
     ("(THING) COUNT ANY N PER THING", Says::Count),
     ("(THING) COUNT ANY PER THING N", Says::Count),
-    ("(LEAD) MONTH DAY (₱N)", Says::Date),
+    ("LEAD MONTH DAY (₱N)", Says::Date),
+    ("MONTH DAY (₱N)", Says::DateAtTheStart),
     ("(LEAD) ANY-MONTH DAY (,) YEAR", Says::Date),
-    ("(LEAD) (ika) DAY (ng) MONTH (₱N)", Says::Date),
+    ("LEAD (ika) DAY (ng) MONTH (₱N)", Says::Date),
+    ("(ika) DAY (ng) MONTH (₱N)", Says::DateAtTheStart),
     ("(LEAD) (ika) DAY (ng) ANY-MONTH (,) YEAR", Says::Date),
     ("(LEAD) DATE (₱N)", Says::Date),
+    ("LEAD SHORT-DATE (₱N)", Says::Date),
+    ("SHORT-DATE (₱N)", Says::DateAtTheStart),
 ];
 
 /// The longest label and the longest name. A longer one is in no form.
@@ -125,7 +132,10 @@ const LONGEST: usize = 6;
 pub(super) enum DatePart {
     Day,
     Year,
+    /// In digits, with its year.
     Whole,
+    /// In digits, without a year.
+    Short,
 }
 
 /// A piece of a sentence as a form sees it. A money mark is left out.
@@ -201,9 +211,11 @@ pub(super) fn matching_a_count(items: &[Item]) -> Option<Match> {
     })
 }
 
-/// The form of a date from here on.
-pub(super) fn matching_a_date(items: &[Item]) -> Option<Match> {
-    longest(items, &Known::default(), |says| says == Says::Date)
+/// The form of a date from here on, in the first clause of a line or in another one.
+pub(super) fn matching_a_date(items: &[Item], is_at_the_start: bool) -> Option<Match> {
+    longest(items, &Known::default(), |says| {
+        says == Says::Date || (is_at_the_start && says == Says::DateAtTheStart)
+    })
 }
 
 fn longest(items: &[Item], known: &Known, is_asked_for: impl Fn(Says) -> bool) -> Option<Match> {
@@ -227,7 +239,7 @@ fn rest_after(slots: &[&str], items: &[Item], says: Says, known: &Known, numbers
         let items = match says {
             Says::Way(_) => tail(items, Some(known)),
             Says::Count | Says::CountThenAmount => tail(items, None),
-            Says::TakenBack | Says::Nothing | Says::Date => items,
+            Says::TakenBack | Says::Nothing | Says::Date | Says::DateAtTheStart => items,
         };
         return matches!(items.first(), None | Some(Item::Comma)).then_some(items.len());
     };
@@ -267,8 +279,9 @@ fn fits(slot: &str, items: &[Item], known: &Known) -> bool {
         ("COUNT" | "TIG-N", _) => false,
         ("DAY", [Item::Date(_, DatePart::Day)])
         | ("YEAR", [Item::Date(_, DatePart::Year)])
-        | ("DATE", [Item::Date(_, DatePart::Whole)]) => true,
-        ("DAY" | "YEAR" | "DATE", _) => false,
+        | ("DATE", [Item::Date(_, DatePart::Whole)])
+        | ("SHORT-DATE", [Item::Date(_, DatePart::Short)]) => true,
+        ("DAY" | "YEAR" | "DATE" | "SHORT-DATE", _) => false,
         (
             "MONTH",
             [

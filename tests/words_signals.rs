@@ -303,7 +303,7 @@ fn is_about_a_count(says: Says) -> bool {
 }
 
 fn signal_forms() -> impl Iterator<Item = &'static (&'static str, Says)> {
-    let is_one = |says: Says| !is_about_a_count(says) && says != Says::Date;
+    let is_one = |says: Says| !is_about_a_count(says) && !matches!(says, Says::Date | Says::DateAtTheStart);
     FORMS.iter().filter(move |(_, says)| is_one(*says))
 }
 
@@ -350,7 +350,7 @@ static SURE: LazyLock<Regex> = LazyLock::new(|| {
             Says::Way(_) => anywhere.push(format!("{}(?:(?:po|na|kahapon) )*", row(form))),
             Says::TakenBack => anywhere.push(row(form)),
             Says::Nothing => at_the_end.push(row(form)),
-            Says::Count | Says::CountThenAmount | Says::Date => {}
+            Says::Count | Says::CountThenAmount | Says::Date | Says::DateAtTheStart => {}
         }
     }
     // A clause without a signal. "Ay" is none between a label and its amount.
@@ -412,7 +412,9 @@ fn each_row_of_the_forms_says_what_it_says() {
             let answers = match says {
                 Says::Way(_) | Says::TakenBack => sure(&cut(&sentence)),
                 Says::Nothing => sure(&cut(&format!("yelo 90, {sentence}"))),
-                Says::Count | Says::CountThenAmount | Says::Date => unreachable!("not in the signal forms"),
+                Says::Count | Says::CountThenAmount | Says::Date | Says::DateAtTheStart => {
+                    unreachable!("not in the signal forms")
+                }
             };
             let expected: &[&str] = match says {
                 Says::Way(Hint::CameToUs) => PAID_IN,
@@ -420,7 +422,9 @@ fn each_row_of_the_forms_says_what_it_says() {
                 Says::Way(Hint::StillOwed) => OWED,
                 Says::TakenBack => &["taken_back"],
                 Says::Nothing => &BLANKS,
-                Says::Count | Says::CountThenAmount | Says::Date => unreachable!("not in the signal forms"),
+                Says::Count | Says::CountThenAmount | Says::Date | Says::DateAtTheStart => {
+                    unreachable!("not in the signal forms")
+                }
             };
             let mut first: Vec<&str> = answers.iter().map(|answer| answer[0]).collect();
             first.dedup();
@@ -601,6 +605,40 @@ fn a_count_is_sure_only_when_the_text_is_no_list_of_amounts() {
                         let asked = words::readings(&text.join(end).replace("tatlong washer", "sweldo"));
                         assert!(!asked.contains(&"count".to_string()), "{text:?}");
                     }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_date_in_the_middle_of_a_list_is_asked() {
+    let short = [
+        "August 20",
+        "Feb. 20",
+        "20 Enero",
+        "20 ng Enero",
+        "ika-20 ng Enero",
+        "20th August",
+        "1/20",
+    ];
+    let clauses = [("Ben 40", "40"), ("yelo 90", "90"), ("sabon 250", "250")];
+    for date in short {
+        let sure = [format!("noong {date}"), format!("{date}, 2027"), "1/20/2027".into()];
+        let sure = if date == "1/20" { &sure[..1] } else { &sure[..] };
+        for (text, is_always_sure) in sure.iter().map(|text| (text.as_str(), true)).chain([(date, false)]) {
+            for end in [", ", "; ", ". ", "\n"] {
+                for at in 0..=clauses.len() {
+                    let mut texts = clauses.map(|(text, _)| text).to_vec();
+                    let mut expected = clauses.map(|(_, amount)| amount).to_vec();
+                    texts.insert(at, text);
+                    let is_sure = is_always_sure || at == 0 || end == "\n";
+                    let numbers = if text.ends_with(", 2027") { 2 } else { 1 };
+                    for _ in 0..numbers {
+                        expected.insert(at, if is_sure { "date" } else { "ask" });
+                    }
+                    let text = texts.join(end);
+                    assert_eq!(words::readings(&text), expected, "{text:?}");
                 }
             }
         }

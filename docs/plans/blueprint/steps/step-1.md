@@ -922,15 +922,20 @@ After a form can come: po, na, lang, naman, today, ngayon, kanina, kahapon.
 
 A number is a date only when its whole clause is one of these forms. With any other word or sign in the clause it is asked: "is it money?"
 
-MONTH is a month with no other meaning, and ANY-MONTH each of them. DAY is 1 to 31, also as 18th and ika-18. YEAR is 2020 to 2039. DATE is such as 2027-01-18, 1/18/2027 and 1/18. LEAD is one of: noong, on, petsa, date, today is, ngayon ay. ₱N is an amount with a money mark, and it stays an amount.
+MONTH is a month with no other meaning, and ANY-MONTH each of them. DAY is 1 to 31, also as 18th and ika-18. YEAR is 2020 to 2039. DATE is such as 2027-01-18 and 1/18/2027, and SHORT-DATE such as 1/18. LEAD is one of: noong, on, petsa, date, today is, ngayon ay. ₱N is an amount with a money mark, and it stays an amount.
 
 | Form | It says |
 |---|---|
-| (LEAD) MONTH DAY (₱N) | DAY is a date |
+| LEAD MONTH DAY (₱N) | DAY is a date |
+| MONTH DAY (₱N) | DAY is a date, in the first clause of the text or of a line |
 | (LEAD) ANY-MONTH DAY (,) YEAR | DAY and YEAR are a date |
-| (LEAD) (ika) DAY (ng) MONTH (₱N) | DAY is a date |
+| LEAD (ika) DAY (ng) MONTH (₱N) | DAY is a date |
+| (ika) DAY (ng) MONTH (₱N) | DAY is a date, in the first clause of the text or of a line |
 | (LEAD) (ika) DAY (ng) ANY-MONTH (,) YEAR | DAY and YEAR are a date |
 | (LEAD) DATE (₱N) | DATE is a date |
+| LEAD SHORT-DATE (₱N) | SHORT-DATE is a date |
+| SHORT-DATE (₱N) | SHORT-DATE is a date, in the first clause of the text or of a line |
+| A date without LEAD and without a year, in any other clause: "Ben 40, August 20" | It is asked, because it can be a person and an amount |
 
 A point belongs to a month only in Jan., Feb., Mar., Apr., Aug., Sep., Sept., Oct., Nov. and Dec. with a number after it. After another month it ends the sentence.
 
@@ -1054,7 +1059,6 @@ After a form about the way of the money can come: po, na, lang, naman, today, ng
 - A number in words that no list knows, alone, with no money word and no signal, is a word.
 - A long reference in digits can be read as an amount.
 - A person or a place answered differently from the words: the card shows both, and the person looks.
-- A person who has the name of a month with no other meaning, is not in the short list and has no "ni" before the name: "Ben 40, August 20" has a date.
 - A money or another signal as the name of somebody who is not in the short list, without "si" or "ni": "Won paid me 150" is asked.
 - A code of another money in small letters that does not touch the number, such as "sgd 500", is a word.
 - A hint without a signal is a word: "bukas pa", "free", "90 to 95".
@@ -1067,7 +1071,7 @@ Nothing is saved from a sentence without the card: the person sees every number 
 
 - `digits_in_every_common_form`, `tagalog_number_words` ("tatlong libo dalawang daan at pitumpu" is 3,270), `spanish_style_and_english_words` ("mil kinyentos" is 1,500), `unclear_numbers_are_asked`, `counts_times_dates_are_not_money`.
 - One table for each rule of the cut: `a_money_mark_makes_it_money`, `a_money_mark_belongs_to_one_number`, `a_date_is_sure_only_in_a_whole_form`, `a_tab_is_a_space_and_a_line_end_is_none`, `a_count_is_sure_or_asked`, `an_amount_for_each_is_asked_with_its_count`, `a_number_ends_after_a_glued_measure`, `times_and_dates_in_every_common_form`, `number_words_with_a_linker_or_a_short_joint`, `a_spelling_that_no_list_knows_never_changes_an_amount`.
-- `the_word_before_says_what_the_first_of_two_numbers_is`, `a_small_number_word_before_another_word_is_not_added`, `the_work_grows_with_the_length_and_not_faster`.
+- `the_word_before_says_what_the_first_of_two_numbers_is`, `a_small_number_word_before_another_word_is_not_added`, `the_longest_text_is_read_in_time` (each of the worst texts of 4,000 signs in under 5 seconds, and 4,001 signs are too long), `a_date_in_the_middle_of_a_list_is_asked`.
 - `a_count_in_digits_is_the_only_one_of_its_text`, `a_count_is_sure_only_in_a_whole_form`, `a_count_is_sure_only_when_the_text_is_no_list_of_amounts`. Every test looks at the same two rules for each count, and that each other number that is no money has its form of a date, its mark of a time, its percent sign or its word for a label.
 - `a_word_more_in_a_form_or_in_a_number_is_asked`, `a_title_can_be_left_out_when_one_person_fits`, `the_person_and_the_place_are_the_ones_of_the_answer`.
 - `a_day_in_a_longer_clause_is_asked_if_it_is_money`, `a_sentence_that_begins_with_a_correction_asks_about_the_amount_before_it`.

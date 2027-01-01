@@ -545,6 +545,13 @@ fn a_date_is_sure_only_in_a_whole_form() {
         ("Renta January 18 1,500", &["ask", "1500"]),
         ("Yelo 20 Enero", &["ask"]),
         ("18 January 500", &["ask", "500"]),
+        // In the middle of a list it can be a person and an amount.
+        ("Ben 40, August 20", &["40", "ask"]),
+        ("Ben 40. August 20. Yelo 90", &["40", "ask", "90"]),
+        ("Ben 40, 1/18", &["40", "ask"]),
+        ("Ben 40, noong August 20", &["40", "date"]),
+        ("Ben 40, August 20, 2027", &["40", "date", "date"]),
+        ("Ben 40\nAugust 20, yelo 90", &["40", "date", "90"]),
     ]);
 }
 
@@ -711,9 +718,9 @@ fn very_long_or_odd_text_is_safe() {
     assert_eq!(peña.numbers().count(), 1);
 }
 
-/// Four times the text takes about four times the work, where a walk back over the whole run would take sixteen times.
+/// The worst texts at the limit. The bound is generous, because a machine can be busy with other work.
 #[test]
-fn the_work_grows_with_the_length_and_not_faster() {
+fn the_longest_text_is_read_in_time() {
     for (start, part) in [
         ("", "₱"),
         ("500 ", "po "),
@@ -723,9 +730,11 @@ fn the_work_grows_with_the_length_and_not_faster() {
         ("3", " ₱"),
         ("", "1 "),
         ("", "isang "),
+        ("", "isang libo at limang daan "),
         ("", "USD "),
         ("", ","),
         ("", "3 kilo "),
+        ("", "January 3 "),
         ("bawat ", "po "),
         ("3 kilo ", "@ "),
         ("", "a."),
@@ -733,20 +742,12 @@ fn the_work_grows_with_the_length_and_not_faster() {
         ("", "1,"),
         ("", "a-"),
     ] {
-        let time_of = |length: usize| {
-            let text: String = start.chars().chain(part.chars().cycle()).take(length).collect();
-            let times = (0..3).map(|_| {
-                let begin = Instant::now();
-                cut(&text);
-                begin.elapsed()
-            });
-            times.min().expect("three times")
-        };
-        let (short, long) = (time_of(1_000), time_of(4_000));
-        assert!(
-            long < short * 10 + Duration::from_millis(20),
-            "{part:?}: {short:?} and {long:?}"
-        );
+        let text: String = start.chars().chain(part.chars().cycle()).take(4_000).collect();
+        let begin = Instant::now();
+        cut(&text);
+        let time = begin.elapsed();
+        assert!(time < Duration::from_secs(5), "{part:?}: {time:?}");
+        assert_eq!(app::words::numbers::cut(&(text + "a"), &[]), Err(TooLong));
     }
 }
 

@@ -78,17 +78,18 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
     assert!(counts <= 1, "{text:#?}");
 }
 
-/// A whole clause that is a date, in small letters with a space between its pieces.
+/// A whole clause that is a date, in small letters with a space between its pieces. Without a year and without a word
+/// before it, it is only sure at the start of a line.
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
     let sure = "january|february|march|july|august|september|october|november|december|feb|apr|jul|aug|sep|sept|oct|nov|dec|\
                 enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre";
     let any = format!("{sure}|jan|mar|april|may|mayo|june|jun");
-    let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?: ,)? 20[23]\d");
+    let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?P<year>(?: ,)? 20[23]\d)");
     let amount =
         r"(?: (?:₱|p\.?|php\.?) [\d,.]+| (?:p|php)[\d,.]+| [\d,.]+ (?:₱|p|php|piso|pesos?)| [\d,.]+(?:p|php|pesos?))?";
-    let lead = "(?:(?:noong|on|petsa|date|today is|ngayon ay) )?";
+    let lead = "(?P<lead>(?:noong|on|petsa|date|today is|ngayon ay) )?";
     Regex::new(&format!(
-        r"^{lead}(?:(?:(?:{sure})\.? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})\.? {day}|(?:ika )?{day}(?: ng)? (?:{any})){year}|\d+[/-]\d+(?:[/-]\d+)?{amount})$"
+        r"^{lead}(?:(?:(?:{sure})\.? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})\.? {day}|(?:ika )?{day}(?: ng)? (?:{any})){year}|\d+[/-]\d+(?P<whole>[/-]\d+)?{amount})$"
     ))
     .expect("a pattern")
 });
@@ -134,9 +135,15 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
                 let stops = ends.iter().filter(|end| **end > position).copied();
                 let starts: Vec<usize> = starts.chain([0]).take(2).collect();
                 let stops: Vec<usize> = stops.chain([pieces.len()]).take(2).collect();
+                let is_sure = |start: usize, stop: usize| {
+                    DATE.captures(&texts[start..stop].join(" ")).is_some_and(|date| {
+                        let is_at_the_start = start == 0 || texts[start - 1] == "\n";
+                        is_at_the_start || ["lead", "year", "whole"].iter().any(|part| date.name(part).is_some())
+                    })
+                };
                 starts
                     .iter()
-                    .any(|start| stops.iter().any(|stop| DATE.is_match(&texts[*start..*stop].join(" "))))
+                    .any(|start| stops.iter().any(|stop| is_sure(*start, *stop)))
             }
         };
         assert!(says_it, "{texts:?} {why:?}");

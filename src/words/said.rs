@@ -225,7 +225,8 @@ fn apply(says: Says, numbers: &[usize], said: &mut [Said]) {
     match (says, numbers) {
         (Says::Way(hint), numbers) => numbers.iter().for_each(|number| said[*number].way = Some(hint)),
         (Says::TakenBack, [back, ..]) => said[*back].is_taken_back = true,
-        (Says::TakenBack, []) | (Says::Nothing | Says::Count | Says::CountThenAmount | Says::Date, _) => {}
+        (Says::TakenBack, [])
+        | (Says::Nothing | Says::Count | Says::CountThenAmount | Says::Date | Says::DateAtTheStart, _) => {}
     }
 }
 

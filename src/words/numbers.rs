@@ -384,10 +384,12 @@ fn find_the_dates(tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
     for (position, clause) in clauses.iter().enumerate() {
         let first = next;
         next += runs[first..].iter().take_while(|run| run.start < clause.end).count();
+        let before = clause.start.checked_sub(1);
+        let is_at_the_start = before.is_none_or(|before| tokens[before].sort == Sort::Mark('\n'));
         let has_another = ends.get(clause.end) == Some(&End::Clause);
         let end = clauses.get(position + 1).filter(|_| has_another).unwrap_or(clause).end;
         let here = &mut runs[first..];
-        let Some(found) = matching_a_date(&items(tokens, clause.start..end, here)) else {
+        let Some(found) = matching_a_date(&items(tokens, clause.start..end, here), is_at_the_start) else {
             continue;
         };
         let is_sure = |number: &usize| here[*number].reading == IS_IT_MONEY || here[*number].has_a_money_mark;
@@ -728,7 +730,8 @@ impl Token {
 
     fn date_part(&self) -> DatePart {
         if is_date(&self.key) {
-            DatePart::Whole
+            let signs = self.key.chars().filter(|sign| matches!(sign, '/' | '-')).count();
+            if signs == 2 { DatePart::Whole } else { DatePart::Short }
         } else if is_year(self) {
             DatePart::Year
         } else {
