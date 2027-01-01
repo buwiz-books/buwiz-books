@@ -127,7 +127,8 @@ async fn a_card_is_saved_only_by_the_person_it_was_made_for(app: Application) ->
     let setup = jen.setup().await?;
     let of_jen = Some(jen.owner.id.to_string());
     for (session, page_of) in [(&ana, of_jen.clone()), (&ana, None), (&stranger, of_jen)] {
-        for body in [&look, &save] {
+        let other_cards = ["start.numbers", "day.close"].map(|action| with(save.clone(), json!({ "action": action })));
+        for body in [&look, &save].into_iter().chain(&other_cards) {
             let mut knock = app.post("/w/carinderia/act").acting_as(session).json(body.clone());
             if let Some(id) = &page_of {
                 knock = knock.header("X-Books-Person", id);

@@ -215,6 +215,26 @@ it('a page that stays open asks again when the day of the business ends, and a t
     expect(valueOf(touched, 'what')).toBe('Ice');
 });
 
+it.each([
+    'This day is saved. Take the day back, add the cost, and close it again.',
+    'This is before the first day of Cash on Hand, 2027-01-18.',
+])('a cost that is refused says why and stays open for a change: %s', async (why) => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '90');
+    await look(READY);
+    await save(mounted, { answer: 'refused', why });
+    expect(mounted.text()).toContain(why);
+    expect(isReadOnly(mounted)).toBe(false);
+    expect(phone.size).toBe(0);
+
+    mounted.change('day', '2027-01-19');
+    expect(mounted.text()).not.toContain(why);
+    await look({ ...READY, seen_hash: 'hash-2' });
+    await save(mounted, ICE);
+    expect(sent.at(-1)).toMatchObject({ save: true, seen_hash: 'hash-2', blanks: { amount: '90', day: '2027-01-19' } });
+    expect(mounted.text()).toContain('₱90.00');
+});
+
 it('a page that gets no new day when the day ends asks again each minute until it has it', async () => {
     dayOfTheBusiness = dayIs('2027-01-18', TODAY.shops, 60);
     const mounted = mount(<TodayShow {...TODAY} />);
