@@ -1,5 +1,6 @@
-import { useRef, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Link, usePage } from '@inertiajs/react';
+import { BOX, EDGE } from '@/components/act/Blank';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
 import type { Question, Says } from '@/types/act';
@@ -55,6 +56,9 @@ export function QuestionCard({
     onNo: () => void;
 }) {
     const { t, said } = useTexts();
+    const [words, setWords] = useState('');
+    const isGap = question.question === 'gap';
+    const isUnanswered = isGap && words.trim() === '';
     const yes = () => {
         switch (question.question) {
             case 'another_one':
@@ -63,15 +67,52 @@ export function QuestionCard({
                 return t('Write it today');
             case 'look_again':
                 return again;
+            case 'gap':
+                return t('Go on');
+            case 'owed_before':
+                return t('Yes');
+            case 'check_numbers':
+                return null;
         }
     };
+    const no = () => {
+        switch (question.question) {
+            case 'another_one':
+            case 'closed_month':
+            case 'look_again':
+            case 'owed_before':
+                return t('No');
+            case 'gap':
+            case 'check_numbers':
+                return t('Back to the numbers');
+        }
+    };
+    const yesLabel = yes();
     return (
         <Asked words={said(question.words)}>
-            <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
-                {yes()}
-            </button>
+            {isGap && (
+                <input
+                    id="gap"
+                    aria-label={t('What happened?')}
+                    autoComplete="off"
+                    maxLength={120}
+                    value={words}
+                    onChange={(event) => setWords(event.target.value)}
+                    className={`${BOX} ${EDGE} text-base`}
+                />
+            )}
+            {yesLabel && (
+                <button
+                    type="button"
+                    aria-disabled={isUnanswered}
+                    onClick={() => !isUnanswered && void card.act.yes(words)}
+                    className={BIG_BUTTON}
+                >
+                    {yesLabel}
+                </button>
+            )}
             <button type="button" onClick={onNo} className={QUIET_BUTTON}>
-                {t('No')}
+                {no()}
             </button>
         </Asked>
     );

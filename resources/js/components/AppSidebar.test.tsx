@@ -7,7 +7,7 @@ const page = vi.hoisted(() => ({
     props: {
         auth: { user: null as object | null },
         workspace: { slug: 'acme', name: 'Acme', role: 'owner' },
-        workspaces: [],
+        workspaces: [] as object[],
         can_open_migration: false,
     },
 }));
@@ -43,4 +43,17 @@ it('lists the migration page only for a workspace that can open it', () => {
     expect(mount(<AppSidebar />).text()).not.toContain('QB Migration');
     page.props.can_open_migration = true;
     expect(mount(<AppSidebar />).text()).toContain('QB Migration');
+});
+
+it('lists Today only for a business with a shop', () => {
+    page.props.workspaces = [
+        { slug: 'acme', has_shop: false },
+        { slug: 'other', has_shop: true },
+    ];
+    expect(mount(<AppSidebar />).text()).not.toContain('Today');
+    page.props.workspaces = [{ slug: 'acme', has_shop: true }];
+    const sidebar = mount(<AppSidebar />);
+    expect(sidebar.text()).toContain('Today');
+    expect(sidebar.find((props) => props.href === '/w/acme/today')).toBeDefined();
+    page.props.workspaces = [];
 });

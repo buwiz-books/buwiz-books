@@ -13,6 +13,7 @@ export const LOOK_AFTER_MS = 400;
 
 const ANSWERS: Record<Answer['answer'], true> = {
     ready: true,
+    shown: true,
     done: true,
     already_done: true,
     already_taken_back: true,
@@ -28,7 +29,7 @@ export interface Filling {
 }
 
 export interface Offered {
-    /** The IDs that a choice offers, for the blanks as they are. */
+    /** The IDs that a choice offers, for the blanks as they are. A choice in the lines of a list is `list.blank`. */
     choices?: (blanks: Blanks) => Record<string, string[]>;
 }
 
@@ -52,6 +53,8 @@ export interface ActOptions {
     userId?: string;
     /** The only key that the action takes: an Undo has the ID of its receipt. */
     ownKey?: string;
+    /** An action that only shows something asks as soon as it opens, and again with each press. */
+    onlyShows?: boolean;
 }
 
 /**
@@ -98,6 +101,7 @@ export class Act {
         this.show = show;
         const kept = this.firstKept();
         if (kept) this.bringBack(kept);
+        else if (this.options.onlyShows) void this.press();
         else if (this.options.ownKey) void this.send('look');
     }
 
@@ -128,7 +132,8 @@ export class Act {
     renew({ blanks, filledFrom }: Filling) {
         const now = this.view.blanks;
         const isSame =
-            filledFrom === this.filledFrom && Object.keys(blanks).every((name) => blanks[name] === now[name]);
+            filledFrom === this.filledFrom &&
+            Object.keys(blanks).every((name) => JSON.stringify(blanks[name]) === JSON.stringify(now[name]));
         if (this.isUntouched && !isSame) this.replace({ blanks, filledFrom });
     }
 
@@ -154,7 +159,8 @@ export class Act {
         await this.send('press');
     }
 
-    async yes() {
+    /** `words` is what the person writes about a gap. */
+    async yes(words = '') {
         const says = this.view.says;
         if (says?.kind !== 'question') return;
         switch (says.question.question) {
@@ -164,25 +170,48 @@ export class Act {
             case 'closed_month':
                 this.answers = { ...this.answers, write_today: true };
                 break;
+            case 'gap':
+                this.answers = { ...this.answers, gap: words };
+                break;
+            case 'owed_before':
+                this.answerOwed(says.question.person, true);
+                break;
             case 'look_again':
                 break;
+            case 'check_numbers':
+                this.set({ says: null });
+                return;
         }
         await this.press();
     }
 
+    private answerOwed(person: string, isOwed: boolean) {
+        this.answers = { ...this.answers, owed_before: { ...this.answers.owed_before, [person]: isOwed } };
+    }
+
     /**
-     * Decided: No to "another one?" ends the card, because the person says that this cost is there already. The price is
-     * that a slip of the thumb types it again.
+     * Decided: No to "another one?" ends the card of a cost, because the person says that this cost is there already. The
+     * price is that a slip of the thumb types it again. An evening stays, because the cost is only one line of it.
      */
     no(empty: Filling) {
         const says = this.view.says;
         if (says?.kind !== 'question') return;
         switch (says.question.question) {
             case 'another_one':
+                if (this.options.action === 'day.close') {
+                    this.set({ says: null });
+                    return;
+                }
                 this.forget();
                 this.start(empty);
                 return;
+            case 'owed_before':
+                this.answerOwed(says.question.person, false);
+                void this.press();
+                return;
             case 'closed_month':
+            case 'gap':
+            case 'check_numbers':
             case 'look_again':
                 this.set({ says: null });
                 return;
@@ -193,10 +222,10 @@ export class Act {
      * The next card, with a new key. The typed numbers stay when the receipt is not their save, or was taken back: then
      * the card carries `saved` with them, which is what the receipt says about the shop.
      */
-    next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
+    next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }, isTakenBack = false) {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
-        if (isSaveOfTheCard(says)) return this.start(empty);
+        if (isSaveOfTheCard(says) && !isTakenBack) return this.start(empty);
         const typed = withoutGone({ ...this.view.blanks, ...saved.blanks }, this.offered);
         this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
         this.isTouched = true;
@@ -276,6 +305,9 @@ export class Act {
                 if (this.isChanged(outcome)) return this.changed();
                 this.set({ busy: false, shown: outcome, says: isPressed ? { kind: 'check' } : this.view.says });
                 return;
+            case 'shown':
+                this.set({ busy: false, day: outcome });
+                return;
             case 'done':
             case 'already_done':
             case 'already_taken_back':
@@ -283,7 +315,7 @@ export class Act {
                 return;
             case 'refused':
                 if (outcome.receipt) {
-                    this.saved({ kind: 'saved', how: 'other_values', receipt: outcome.receipt });
+                    this.saved({ kind: 'saved', how: 'other_values', receipt: outcome.receipt, why: outcome.why });
                 } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'refused', why: outcome.why } });
                 }
@@ -401,7 +433,13 @@ export class Act {
 function withoutGone(blanks: Blanks, { choices }: Offered): Blanks {
     const now = { ...blanks };
     for (const [name, ids] of Object.entries(choices?.(now) ?? {})) {
-        if (!ids.includes(String(now[name]))) now[name] = '';
+        const [list, blank] = name.split('.');
+        const lines = now[list];
+        if (Array.isArray(lines)) {
+            now[list] = lines.map((line) => (ids.includes(line[blank]) ? line : { ...line, [blank]: '' }));
+        } else if (!ids.includes(now[name] as string)) {
+            now[name] = '';
+        }
     }
     return now;
 }
@@ -421,6 +459,7 @@ function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
         case 'question':
             return isSave;
         case 'ready':
+        case 'shown':
         case 'needs_blank':
         case 'none':
         case 'signed_out':
@@ -478,7 +517,8 @@ export function cardsOf(userId: string | undefined): string {
     return `books.act.1:${userId}:`;
 }
 
-export function useCard(action: string, { blanks, filledFrom }: Filling, offered: Offered): Card {
+/** `of` is what the card is about, when each has a card of its own: an evening is kept for its shop. */
+export function useCard(action: string, { blanks, filledFrom }: Filling, offered: Offered, of?: string): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? '';
     const card = useAct({
@@ -486,12 +526,24 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
         action,
         blanks,
         filledFrom,
-        keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}`,
+        keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}${of ? `:${of}` : ''}`,
         userId: auth.user?.id,
     });
     // After each drawing, because the page can have something new.
     useEffect(() => card.act.follow(offered));
     return card;
+}
+
+/** A day of a shop as the door has it now. A press asks again. */
+export function useDay(shop: string, day: string): Card {
+    const { auth, workspace } = usePage<SharedProps>().props;
+    return useAct({
+        url: workspacePath(workspace?.slug ?? '', '/act'),
+        action: 'day.show',
+        blanks: { shop, day },
+        onlyShows: true,
+        userId: auth.user?.id,
+    });
 }
 
 export function useUndo(receiptId: string): Card {

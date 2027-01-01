@@ -218,7 +218,7 @@ function useDays() {
 function OpenDays({ card }: { card: Card }) {
     const { t } = useTexts();
     const days = useDays();
-    const open = String(card.view.blanks.open_days);
+    const open = card.view.blanks.open_days as string;
     return (
         <Group name="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
             {days.map(({ id, name }) => (

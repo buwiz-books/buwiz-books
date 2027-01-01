@@ -157,7 +157,12 @@ describe('the table of the answers', () => {
             { kind: 'saved', how: 'already_taken_back', receipt: RECEIPT },
             'hidden',
         ],
-        ['saved with other values', OTHER_VALUES, { kind: 'saved', how: 'other_values', receipt: RECEIPT }, 'hidden'],
+        [
+            'saved with other values',
+            OTHER_VALUES,
+            { kind: 'saved', how: 'other_values', receipt: RECEIPT, why: OTHER_VALUES.why },
+            'hidden',
+        ],
         [
             'needs a blank',
             NEEDS_BLANK,

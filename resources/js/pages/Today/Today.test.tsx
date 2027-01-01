@@ -139,10 +139,19 @@ async function save(mounted: Mounted, ...next: typeof replies) {
 
 const TODAY: TodayShowProps = {
     canSave: true,
+    canClose: true,
     canSetUpShops: true,
+    evening: null,
     today: '2027-01-18',
     shops: [
-        { id: 'shop-1', name: 'The Carinderia', drawer_id: 'drawer', places: [{ id: 'drawer', name: 'Cash on Hand' }] },
+        {
+            id: 'shop-1',
+            name: 'The Carinderia',
+            drawer_id: 'drawer',
+            has_drawer: true,
+            has_box: false,
+            places: [{ id: 'drawer', name: 'Cash on Hand', takes_money: false, is_wallet: false }],
+        },
     ],
     people: [
         { id: 'dodong', name: 'Dodong' },
@@ -172,7 +181,7 @@ const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in p
 const dayIs =
     (today: string, shops = TODAY.shops, day_ends_in = DAY) =>
     () =>
-        new Response(JSON.stringify({ today, day_ends_in, shops, people: TODAY.people }));
+        new Response(JSON.stringify({ today, day_ends_in, shops, people: TODAY.people, evening: null }));
 
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
@@ -355,8 +364,11 @@ it('a page from the history of the browser shows the shop that was set up after 
 });
 
 describe('a cost card when the shops are others now', () => {
-    const places = [{ id: 'drawer-2', name: 'Drawer The Carwash' }];
-    const two = [...TODAY.shops, { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', places }];
+    const places = [{ id: 'drawer-2', name: 'Drawer The Carwash', takes_money: false, is_wallet: false }];
+    const two = [
+        ...TODAY.shops,
+        { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', has_drawer: true, has_box: false, places },
+    ];
 
     async function seenAgain(shops: typeof two) {
         await vi.advanceTimersByTimeAsync(0);
@@ -907,7 +919,11 @@ it('a person who is not offered any more stands on the kept card, and can be cle
 });
 
 it.each([
-    ['the place', { shops: [{ ...TODAY.shops[0], drawer_id: null, places: [] }] }, 'Paid from—'],
+    [
+        'the place',
+        { shops: [{ ...TODAY.shops[0], drawer_id: null, has_drawer: false, has_box: false, places: [] }] },
+        'Paid from—',
+    ],
     ['the shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }, 'Which shop?—The CarinderiaPaid from—'],
 ])('a blank of a kept cost that holds a value has its field: %s', async (_name, now, words) => {
     const first = mount(<TodayShow {...TODAY} />);
@@ -932,7 +948,11 @@ it('a blank of a kept shop that holds a value has its field', async () => {
 
 it.each([
     ['a person', 'who_got_it', { people: [] }],
-    ['a place', 'paid_from', { shops: [{ ...TODAY.shops[0], drawer_id: null, places: [] }] }],
+    [
+        'a place',
+        'paid_from',
+        { shops: [{ ...TODAY.shops[0], drawer_id: null, has_drawer: false, has_box: false, places: [] }] },
+    ],
     ['a shop', 'shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }],
 ])('a kept choice that is gone is empty after the next change: %s', async (_name, blank, now) => {
     const first = mount(<TodayShow {...TODAY} />);

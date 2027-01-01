@@ -448,7 +448,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | already_taken_back | The saved card, "Taken back" | dropped. The numbers stay in the boxes, with a new key. |
 | refused with a receipt (saved before, with other values) | The saved card with what was saved, and the sentence of the door | the same |
 | needs_blank | The sentence at each blank | kept |
-| question another_one | The question. Yes looks again with the answer. No ends the card, because the person says that this cost is there already. | kept, with the answer. After No dropped, and an empty card has a new key. |
+| question another_one | The question. Yes looks again with the answer. No ends the card, because the person says that this cost is there already. In an evening No goes back to the boxes, because the cost is one line of it. | kept, with the answer. After No dropped, and an empty card has a new key. An evening is kept. |
 | question closed_month | The question. Yes looks again with the answer, No goes back. | kept, with the answer |
 | question look_again | The question and the new lines. Its Save saves these. | kept |
 | refused | The sentence of the door | kept |
@@ -798,7 +798,9 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | The two sentences about a saved day now have the button "Fix the day". |
 | src/http/handlers/auth.rs, src/http/handlers/invitations.rs | exists | /home and an accepted invitation open Today when the business has a shop. Without a shop it is as today. |
 | resources/js/pages/Today/Show.tsx, resources/js/pages/Today/Shop.tsx | made in 6 | The evening. The second half of the shop page: the amounts of the first day. |
-| resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day. |
+| resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx, RestCard.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day, "We were closed". |
+| resources/js/lib/act.ts, resources/js/types/act.ts, resources/js/components/act/QuestionCard.tsx, SaveCard.tsx | made in 6 | Lists of lines, the questions of a closing, and an action that only shows. |
+| src/http/middleware/handle_inertia_requests.rs, resources/js/types/books.ts | exists | has_shop for each business, for the sidebar. |
 | resources/js/components/evening/Boxes.test.tsx, DayCard.test.tsx, SavedDay.test.tsx | new | Tests. |
 | resources/js/components/AppSidebar.tsx | exists | One line Today, only when there is a shop. |
 | src/actions/paper_rules.rs | new | A small list: country, rule, first day, source. The page shows a line only when the country of the business has one. The country is a value in the list, never an if in the code. The first line is the amount from which a sale in the Philippines needs its own invoice. |
@@ -926,6 +928,46 @@ All of them take the row of the shop day first, and then the row of the shop, as
 
 **What the page says after Save.** "Saved at 8:41 pm." Sold 3,850. Undo. "Leave 2,700 in the drawer. Put 570 in the box at home." "One invoice for all small sales of today: 3,850."
 
+**What the page Today gets.** GET /today takes `shop` and `day`. It gives `canClose`, for each shop whether it has a drawer and a box, for each place whether a closing takes a number for it and whether it is a wallet, and the evening:
+
+| What is there | The evening of the page |
+|---|---|
+| One open shop | that shop, and the day it has now by the clock of the door |
+| More shops | none until the address names the shop: the page shows the names of the shops |
+| `day` in the address | that day |
+| A shop that is closed or of another business | none |
+| state | what `day.show` says: open, saved or rest. No number of the drawer |
+| one_invoice | the total of a saved day, when the rule of the country of the business asks for one invoice. Else nothing |
+
+**What the evening card shows.** The closing is a card like the others, so every row of the tables in 6 holds. These rows are its own. `DayCard.test: the table of the evening` walks the answers, `SavedDay.test` the saved day.
+
+| When | The page shows | Key and numbers |
+|---|---|---|
+| The day is open | The boxes of this shop: the drawer and what was taken only with a drawer, what stays only with a box too, one box for each wallet. What is rare opens with a tap | none |
+| The day is saved, and nothing is typed | The saved day, as `day.show` gives it now | none |
+| It is a rest day, and nothing is typed | "Closed", and "We were open" for the boxes | none |
+| The person may not close | The saved day without Undo, "Closed", or "Not closed yet" | none |
+| ready | Sold, what it was paid with, the costs that were saved before, and the earlier days that are not closed, each with a link. "Every line" opens the lines | kept |
+| done, already_done | The saved day | dropped |
+| already_taken_back | "Not closed yet" and "Close the day" | dropped. The numbers stay in the boxes, with a new key |
+| refused with a receipt: the day is saved already | The sentence of the door and the saved day | dropped |
+| refused, also with a day to fix | The sentence of the door | kept |
+| needs_blank | The sentence at its box. "In the drawer this morning" is there only after the door asked for it | kept |
+| question gap | The question with a box for a few words. "Go on" looks again with them, "Back to the numbers" goes back | kept, with the answer |
+| question owed_before | The question. Yes and No are both answers, and both look again | kept, with the answer |
+| question check_numbers | The sentence and "Back to the numbers", because no answer helps | kept |
+| The Undo is done | "Taken back" and "Close the day". The typed numbers are in the boxes again, when this page has them | a new key |
+| The Undo of a fix is done | The day before the fix, with its own Undo | none |
+| The day can not be read now | The sentence, and "Load again" | none |
+| The day of the shop ends under a saved day | The saved day, and "Go on to January 19, 2027" | dropped, with a new key |
+| The person takes another shop, or another day by its address | The evening of that shop and that day. Each has a card of its own, in the tab and on the phone, and a locked one shows on its own address | the other one stays |
+| "We were closed" | One card of `day.rest` for this day. "Every Monday" only for who may change the open days. After Save "Closed" | as every card |
+| A cost | Is one button under the evening. It is open when it holds something, or when the page has no evening | as in 6 |
+
+- The box for what stays is empty and names no number of the shop, because that number is often what the drawer began with.
+- A line that is empty again is no line, so there is no button to take one out.
+- A person is typed by name. The names of the business are offered, and the door finds the person or makes a new one.
+
 **Tests**
 
 - `jen_closes_with_boxes`: the card shows 3,850. After Save: 1 receipt, 5 entries. Without a number for tomorrow there are 4.
@@ -933,7 +975,8 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `the_carwash_closes_with_boxes`: 4,200: 3,050 cash, 950 GCash, 200 not paid yet. `software_has_no_drawer_boxes`: 5,000. The old bill of 29,400 is not in the sum.
 - `the_page_does_not_show_what_should_be_in_the_drawer`: before the count there is no such number in the page data.
 - `a_viewer_can_look_and_has_no_save`: and the door answers 403.
-- `home_stays_as_it_is_without_a_shop`.
+- `home_stays_as_it_is_without_a_shop`. `the_address_names_the_shop_and_the_day`. `the_evening_has_the_day_of_its_shop`.
+- `a_closing_takes_a_number_for_exactly_the_places_that_the_page_offers`.
 - `the_market_was_1400`: sold goes from 3,850 to 3,750. The entries of 3,850 sold and 2,090 paid out are taken back. New ones of 3,750 and 1,990 are posted. The card shows both changes before Save.
 - `a_sale_after_the_total`: a plate for 120. Already inside: nothing. Not inside: drawer 3,390, stays 2,820, sold 3,970. The entry of 3,850 sold is taken back and one of 3,970 is posted.
 - `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.

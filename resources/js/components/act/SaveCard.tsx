@@ -9,6 +9,7 @@ import {
     useFocusBack,
 } from '@/components/act/QuestionCard';
 import type { Card, Filling } from '@/lib/act';
+import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
@@ -34,6 +35,7 @@ export function SaveCard({
     title,
     empty,
     onLoadAgain = async () => 'loaded',
+    drawShown = (shown) => <ShownLines shown={shown} />,
     children,
 }: {
     card: Card;
@@ -41,6 +43,8 @@ export function SaveCard({
     empty: Filling;
     /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
     onLoadAgain?: () => Promise<Loaded>;
+    /** How the card shows what the door worked out. */
+    drawShown?: (shown: Shown) => ReactNode;
     children: ReactNode;
 }) {
     const { view, act } = card;
@@ -72,7 +76,7 @@ export function SaveCard({
             <fieldset disabled={view.isLocked || isLoading} aria-disabled={view.busy} className="min-w-0 space-y-5">
                 {children}
             </fieldset>
-            {view.shown && <ShownLines shown={view.shown} />}
+            {view.shown && drawShown(view.shown)}
             {failure ? (
                 <NotLoaded failure={failure} isKept={act.isKept} />
             ) : (
@@ -140,14 +144,18 @@ function LeaveCard({ onLeave }: { onLeave: () => void }) {
 
 /** What the door worked out. No number here comes from the blanks. */
 export function ShownLines({ shown }: { shown: Shown }) {
-    const { t } = useTexts();
+    const { t, locale } = useTexts();
     const places = shown.places ?? [];
     if (shown.lines.length === 0 && places.length === 0) return null;
     return (
         <ul className="divide-y divide-slate-200 rounded-xl bg-slate-50 px-4 text-sm text-slate-700 dark:divide-slate-800 dark:bg-slate-950 dark:text-slate-300">
-            {shown.lines.map((line) => (
-                <li key={`${line.account_id}:${line.side}`} className="flex justify-between gap-3 py-2.5">
-                    <span className="min-w-0 wrap-anywhere">{line.account}</span>
+            {shown.lines.map((line, position) => (
+                <li key={`${position}:${line.account_id}`} className="flex justify-between gap-3 py-2.5">
+                    <span className="min-w-0 wrap-anywhere">
+                        {[line.account, line.person?.name, line.day && dayInWords(line.day, locale, 'long')]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </span>
                     <span className="tabular-figures shrink-0 font-semibold">
                         {line.side === 'credit' && '−'}
                         {formatMoney(line.amount, shown.currency, { everyDigit: true })}

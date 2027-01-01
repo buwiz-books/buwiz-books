@@ -1,0 +1,431 @@
+import { useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
+import { BOX, EDGE, EDGE_WRONG, Group, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
+import type { Card, Filling, Offered } from '@/lib/act';
+import { useTexts } from '@/lib/texts';
+import type { Line } from '@/types/act';
+
+export interface Named {
+    id: string;
+    name: string;
+}
+
+export interface OfferedPlace extends Named {
+    /** Whether a closing takes a number for it. The drawer is counted, and a card is a debt. */
+    takes_money: boolean;
+    is_wallet: boolean;
+}
+
+export interface OfferedShop extends Named {
+    drawer_id: string | null;
+    has_drawer: boolean;
+    has_box: boolean;
+    places: OfferedPlace[];
+}
+
+export interface Evening {
+    shop: string;
+    day: string;
+    state: 'open' | 'saved' | 'rest';
+    /** What the one invoice for the small sales of a saved day says, where the country wants one. */
+    one_invoice: string | null;
+}
+
+const NEW_LINE = {
+    paid_out: { what: '', amount: '', person: '', from: '' },
+    wallet_in: { place: '', amount: '' },
+    not_paid: { person: '', amount: '' },
+    old_debts_paid: { person: '', amount: '', place: '' },
+    money_in_no_sale: { why: '', amount: '', person: '', place: '' },
+} satisfies Record<string, Line>;
+type List = keyof typeof NEW_LINE;
+
+/** The boxes as a fresh page shows them. */
+export function emptyEvening({ shop, day }: Evening, { has_drawer: hasDrawer }: OfferedShop): Filling {
+    return {
+        blanks: {
+            shop,
+            day,
+            drawer_start: '',
+            drawer_now: '',
+            paid_out: hasDrawer ? [NEW_LINE.paid_out] : [],
+            wallet_in: [],
+            not_paid: [],
+            old_debts_paid: [],
+            i_took: '',
+            money_in_no_sale: [],
+            said_total: '',
+            stays_for_tomorrow: '',
+        },
+        filledFrom: '',
+    };
+}
+
+const ids = (places: OfferedPlace[]) => places.map(({ id }) => id);
+const moneyPlaces = ({ places, drawer_id: drawerId }: OfferedShop) =>
+    places.filter((place) => place.takes_money || place.id === drawerId);
+
+export function choicesOf(shop: OfferedShop): Offered {
+    return {
+        choices: () => ({
+            'paid_out.from': ids(shop.places),
+            'wallet_in.place': ids(shop.places.filter((place) => place.takes_money)),
+            'old_debts_paid.place': ids(moneyPlaces(shop)),
+            'money_in_no_sale.place': ids(moneyPlaces(shop)),
+        }),
+    };
+}
+
+const ADD =
+    'inline-flex min-h-11 items-center gap-1 rounded-xl border border-dashed border-slate-400 px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:opacity-60 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800';
+
+/**
+ * The boxes of one evening.
+ *
+ * Decided: what most evenings have is in sight, and the rest opens with one tap, because a short card is filled faster.
+ * The price is that a person looks for the register under "Something else" the first time.
+ *
+ * Decided: the box for what stays is empty and has no number filled in, because that number is often what the drawer began
+ * with, and the person counts first. The price is that Jen types it each evening.
+ */
+export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: Named[] }) {
+    const { t } = useTexts();
+    const { blanks, busy } = card.view;
+    const [hasTotal, setHasTotal] = useState(false);
+    const [showsRare, setShowsRare] = useState(false);
+    /** The line that was just added takes the focus. */
+    const added = useRef('');
+    const lines = (list: List) => blanks[list] as Line[];
+    const holds = (name: string) => blanks[name] !== '' || whyOf(card, name) !== undefined;
+
+    const wallets = shop.places.filter((place) => place.is_wallet);
+    const otherPlaces = shop.places.filter((place) => place.takes_money && !place.is_wallet);
+    const isOfWallet = (line: Line) => wallets.some(({ id }) => id === line.place);
+    const isPaidElsewhere = lines('wallet_in').some((line) => !isOfWallet(line));
+    const money = moneyPlaces(shop);
+    const whyIn = [
+        { id: 'owner_put', name: t('I put it in') },
+        { id: 'deposit', name: t('Deposit') },
+        { id: 'borrowed', name: t('Borrowed') },
+    ];
+    const groups: Array<{ list: List; label: string; isHere: boolean; isRare?: boolean }> = [
+        { list: 'not_paid', label: t('Not paid yet'), isHere: lines('not_paid').length > 0 },
+        { list: 'old_debts_paid', label: t('Old debt paid'), isHere: lines('old_debts_paid').length > 0 },
+        { list: 'paid_out', label: t('Paid out'), isHere: lines('paid_out').length > 0 },
+        {
+            list: 'wallet_in',
+            label: t('Paid into another place'),
+            isHere: isPaidElsewhere || otherPlaces.length === 0,
+            isRare: true,
+        },
+        {
+            list: 'money_in_no_sale',
+            label: t('Money in, no sale'),
+            isHere: lines('money_in_no_sale').length > 0,
+            isRare: true,
+        },
+    ];
+    const add = (list: List) => {
+        if (busy) return;
+        added.current = `${list}.${lines(list).length}`;
+        card.act.change({ [list]: [...lines(list), NEW_LINE[list]] });
+    };
+    const list = { card, added, hasDrawer: shop.has_drawer, onAdd: add };
+    const words = { what: t('What for?'), person: t('Who?') };
+
+    return (
+        <>
+            <datalist id="people">
+                {people.map(({ id, name }) => (
+                    <option key={id} value={name} />
+                ))}
+            </datalist>
+            {holds('drawer_start') && (
+                <TextBlank card={card} name="drawer_start" label={t('In the drawer this morning')} kind="money" />
+            )}
+            {(shop.has_drawer || holds('drawer_now')) && (
+                <TextBlank card={card} name="drawer_now" label={t('In the drawer now')} kind="money" isBig />
+            )}
+            <div>
+                <div className="grid grid-cols-2 items-end gap-3">
+                    {wallets.map((place) => (
+                        <WalletBox key={place.id} card={card} place={place} />
+                    ))}
+                    {(shop.has_drawer || holds('i_took')) && (
+                        <TextBlank card={card} name="i_took" label={t('I took')} kind="money" />
+                    )}
+                    {((shop.has_drawer && shop.has_box) || holds('stays_for_tomorrow')) && (
+                        <TextBlank card={card} name="stays_for_tomorrow" label={t('Stays for tomorrow')} kind="money" />
+                    )}
+                    {(hasTotal || holds('said_total')) && (
+                        <TextBlank card={card} name="said_total" label={t('Total by the register')} kind="money" />
+                    )}
+                </div>
+                {!isPaidElsewhere && <Why id="wallet_in" why={whyOf(card, 'wallet_in')} />}
+            </div>
+            {lines('paid_out').length > 0 && (
+                <LinesBlank
+                    {...list}
+                    name="paid_out"
+                    label={t('Paid out')}
+                    first={{ blank: 'what', label: words.what }}
+                    more={[
+                        { blank: 'person', label: words.person },
+                        { blank: 'from', label: t('Paid from'), isPlace: true, options: shop.places },
+                    ]}
+                />
+            )}
+            {lines('not_paid').length > 0 && (
+                <LinesBlank
+                    {...list}
+                    name="not_paid"
+                    label={t('Not paid yet')}
+                    first={{ blank: 'person', label: words.person }}
+                />
+            )}
+            {lines('old_debts_paid').length > 0 && (
+                <LinesBlank
+                    {...list}
+                    name="old_debts_paid"
+                    label={t('Old debt paid')}
+                    first={{ blank: 'person', label: words.person }}
+                    more={[{ blank: 'place', label: t('Paid into'), isPlace: true, options: money }]}
+                />
+            )}
+            {isPaidElsewhere && (
+                <LinesBlank
+                    {...list}
+                    name="wallet_in"
+                    label={t('Paid into another place')}
+                    first={{ blank: 'place', label: t('Which place?'), options: otherPlaces }}
+                    isHidden={isOfWallet}
+                />
+            )}
+            {lines('money_in_no_sale').length > 0 && (
+                <LinesBlank
+                    {...list}
+                    name="money_in_no_sale"
+                    label={t('Money in, no sale')}
+                    first={{ blank: 'why', label: t('Why?'), options: whyIn }}
+                    more={[
+                        { blank: 'person', label: words.person },
+                        { blank: 'place', label: t('Paid into'), isPlace: true, options: money },
+                    ]}
+                />
+            )}
+            <div className="flex flex-wrap gap-2">
+                {groups.map(
+                    ({ list: name, label, isHere, isRare }) =>
+                        !isHere &&
+                        (!isRare || showsRare) && (
+                            <button key={name} type="button" onClick={() => add(name)} className={ADD}>
+                                <Plus aria-hidden className="size-4" />
+                                {label}
+                            </button>
+                        ),
+                )}
+                {showsRare && !hasTotal && !holds('said_total') && (
+                    <button type="button" onClick={() => setHasTotal(true)} className={ADD}>
+                        <Plus aria-hidden className="size-4" />
+                        {t('Total by the register')}
+                    </button>
+                )}
+                {!showsRare && (
+                    <button type="button" onClick={() => setShowsRare(true)} className={ADD}>
+                        <Plus aria-hidden className="size-4" />
+                        {t('Something else')}
+                    </button>
+                )}
+            </div>
+        </>
+    );
+}
+
+/** The number of one wallet. It is a line of `wallet_in` only while it holds something. */
+function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
+    const { blanks, busy } = card.view;
+    const lines = blanks.wallet_in as Line[];
+    const line = lines.find((line) => line.place === place.id);
+    const change = (amount: string) => {
+        const filled = { place: place.id, amount };
+        const all = line ? lines.map((other) => (other === line ? filled : other)) : [...lines, filled];
+        card.act.change({ wallet_in: all.filter((other) => other !== filled || amount !== '') });
+    };
+    const why = whyOf(card, 'wallet_in');
+    return (
+        <div>
+            <label htmlFor={`wallet-${place.id}`} className={`${LABEL} wrap-anywhere`}>
+                {place.name}
+            </label>
+            <input
+                id={`wallet-${place.id}`}
+                inputMode="decimal"
+                autoComplete="off"
+                value={line?.amount ?? ''}
+                readOnly={busy}
+                onChange={(event) => change(event.target.value)}
+                aria-invalid={Boolean(why)}
+                className={`${BOX} ${why ? EDGE_WRONG : EDGE} text-base`}
+            />
+        </div>
+    );
+}
+
+interface Blank {
+    blank: string;
+    label: string;
+    isPlace?: boolean;
+    options?: Named[];
+}
+
+interface LinesProps {
+    card: Card;
+    name: List;
+    label: string;
+    /** What stands beside the amount. */
+    first: Blank;
+    /** What most lines do not need. */
+    more?: Blank[];
+    hasDrawer: boolean;
+    added: { current: string };
+    isHidden?: (line: Line) => boolean;
+    onAdd: (list: List) => void;
+}
+
+/**
+ * The lines of one list.
+ *
+ * Decided: a line that is empty again is no line for the door, so there is no button to take one out. The price is an
+ * empty line on the card.
+ */
+function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isHidden, onAdd }: LinesProps) {
+    const { t } = useTexts();
+    const [isWide, setIsWide] = useState(false);
+    const lines = card.view.blanks[name] as Line[];
+    const why = whyOf(card, name);
+    // Without a drawer each line has to name its place.
+    const isNeeded = ({ isPlace }: Blank) => isPlace === true && !hasDrawer;
+    const change = (position: number, blank: string, value: string) =>
+        card.act.change({
+            [name]: lines.map((line, at) => (at === position ? { ...line, [blank]: value } : line)),
+        });
+    const cell = (line: Line, position: number, blank: Blank) => {
+        const id = `${name}.${position}.${blank.blank}`;
+        return (
+            <Cell
+                key={blank.blank}
+                id={id}
+                blank={blank}
+                value={line[blank.blank] ?? ''}
+                isReadOnly={card.view.busy}
+                isWrong={why !== undefined}
+                none={blank.isPlace && hasDrawer ? t('The drawer') : blank.label}
+                focusWhenAdded={(element) => {
+                    if (!element || added.current !== `${name}.${position}` || blank !== first) return;
+                    added.current = '';
+                    element.focus();
+                }}
+                onChange={(value) => change(position, blank.blank, value)}
+            />
+        );
+    };
+    return (
+        <Group name={name} label={label} why={why}>
+            <ul className="w-full space-y-2">
+                {lines.map((line, position) => {
+                    if (isHidden?.(line)) return null;
+                    const others = more.filter(
+                        (blank) => isWide || isNeeded(blank) || (line[blank.blank] ?? '') !== '',
+                    );
+                    return (
+                        <li key={position} className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
+                            {cell(line, position, first)}
+                            {cell(line, position, { blank: 'amount', label: t('Amount') })}
+                            {others.length > 0 && (
+                                <div className="col-span-2 grid grid-cols-2 gap-2 pb-2">
+                                    {others.map((blank) => cell(line, position, blank))}
+                                </div>
+                            )}
+                        </li>
+                    );
+                })}
+            </ul>
+            <button type="button" onClick={() => onAdd(name)} className={ADD} aria-label={`${t('Add')}: ${label}`}>
+                <Plus aria-hidden className="size-4" />
+                {t('Add')}
+            </button>
+            {!isWide && more.some((blank) => !isNeeded(blank)) && (
+                <button
+                    type="button"
+                    onClick={() => setIsWide(true)}
+                    aria-label={`${t('More')}: ${label}`}
+                    className="inline-flex min-h-11 items-center px-3 text-base font-medium text-slate-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:opacity-60 dark:text-slate-300"
+                >
+                    {t('More')}
+                </button>
+            )}
+        </Group>
+    );
+}
+
+function Cell({
+    id,
+    blank,
+    value,
+    none,
+    isReadOnly,
+    isWrong,
+    focusWhenAdded,
+    onChange,
+}: {
+    id: string;
+    blank: Blank;
+    value: string;
+    /** What an empty choice says. */
+    none: string;
+    isReadOnly: boolean;
+    isWrong: boolean;
+    focusWhenAdded: (element: HTMLElement | null) => void;
+    onChange: (value: string) => void;
+}) {
+    const look = `${BOX} text-base ${isWrong ? EDGE_WRONG : EDGE}`;
+    if (blank.options) {
+        const isGone = value !== '' && !blank.options.some((option) => option.id === value);
+        return (
+            <select
+                id={id}
+                ref={focusWhenAdded}
+                aria-label={blank.label}
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                className={look}
+            >
+                {/* A kept card shows that it holds something that is not offered any more. */}
+                {isGone && <option value={value}>—</option>}
+                <option value="">{none}</option>
+                {blank.options.map((option) => (
+                    <option key={option.id} value={option.id}>
+                        {option.name}
+                    </option>
+                ))}
+            </select>
+        );
+    }
+    const isMoney = blank.blank === 'amount';
+    const isPerson = blank.blank === 'person';
+    return (
+        <input
+            id={id}
+            ref={focusWhenAdded}
+            aria-label={blank.label}
+            placeholder={blank.label}
+            inputMode={isMoney ? 'decimal' : undefined}
+            list={isPerson ? 'people' : undefined}
+            autoComplete="off"
+            value={value}
+            readOnly={isReadOnly}
+            onChange={(event) => onChange(event.target.value)}
+            className={look}
+        />
+    );
+}

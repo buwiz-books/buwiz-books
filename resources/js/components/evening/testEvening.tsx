@@ -1,0 +1,188 @@
+import { expect, vi } from 'vitest';
+import { mount } from '@/components/reconciliations/testMount';
+import type { Evening, OfferedShop } from '@/components/evening/Boxes';
+import { LOOK_AFTER_MS } from '@/lib/act';
+import { storageOf } from '@/lib/testStorage';
+import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
+import type { Blanks, EveningShown, Receipt } from '@/types/act';
+
+export type Reply = object | 'lost' | 'signed out';
+interface Sent {
+    action: string;
+    repeat_key: string;
+    save: boolean;
+    seen_hash: string | null;
+    blanks: Blanks;
+    answers: object;
+}
+
+const place = (id: string, name: string, takes_money: boolean, is_wallet = false) => ({
+    id,
+    name,
+    takes_money,
+    is_wallet,
+});
+export const CARINDERIA: OfferedShop = {
+    id: 'shop-1',
+    name: 'The Carinderia',
+    drawer_id: 'drawer',
+    has_drawer: true,
+    has_box: true,
+    places: [
+        place('drawer', 'Cash on Hand', false),
+        place('box', 'Box at Home', true),
+        place('gcash', 'GCash', true, true),
+    ],
+};
+export const SOFTWARE: OfferedShop = {
+    id: 'shop-1',
+    name: 'The Software',
+    drawer_id: null,
+    has_drawer: false,
+    has_box: false,
+    places: [place('gcash', 'GCash', true, true)],
+};
+export const OPEN: Evening = { shop: 'shop-1', day: '2027-01-18', state: 'open', one_invoice: null };
+export const SAVED: Evening = { ...OPEN, state: 'saved', one_invoice: '3850' };
+export const PAGE: TodayShowProps = {
+    canSave: true,
+    canClose: true,
+    canSetUpShops: true,
+    today: '2027-01-18',
+    shops: [CARINDERIA],
+    people: [
+        { id: 'dodong', name: 'Dodong' },
+        { id: 'tess', name: 'Tess' },
+    ],
+    evening: OPEN,
+};
+
+export const RECEIPT: Receipt = {
+    id: 'receipt-1',
+    action: 'day.close',
+    blanks: { shop: 'shop-1', day: '2027-01-18' },
+    records: [],
+    created_at: '2027-01-18T12:41:00Z',
+};
+const SUM: EveningShown = { sold: '3850', it_fits: null, gap: null, open_days_before: [], saved_earlier: [] };
+const sale = (account: string, amount: string, person: object | null = null) => ({
+    account_id: account,
+    account,
+    side: 'debit',
+    amount,
+    part: 'sales',
+    person,
+});
+export const READY = {
+    answer: 'ready',
+    currency: 'PHP',
+    ...SUM,
+    lines: [
+        sale('Cash on Hand', '2810'),
+        sale('GCash', '780'),
+        sale('Accounts Receivable', '260', { name: 'Dodong' }),
+        { ...sale('Cost of Goods Sold', '1500'), part: 'costs' },
+    ],
+    seen_hash: 'hash-1',
+};
+export const DONE = { answer: 'done', receipt: RECEIPT };
+export const DAY = {
+    answer: 'shown',
+    day: '2027-01-18',
+    currency: 'PHP',
+    state: 'saved',
+    numbers: { sold: '3850', stays_for_tomorrow: '2700', to_box: '570' },
+    saved_at: '2027-01-18T12:41:00Z',
+    receipt_id: 'receipt-1',
+};
+
+export const server = {
+    sent: [] as Sent[],
+    replies: [] as Reply[],
+    /** What the address of the page answers. Nothing is no answer. */
+    page: null as Partial<TodayShowProps> | null,
+    asked: [] as string[],
+    tab: new Map<string, string>(),
+    phone: new Map<string, string>(),
+};
+
+/** A new phone and a server that has answered nothing. */
+export function startServer() {
+    vi.useFakeTimers();
+    Object.assign(server, { sent: [], replies: [], page: null, asked: [], tab: new Map(), phone: new Map() });
+    vi.stubGlobal(
+        'localStorage',
+        storageOf(() => server.phone),
+    );
+    vi.stubGlobal(
+        'sessionStorage',
+        storageOf(() => server.tab),
+    );
+    const listens = { addEventListener: () => {}, removeEventListener: () => {} };
+    vi.stubGlobal('document', { querySelector: () => null, cookie: '', visibilityState: 'visible', ...listens });
+    vi.stubGlobal('window', listens);
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
+        if (!url.endsWith('/act')) {
+            server.asked.push(url);
+            if (!server.page) throw new TypeError('Failed to fetch');
+            return new Response(JSON.stringify({ day_ends_in: 86_400, ...server.page }));
+        }
+        server.sent.push(JSON.parse(init.body as string) as Sent);
+        const reply = server.replies.shift();
+        if (!reply) throw new Error(`One request too many: ${init.body as string}`);
+        if (reply === 'lost') throw new TypeError('Failed to fetch');
+        if (reply === 'signed out') return new Response('{}', { status: 401 });
+        return reply instanceof Response ? reply : new Response(JSON.stringify(reply));
+    });
+}
+
+export function stopServer() {
+    expect(server.replies).toEqual([]);
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+}
+
+export type Mounted = ReturnType<typeof mount>;
+
+/** Draws until every request that a drawing starts has its answer. */
+export async function settle(mounted: Mounted) {
+    for (let round = 0; round < 5; round++) {
+        mounted.text();
+        await vi.advanceTimersByTimeAsync(0);
+    }
+}
+
+export async function open(props: Partial<TodayShowProps> = {}, ...replies: Reply[]): Promise<Mounted> {
+    server.replies.push(...replies);
+    const mounted = mount(<TodayShow {...PAGE} {...props} />);
+    await settle(mounted);
+    return mounted;
+}
+
+/** The person stops typing, and the card looks. */
+export async function look(...replies: Reply[]) {
+    server.replies.push(...replies);
+    await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+}
+
+export async function save(mounted: Mounted, ...replies: Reply[]) {
+    server.replies.push(...replies);
+    const submit = mounted.find((props) => 'onSubmit' in props).onSubmit as (event: object) => void;
+    submit({ preventDefault: () => {} });
+    await settle(mounted);
+}
+
+export async function tap(mounted: Mounted, label: string, ...replies: Reply[]) {
+    server.replies.push(...replies);
+    mounted.click(label);
+    await settle(mounted);
+}
+
+/** A card with the count on it, as the door showed it. */
+export async function openWithCount(): Promise<Mounted> {
+    const mounted = await open();
+    mounted.change('drawer_now', '3,270');
+    await look(READY);
+    return mounted;
+}
