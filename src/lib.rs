@@ -29,5 +29,6 @@ pub mod statement_reading;
 pub mod tenancy;
 pub mod testing;
 pub mod webhooks;
+pub mod words;
 
 pub use app::{configure, create};

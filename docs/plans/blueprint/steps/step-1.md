@@ -841,15 +841,72 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 |---|---|---|
 | src/words/mod.rs, src/lib.rs | new, exists | The module. It holds words of languages, not of countries. |
 | src/words/numbers.rs | new | cut(text). A number is One, Choose, Ask, NotMoney or Weak. An Amount can be made only here and in the typed boxes. |
-| src/words/slip.rs | new | The strict shape of the answer, and check(cut, answer). |
+| src/words/slip.rs | new | The strict shape of the answer, and check(cut, lists, answer). The short lists come from 13. |
 | exam/evening/sentences.json | new | 40 invented sentences with the right blanks, the right questions and the right total. |
 | tests/words_numbers.rs, tests/words_check.rs, tests/words_exam.rs | new | The tests below. |
+| scripts/ci/select-checks.sh | exists | A change in exam/ runs the tests. |
 
 **It reads alone.** 3,270, 3270, 3 270, ₱3,270, P3,270, Php 3270, 1.5k, Tagalog, Spanish-style and English number words. **It asks.** 3,27, 3.270, 1k5, "seven eighty", "one five", "kalahati", 3x500, "tig-400". **It is not money.** A time, a date, a percent, a number before a count word such as "sasakyan" or "kilo".
 
-**The shape of the answer.** action: day.close, cost.save or none. lines: number, goes_to, what, account, person, person_words, place. goes_to is one of: drawer_now, paid_out, wallet_in, not_paid, old_debts_paid, i_took, money_in_no_sale, stays_for_tomorrow, said_total, cost_total, not_money, taken_back, not_sure. There is no field for an amount, a sum or free text.
+**How a number is read**
+
+Where two readings are possible it asks and never picks one. The text can have any length.
+
+| Kind | Form | Example |
+|---|---|---|
+| One | Digits, with commas in groups of three, and with one or two decimals | 3270, 3,270.50 |
+| One | One digit, one space and three digits | 3 270 |
+| One | The peso sign, P or Php before it, or pesos after it | ₱3,270, 90 pesos |
+| One | Thousands with k, or with a word | 1.5k, 3 libo |
+| One | A number in words with its parts in order: thousands, hundreds, tens, units. In Tagalog "at" stands before the last small part | tatlong libo dalawang daan at pitumpu, mil kinyentos, one hundred fifty |
+| One | Full-width digits | ３，２７０ |
+| Choose | Two digits after a comma | 3,27: 327 or 3.27 |
+| Choose | One decimal, or three that end in 0, and no comma | 3.2: 3,200 or 3.20. 3.270: 3,270 or 3.27 |
+| Choose | One digit after k | 1k5: 1,500 or 1,005 |
+| Choose | A short way to say hundreds | seven eighty: 780 or 7.80. One five: 1,500 or 15 |
+| Ask, with a product | A number times a number, or an amount for each after a count | 3x500: "3 times 500 is 1,500?" Tatlong washer tig-400 |
+| Ask | An amount for each without a count | tig-400, 400 each |
+| Ask | A half or another part, a million, another money | kalahati, 1/2, 50 centavos, $50 |
+| Ask | Numbers with only a space between them | 12 500, 7 80, nobenta tatlong daan |
+| Ask | A minus, a plus or a point that touches the number, or another sign inside it | -500, Market-1500, .50, 500-600 |
+| Ask | Wrong commas, a zero in front, or more than the ledger holds | 1,50,0, 0917 |
+| Ask | Letters, digits of another script, or a sign that nobody sees in the number. A text that turns the direction of writing has only such numbers | n95, ½ |
+| Ask | A count that can also be an amount | GCash 50 washer 300 |
+| Ask | 1 to 31 next to a month that is also a name or another word: Jan, Mar, April, May, Mayo, June, Jun | may 18, utang ni Jun 20 |
+| NotMoney | A time | 8:30, 8 pm, alas otso |
+| NotMoney | A date | January 18, 2027-01-18, 1/18, ika-18 |
+| NotMoney | A percent | 3% |
+| NotMoney | A number before a measure, or before a thing or a person that is counted | 5 kilo, 20 sasakyan, tatlong washer |
+| Weak | The word for one alone | isa pa, one more |
+
+**The shape of the answer.** action: day.close, cost.save or none. lines: number, goes_to, what, account, person, person_words, place. goes_to is one of: drawer_now, paid_out, wallet_in, not_paid, old_debts_paid, i_took, money_in_no_sale, stays_for_tomorrow, said_total, cost_total, not_money, taken_back, not_sure. There is no field for an amount, a sum or free text. A number and a word are named by their piece (n2, w4). An account, a person and a place are named by their line in a short list (a1, p1, m1).
 
 **The check.** A number that was not in the sentence refuses the whole answer. A number used twice, a number left out, or two numbers for one blank: a question. "Nagbayad si Tess" on paid_out: a question. While one number is open, Save is closed.
+
+**What the check does**
+
+The first row that fits is the answer. "Open" is a question, and it closes Save.
+
+| The number | The answer about it | Result |
+|---|---|---|
+| Any | It names a number, a word or a line of a list that is not there, or has another shape | The whole answer is refused |
+| Any | Two lines | Open: used twice |
+| NotMoney, Weak | No line, not_money or taken_back | Not money, or weak. Save stays possible |
+| NotMoney, Weak | not_sure, or a blank | Open |
+| Choose, Ask | taken_back, and the sentence corrects it | Taken back |
+| Choose, Ask | Anything else | Open: which amount |
+| One | No line, not_sure or not_money | Open |
+| One | taken_back, and the sentence corrects it: "3,270, ay mali, 3,720", "3,270, 3,720 pala" | Taken back |
+| One | taken_back without a correction, or a blank for a number that is corrected | Open |
+| One | A blank of another action | Open |
+| One | A blank without its words: what for a cost, who for a debt, the place for a wallet and for cost.save | Open |
+| One | money_in_no_sale | Open: the answer has no field for why it came in |
+| One | After an order such as "save" | Open |
+| One | The sentence says another way: "Nagbayad si Tess" or "Tess paid" is only old_debts_paid, "binayaran ko" only a cost, "utang ni" only not_paid, "kinuha ko" only i_took. "Utang ko" fits no blank | Open |
+| One | 0 for a cost or a debt | Open |
+| One | A second number for the same blank, or for the same wallet | Both open |
+| One | A person in not_paid and in old_debts_paid | Both open |
+| One | Any other blank | Filled, with the amount that our code read |
 
 **Migration.** None. **Routes.** None.
 

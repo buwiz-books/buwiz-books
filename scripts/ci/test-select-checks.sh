@@ -199,6 +199,16 @@ settings=$(git rev-parse HEAD)
 
 assert_selection rust "$totals" "$settings" '' true true
 
+mkdir -p exam/evening
+echo '{}' > exam/evening/sentences.json
+git add exam/evening/sentences.json
+git commit -qm exam
+exam=$(git rev-parse HEAD)
+
+# The exam of the words reads these sentences, so they select the full suite...
+assert_selection rust "$settings" "$exam" '' true true
+assert_selection frontend "$settings" "$exam" '' false false
+
 mkdir -p scripts/ci
 echo 'version=18' > scripts/ci/install-postgres-client.sh
 git add scripts/ci/install-postgres-client.sh

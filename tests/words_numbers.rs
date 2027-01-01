@@ -1,0 +1,404 @@
+//! The numbers of a text, by the table "How a number is read" in docs/plans/blueprint/steps/step-1.md.
+
+use app::words::numbers::{Ask, Cut, NotMoney, PieceKind, Reading, cut};
+use laravel::numeric::Decimal;
+use proptest::prelude::*;
+
+fn amount(text: &str) -> Decimal {
+    text.parse().expect("an amount")
+}
+
+/// How the numbers of a text are read, in short: "1500", "weak 1", "327 or 3.27", "3 x 500 = 1500", "ask", "count".
+fn readings(text: &str) -> Vec<String> {
+    let numbers = cut(text);
+    numbers.numbers().map(|number| in_short(&number.reading)).collect()
+}
+
+fn in_short(reading: &Reading) -> String {
+    let text = |amount: &app::words::numbers::Amount| amount.value().normalized().to_string();
+    match reading {
+        Reading::One(amount) => text(amount),
+        Reading::Choose([first, second]) => format!("{} or {}", text(first), text(second)),
+        Reading::Ask(Ask::Times { count, each, total }) => format!("{count} x {} = {}", text(each), text(total)),
+        Reading::Ask(Ask::Amount) => "ask".into(),
+        Reading::NotMoney(NotMoney::Time) => "time".into(),
+        Reading::NotMoney(NotMoney::Date) => "date".into(),
+        Reading::NotMoney(NotMoney::Percent) => "percent".into(),
+        Reading::NotMoney(NotMoney::Count) => "count".into(),
+        Reading::Weak(amount) => format!("weak {}", text(amount)),
+    }
+}
+
+/// Each row is a text and how all its numbers are read.
+fn assert_read(rows: &[(&str, &[&str])]) {
+    for (text, expected) in rows {
+        assert_eq!(readings(text), *expected, "{text}");
+        assert_whole(text, &cut(text));
+    }
+}
+
+/// A letter or a digit that somebody sees. The fillers of Hangul are letters without a shape.
+fn is_seen(sign: char) -> bool {
+    sign.is_alphanumeric() && !matches!(sign, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}')
+}
+
+/// Every sign of the text that somebody sees is in exactly one piece, and every digit is in a number.
+fn assert_whole(text: &str, cut: &Cut) {
+    let mut end = 0;
+    for piece in &cut.pieces {
+        assert!(piece.at.start >= end && piece.at.end > piece.at.start, "{text:?}");
+        let between = text.get(end..piece.at.start).expect("whole letters");
+        assert!(!between.contains(is_seen), "{text:?}");
+        let inside = text.get(piece.at.clone()).expect("whole letters");
+        match &piece.kind {
+            PieceKind::Number(number) => assert_eq!(number.text, inside),
+            PieceKind::Word(word) => {
+                assert_eq!(word.text, inside);
+                assert!(!inside.contains(char::is_numeric), "{text:?}");
+            }
+            PieceKind::Mark(_) => assert!(!inside.contains(char::is_alphanumeric), "{text:?}"),
+        }
+        end = piece.at.end;
+    }
+    assert!(!text[end..].contains(is_seen), "{text:?}");
+    for (position, number) in cut.numbers().enumerate() {
+        assert_eq!(number.name.to_string(), format!("n{}", position + 1));
+    }
+    for (position, word) in cut.words().enumerate() {
+        assert_eq!(word.name.to_string(), format!("w{}", position + 1));
+    }
+}
+
+#[test]
+fn digits_in_every_common_form() {
+    assert_read(&[
+        ("3,270", &["3270"]),
+        ("3270", &["3270"]),
+        ("3 270", &["3270"]),
+        ("3\u{A0}270", &["3270"]),
+        ("₱3,270", &["3270"]),
+        ("₱ 3,270", &["3270"]),
+        ("P3,270", &["3270"]),
+        ("Php 3270", &["3270"]),
+        ("PHP3270", &["3270"]),
+        ("3270 pesos", &["3270"]),
+        ("90php", &["90"]),
+        ("3,270.50", &["3270.5"]),
+        ("90.50", &["90.5"]),
+        ("3,270.5", &["3270.5"]),
+        ("1,234,567", &["1234567"]),
+        ("1.5k", &["1500"]),
+        ("3.2K", &["3200"]),
+        ("2k", &["2000"]),
+        ("1.25k", &["1250"]),
+        ("3 libo", &["3000"]),
+        ("5 daan", &["500"]),
+        ("3 thousand", &["3000"]),
+        ("0", &["0"]),
+        ("３，２７０", &["3270"]),
+        ("Kaha:3,270.", &["3270"]),
+        ("kaha...3,270", &["3270"]),
+        ("(500)", &["500"]),
+        ("Market - 1500", &["1500"]),
+        ("Palengke,1500", &["1500"]),
+        ("₱500 ₱90", &["500", "90"]),
+        ("P500 P90", &["500", "90"]),
+        ("500\n500", &["500", "500"]),
+    ]);
+    // The name of the money is a word, and its sign is a mark.
+    assert_eq!(cut("₱3,270").numbers().next().expect("a number").text, "3,270");
+}
+
+#[test]
+fn tagalog_number_words() {
+    assert_read(&[
+        ("tatlong libo dalawang daan at pitumpu", &["3270"]),
+        ("isang libo't limang daan", &["1500"]),
+        ("isang libo at limang daan", &["1500"]),
+        ("limandaan", &["500"]),
+        ("limang daan", &["500"]),
+        ("apat na raan", &["400"]),
+        ("siyam na raan at limampu", &["950"]),
+        ("sanlibo", &["1000"]),
+        ("sanlibo't sandaan", &["1100"]),
+        ("sandaan at limampu", &["150"]),
+        ("dalawampu't lima", &["25"]),
+        ("dalawampu at lima", &["25"]),
+        ("labing-isa", &["11"]),
+        ("labinlimang libo", &["15000"]),
+        ("SIYAMNAPU", &["90"]),
+        ("isang libo’t limang daan", &["1500"]),
+        ("sampung libo", &["10000"]),
+    ]);
+}
+
+#[test]
+fn spanish_style_and_english_words() {
+    assert_read(&[
+        ("mil kinyentos", &["1500"]),
+        ("dos mil", &["2000"]),
+        ("tres mil dosyentos setenta", &["3270"]),
+        ("nobenta", &["90"]),
+        ("bente singko", &["25"]),
+        ("trenta y singko", &["35"]),
+        ("dos siyentos", &["200"]),
+        ("siyento singkwenta", &["150"]),
+        ("three thousand two hundred seventy", &["3270"]),
+        ("one thousand five hundred", &["1500"]),
+        ("one hundred and fifty", &["150"]),
+        ("a hundred", &["100"]),
+        ("a thousand", &["1000"]),
+        ("twenty-five", &["25"]),
+        ("twenty five thousand", &["25000"]),
+        ("ninety", &["90"]),
+        // "Once" is an English word, and "daan" is a road.
+        ("once sa daan", &[]),
+    ]);
+}
+
+#[test]
+fn unclear_numbers_are_asked() {
+    assert_read(&[
+        ("3,27", &["327 or 3.27"]),
+        ("3.270", &["3270 or 3.27"]),
+        ("3.2", &["3200 or 3.2"]),
+        ("1k5", &["1500 or 1005"]),
+        ("seven eighty", &["780 or 7.8"]),
+        ("seven eighty five", &["785 or 7.85"]),
+        ("one five", &["1500 or 15"]),
+        ("3x500", &["3 x 500 = 1500"]),
+        ("3 x 500", &["3 x 500 = 1500"]),
+        ("3×500", &["3 x 500 = 1500"]),
+        ("3 × 500", &["3 x 500 = 1500"]),
+        ("3@500", &["3 x 500 = 1500"]),
+        ("1,500 x 2", &["2 x 1500 = 3000"]),
+        ("tatlong washer tig-400", &["count", "3 x 400 = 1200"]),
+        ("tatlong washer, tig-apat na raan", &["count", "3 x 400 = 1200"]),
+        ("3 washers, 400 each", &["count", "3 x 400 = 1200"]),
+        ("20 sasakyan. Sweldo tig-400", &["count", "ask"]),
+        ("tig-400", &["ask"]),
+        ("tiglimandaan", &["ask"]),
+        ("400 each", &["ask"]),
+        ("400 pesos each", &["ask"]),
+        ("bawat washer 400", &["ask"]),
+        ("kalahati", &["ask"]),
+        ("isang libo at kalahati", &["ask"]),
+        ("half", &["ask"]),
+        ("12 500", &["ask"]),
+        ("500 500", &["ask"]),
+        ("3 270 500", &["ask"]),
+        ("7 80", &["ask"]),
+        ("one 50", &["ask"]),
+        ("3 libo 270", &["ask"]),
+        ("nobenta tatlong daan", &["ask"]),
+        ("limandaan at isang libo", &["ask"]),
+        ("limampu at tatlong libo", &["ask"]),
+        ("isang libo tatlo", &["ask"]),
+        ("labing apat", &["ask"]),
+        ("apat na pu", &["ask"]),
+        ("three zero zero", &["ask"]),
+        ("3 million", &["ask"]),
+        ("3 k", &["ask"]),
+        ("-500", &["ask"]),
+        ("−500", &["ask"]),
+        ("-₱500", &["ask"]),
+        ("Market-1500", &["ask"]),
+        ("+500", &["ask"]),
+        (".50", &["ask"]),
+        ("3 ,270", &["3", "ask"]),
+        ("500-600", &["ask"]),
+        ("500+90", &["ask"]),
+        ("500;90", &["ask"]),
+        ("1/2", &["ask"]),
+        ("3'270", &["ask"]),
+        ("3.270,50", &["ask"]),
+        ("1,50,0", &["ask"]),
+        ("03,270", &["ask"]),
+        ("09170000000", &["ask"]),
+        ("999999999999999", &["ask"]),
+        ("$50", &["ask"]),
+        ("50 dollars", &["ask"]),
+        ("50 centavos", &["ask"]),
+        ("1.5m", &["ask"]),
+        ("n95", &["ask"]),
+        ("3\u{200B}270", &["ask"]),
+        ("\u{202E}3270", &["ask"]),
+        ("٣٢٧٠", &["ask"]),
+        ("½", &["ask"]),
+        ("5²", &["ask"]),
+        ("3\u{336}2\u{336}", &["ask"]),
+        ("may 18", &["ask"]),
+        ("Utang ni Jun 20", &["ask"]),
+        ("Jan. 18", &["ask"]),
+        ("18 June", &["ask"]),
+        // One is mostly an article.
+        ("isa pa", &["weak 1"]),
+        ("one more", &["weak 1"]),
+        ("one peso", &["1"]),
+    ]);
+}
+
+#[test]
+fn counts_times_dates_are_not_money() {
+    assert_read(&[
+        ("8:30", &["time"]),
+        ("8:30pm", &["time"]),
+        ("8 pm", &["time"]),
+        ("8pm", &["time"]),
+        ("alas 8", &["time"]),
+        ("alas-8", &["time"]),
+        ("alas otso", &["time"]),
+        ("8 ng gabi", &["time"]),
+        ("2027-01-18", &["date"]),
+        ("1/18/2027", &["date"]),
+        ("1/18", &["date"]),
+        ("January 18", &["date"]),
+        ("Feb. 18", &["date"]),
+        ("18 Enero", &["date"]),
+        ("ika-18", &["date"]),
+        ("18th", &["date"]),
+        ("3%", &["percent"]),
+        ("3 %", &["percent"]),
+        ("10 percent", &["percent"]),
+        ("20 sasakyan", &["count"]),
+        ("may 20 sasakyan", &["count"]),
+        ("tatlong washer", &["count"]),
+        ("apat na washer", &["count"]),
+        ("5 kilo", &["count"]),
+        ("5kg", &["count"]),
+        ("1.5 kilo", &["count"]),
+        ("1/2 kilo", &["count"]),
+        ("yelo 3 kilo 90", &["count", "90"]),
+        ("isang sako", &["count"]),
+        ("Sweldo 1,200 sa 3 washers", &["1200", "count"]),
+        // What could also be an amount is asked and never left out.
+        ("GCash 50 washer 300", &["ask", "300"]),
+        ("Palengke, 90 washer 300", &["ask", "300"]),
+        ("Kaha 2,250 sasakyan 20", &["ask", "20"]),
+        ("Palengke, 1,500 helper 500", &["ask", "500"]),
+        ("isang libo't isang sasakyan", &["ask"]),
+        ("nobenta tatlong washer", &["ask"]),
+        ("2,250 kilo", &["ask"]),
+        ("25:70", &["ask"]),
+        ("January 500", &["500"]),
+        ("may 500", &["500"]),
+    ]);
+}
+
+#[test]
+fn same_amount_in_two_places_is_two_numbers() {
+    assert_read(&[
+        ("500 and 500", &["500", "500"]),
+        ("500, 500", &["500", "500"]),
+        ("yelo 90 at sweldo 500", &["90", "500"]),
+        ("limandaan, limandaan", &["500", "500"]),
+    ]);
+}
+
+#[test]
+fn very_long_or_odd_text_is_safe() {
+    let parts = [
+        "ñ",
+        "₱",
+        "1",
+        "1 ",
+        "1,",
+        "a",
+        "isang ",
+        "isa't",
+        "'t",
+        "tig-",
+        "-",
+        "x1",
+        "3x",
+        "\u{200B}",
+        "\u{3164}",
+        "1\u{200B}",
+        "\u{202E}",
+        "👩‍🍳",
+        "3\u{FE0F}\u{20E3}",
+        "\u{301}",
+        "．",
+        "９",
+        "٣",
+        "½",
+        "\n",
+        "libo ",
+        "mali 1 ",
+        "at ",
+        "k",
+        ".5",
+        "İ",
+        "ß1",
+    ];
+    for part in parts {
+        let text: String = part.chars().cycle().take(4_000).collect();
+        assert_whole(&text, &cut(&text));
+    }
+    assert!(cut("").pieces.is_empty());
+    let peña = cut("Utang ni Pen\u{303}a 90");
+    assert_eq!(peña.words().last().expect("a word").text, "Pen\u{303}a");
+    assert_eq!(peña.numbers().count(), 1);
+}
+
+/// Text that looks like an evening: numbers, number words and signs in any order.
+fn nearly_an_evening() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![
+        "[0-9]{1,5}",
+        "[0-9]{1,3},[0-9]{2,3}",
+        "[ .,:;/₱Pkx'%+\n-]",
+        prop::sample::select(vec![
+            " isang ",
+            " libo ",
+            "'t ",
+            " daan ",
+            " at ",
+            " na ",
+            " tig-",
+            " kalahati ",
+            " seven ",
+            " eighty ",
+            " washer ",
+            " kilo ",
+            " each ",
+            " may ",
+            " mali ",
+            " pala ",
+            " ñ ",
+            " pm ",
+            "\u{200B}",
+            "\u{202E}",
+            "３",
+        ])
+        .prop_map(String::from),
+    ];
+    proptest::collection::vec(piece, 0..40).prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    #[test]
+    fn every_digit_is_in_exactly_one_piece(
+        any_text in proptest::collection::vec(any::<char>(), 0..96).prop_map(|chars| chars.into_iter().collect::<String>()),
+        evening in nearly_an_evening(),
+    ) {
+        for text in [any_text, evening] {
+            let pieces = cut(&text);
+            assert_whole(&text, &pieces);
+            let digits = text.chars().filter(|sign| sign.is_numeric()).count();
+            let in_numbers: usize = pieces
+                .numbers()
+                .map(|number| number.text.chars().filter(|sign| sign.is_numeric()).count())
+                .sum();
+            prop_assert_eq!(in_numbers, digits);
+        }
+    }
+
+    #[test]
+    fn a_written_amount_is_read_as_it_is(pesos in 1_000_i64..1_000_000, centavos in 0_i64..100) {
+        let grouped = format!("{},{:03}.{centavos:02}", pesos / 1_000, pesos % 1_000);
+        let plain = format!("{pesos}.{centavos:02}");
+        for text in [&grouped, &plain] {
+            prop_assert_eq!(readings(text), vec![amount(&plain).normalized().to_string()]);
+        }
+    }
+}
