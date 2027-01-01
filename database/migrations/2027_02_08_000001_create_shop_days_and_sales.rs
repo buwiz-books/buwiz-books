@@ -45,7 +45,6 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
              day DATE NOT NULL,
              happened_at TIMESTAMPTZ,
              total NUMERIC(20,8) NOT NULL CHECK (total >= 0),
-             taken NUMERIC(20,8) NOT NULL DEFAULT 0 CHECK (taken BETWEEN 0 AND total),
              discount NUMERIC(20,8) NOT NULL DEFAULT 0,
              tax_total NUMERIC(20,8) NOT NULL DEFAULT 0,
              currency VARCHAR(3) NOT NULL,

@@ -404,8 +404,7 @@ impl Work for DayClose {
         }
         let closed_through = PeriodCloseService::closed_through(workspace_id).await?;
         let mut closed_month = None;
-        for debt in owed_from_before.iter().filter(|debt| debt.has_an_entry()) {
-            let (person, first_day, amount) = (&debt.person, &debt.first_day, &debt.amount - &debt.taken);
+        for (person, first_day, amount) in &owed_from_before {
             let (entry_date, tax_day) = books::written_on(workspace_id, *first_day).await?;
             if let Some(closed) = closed_through.filter(|closed| first_day <= closed) {
                 closed_month = Some(write_this_today(closed, entry_date, tax_day));
@@ -574,21 +573,6 @@ impl PlannedDebt {
     }
 }
 
-/// A debt from before that nobody wrote down yet.
-struct OwedFromBefore {
-    person: Person,
-    first_day: Date,
-    amount: Decimal,
-    /// How much of it a balance holds that no card wrote. Only the rest gets an entry.
-    taken: Decimal,
-}
-
-impl OwedFromBefore {
-    fn has_an_entry(&self) -> bool {
-        self.taken < self.amount
-    }
-}
-
 struct PlannedMoneyIn {
     why: MoneyIn,
     amount: Decimal,
@@ -746,7 +730,7 @@ impl DayClose {
         start: Option<&Start>,
         old_debts: &mut Vec<PlannedDebt>,
         said: &[Said],
-    ) -> laravel::Result<(Vec<OwedFromBefore>, Vec<Said>)> {
+    ) -> laravel::Result<(Vec<(Person, Date, Decimal)>, Vec<Said>)> {
         if old_debts.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -760,19 +744,9 @@ impl DayClose {
         // Decided: a shop without first numbers writes an old debt on the day of the payment, because its first numbers are
         // closed once a day is saved. The price is that the debt looks as new as its payment.
         let first_day = start.map_or(self.day, |start| start.first_day);
-        // Decided: an old debt takes what is left of the balance from before that no card wrote, less what earlier old debts
-        // took from it, and only the rest gets an entry, so that none counts twice. The price: if it did not hold this
-        // one, that account goes too low and the bookkeeper corrects it.
-        let receivable = LineAccount::mapped(workspace_id, "accounts_receivable").await?;
-        let balance = receivable.in_the_books_on(workspace_id, first_day).await?;
-        let taken: Option<Decimal> = db::query!(
-            "SELECT COALESCE(SUM(taken), 0) FROM sales WHERE workspace_id = {workspace_id} AND state = 'counted'"
-        )
-        .scalar()
-        .await?;
-        let zero = Decimal::from(0);
-        let balance = balance.map_or(zero.clone(), |(balance, _)| balance.max(zero.clone()));
-        let mut left = (balance - taken.unwrap_or_default()).max(zero);
+        // Decided: the closing does not look at balances from an import or a journal, because a sum does not say which debts
+        // it holds. The price: if an import already holds this debt, the account of what people owe us and the owner's
+        // capital are too high by it until the bookkeeper corrects it.
         let mut from_before = Vec::new();
         let mut no_debts = BTreeSet::new();
         for (person, paid) in paid {
@@ -794,16 +768,7 @@ impl DayClose {
                         person: person.key(),
                     }));
                 }
-                Some(true) => {
-                    let taken = paid.clone().min(left.clone());
-                    left -= &taken;
-                    from_before.push(OwedFromBefore {
-                        person,
-                        first_day,
-                        amount: paid,
-                        taken,
-                    });
-                }
+                Some(true) => from_before.push((person, first_day, paid)),
                 Some(false) => {
                     no_debts.insert(person.id);
                 }
@@ -865,6 +830,18 @@ fn day_after(day: Date) -> Date {
     day.tomorrow().unwrap_or(day)
 }
 
+/// Why a morning after `open_day` can not be known, and what a person can do about it.
+fn below_zero(open_day: Date, closed: Option<Date>) -> String {
+    match closed {
+        Some(closed) if open_day <= closed => format!(
+            "On {open_day} more was paid from the drawer than was in it, and the books are closed until {closed}. Take that cost back, or open the books and close that day."
+        ),
+        Some(_) | None => {
+            format!("Close {open_day} first. More was paid from the drawer that day than was in it.")
+        }
+    }
+}
+
 /// What the drawer held on the morning of `day`, by what is saved: what the last saved day left in it, or else its first
 /// number, and what a cost took out since. Nothing when neither is known.
 ///
@@ -896,9 +873,8 @@ async fn known_morning(
     for (open_day, moved) in moved_in_place(workspace_id, place_id, from, day).await? {
         amount += moved;
         if amount < Decimal::from(0) {
-            return Err(laravel::Error::msg(format!(
-                "Close {open_day} first. More was paid from the drawer that day than was in it."
-            )));
+            let closed = PeriodCloseService::closed_through(workspace_id).await?;
+            return Err(laravel::Error::msg(below_zero(open_day, closed)));
         }
     }
     Ok(Some(amount.normalized()))
@@ -967,7 +943,7 @@ pub(crate) struct DayPlan {
     costs: Vec<PlannedCost>,
     not_paid: Vec<(Person, Decimal)>,
     old_debts: Vec<PlannedDebt>,
-    owed_from_before: Vec<OwedFromBefore>,
+    owed_from_before: Vec<(Person, Date, Decimal)>,
     other_in: Vec<PlannedMoneyIn>,
     i_took: Decimal,
     said_total: Option<Decimal>,
@@ -990,7 +966,6 @@ struct DebtFromBefore {
     id: Uuid,
     day: Date,
     name: String,
-    has_an_entry: bool,
 }
 
 const FIRST_VERSION: i32 = 1;
@@ -1147,20 +1122,14 @@ impl DayPlan {
         } = save;
         let (shop_id, shop_day_id, currency) = (self.shop.id, day.id, &self.currency);
         let mut written = Vec::new();
-        for debt in &self.owed_from_before {
-            let OwedFromBefore {
-                person,
-                first_day,
-                amount,
-                taken,
-            } = debt;
+        for (person, first_day, amount) in &self.owed_from_before {
             let (id, person_id) = (str::uuid(), person.id);
             db::query!(
                 "INSERT INTO sales (
-                     id, workspace_id, shop_id, shop_day_id, kind, day, total, taken, currency, person_id, created_by
+                     id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, person_id, created_by
                  )
                  VALUES (
-                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'old_debt', {first_day}, {amount}, {taken}, {currency},
+                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'old_debt', {first_day}, {amount}, {currency},
                      {person_id}, {actor_user_id}
                  )"
             )
@@ -1170,7 +1139,6 @@ impl DayPlan {
                 id,
                 day: *first_day,
                 name: person.name.clone(),
-                has_an_entry: debt.has_an_entry(),
             });
         }
         Ok(written)
@@ -1346,23 +1314,27 @@ impl Plan for DayPlan {
         })];
 
         let old_debt_lines: Vec<&DayLine> = self.lines.iter().filter(|line| line.part == OLD_DEBT).collect();
-        // Each debt that has an entry has two lines, in the order of the debts.
-        let mut pairs = old_debt_lines.chunks(2);
-        for debt in &debts {
-            let mut parts = Vec::new();
-            if debt.has_an_entry {
-                let mut lines = Vec::new();
-                for line in pairs.next().unwrap_or_default() {
-                    lines.push(self.door_line(workspace_id, line).await?);
-                }
-                parts.push(Part {
-                    name: OLD_DEBT.into(),
-                    lines,
-                });
+        // Each debt has two lines, in the order of the debts.
+        for (debt, two_lines) in debts.iter().zip(old_debt_lines.chunks(2)) {
+            let mut lines = Vec::new();
+            for line in two_lines {
+                lines.push(self.door_line(workspace_id, line).await?);
             }
+            let part = Part {
+                name: OLD_DEBT.into(),
+                lines,
+            };
             let words = format!("{} owed this from before", debt.name);
             let record = debt_record(debt.id, debt.day, &words);
-            let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, FIRST_VERSION, parts).await?;
+            let entries = books::show(
+                workspace_id,
+                actor_user_id,
+                receipt_id,
+                &record,
+                FIRST_VERSION,
+                vec![part],
+            )
+            .await?;
             records.push(json!({
                 "type": "sale", "id": debt.id, "version": FIRST_VERSION, "entries": entries.len(),
             }));

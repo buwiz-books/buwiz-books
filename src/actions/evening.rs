@@ -473,26 +473,25 @@ impl LineAccount {
     }
 
     /// What the books have in this account at the end of `day` that no card wrote, such as an import, a journal or the
-    /// transactions page: the balance on the side that the account grows on, and the same in words. Nothing when it is
-    /// zero.
-    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<(Decimal, String)>> {
+    /// transactions page, in words on the side that the account grows on. Nothing when that is zero.
+    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<String>> {
         let Some(CostAccount { id, .. }) = self.account() else {
             return Ok(None);
         };
         db::query!(
-            "SELECT balance, to_char(balance, 'FM999,999,999,999,990.00')
-             FROM (
-                 SELECT SUM(l.debit - l.credit) * CASE a.normal_balance WHEN 'credit' THEN -1 ELSE 1 END AS balance
-                 FROM journal_lines l
-                 JOIN journal_headers h ON h.id = l.journal_header_id
-                 JOIN accounts a ON a.id = l.account_id
-                 WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
-                   AND h.source <> 'system' AND h.entry_date <= {day}
-                 GROUP BY a.normal_balance
-             ) books
-             WHERE balance <> 0"
+            "SELECT to_char(
+                 SUM(l.debit - l.credit) * CASE a.normal_balance WHEN 'credit' THEN -1 ELSE 1 END,
+                 'FM999,999,999,999,990.00'
+             )
+             FROM journal_lines l
+             JOIN journal_headers h ON h.id = l.journal_header_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
+               AND h.source <> 'system' AND h.entry_date <= {day}
+             GROUP BY a.normal_balance
+             HAVING SUM(l.debit - l.credit) <> 0"
         )
-        .select_one_as()
+        .scalar()
         .await
     }
 

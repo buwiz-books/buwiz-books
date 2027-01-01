@@ -639,6 +639,43 @@ async fn a_morning_is_never_below_zero(app: Application) -> laravel::Result<()> 
 }
 
 #[laravel::test]
+async fn a_morning_below_zero_says_what_can_be_done(app: Application) -> laravel::Result<()> {
+    for (slug, closed, words) in [
+        (
+            "open",
+            "2026-12-30",
+            "Close 2026-12-31 first. More was paid from the drawer that day than was in it.",
+        ),
+        (
+            "closed",
+            "2026-12-31",
+            "On 2026-12-31 more was paid from the drawer than was in it, and the books are closed until 2026-12-31. Take that cost back, or open the books and close that day.",
+        ),
+    ] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let evening = |day: &str, morning: &str| json!({ "shop": shop_id, "day": day, "drawer_start": morning, "drawer_now": "50" });
+        jen.done("day.close", "day-key-1", evening("2026-12-30", "50"), json!({}))
+            .await?;
+        let ice = with(jen.ice(shop_id).await?, json!({ "day": "2026-12-31" }));
+        let ice = jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+        jen.closed_until(closed).await?;
+        let refused = close(&jen, "day-key-3", evening("2027-01-02", ""), json!({})).await?;
+        assert_eq!((&refused["answer"], said(&refused)), (&json!("refused"), words));
+        if slug == "open" {
+            jen.done("day.close", "day-key-2", evening("2026-12-31", ""), json!({}))
+                .await?;
+        } else {
+            let undone = jen.undo(&ice, json!({ "write_today": true })).await?;
+            assert_eq!(undone["answer"], "done", "{undone}");
+        }
+        jen.done("day.close", "day-key-3", evening("2027-01-02", ""), json!({}))
+            .await?;
+        assert_eq!(jen.balances([DRAWER]).await?, [0], "{slug}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_old_debt_without_first_numbers_begins_on_the_day_of_the_payment(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
     app.travel_to("2027-01-21T10:00:00Z".parse::<Timestamp>()?);
@@ -679,122 +716,26 @@ async fn an_old_debt_without_first_numbers_begins_on_the_day_of_the_payment(app:
     Ok(())
 }
 
+/// The last row of the table "An old debt that is paid" in docs/plans/blueprint/steps/step-1.md.
 #[laravel::test]
-async fn an_old_debt_that_the_books_hold_already_is_only_paid(app: Application) -> laravel::Result<()> {
+async fn an_old_debt_beside_an_import_is_written_in_full_at_the_decided_price(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
-    jen.imported("2027-01-10", OWED_TO_US, CAPITAL, 12_000).await?;
+    jen.imported("2027-01-10", OWED_TO_US, CAPITAL, 100).await?;
     let evening = json!({
-        "shop": shop_id, "day": "2027-01-18", "drawer_start": "0", "drawer_now": "150",
-        "old_debts_paid": [{ "person": "Tess", "amount": "150" }],
+        "shop": shop_id, "day": "2027-01-18", "drawer_start": "0", "drawer_now": "100",
+        "old_debts_paid": [{ "person": "Tess", "amount": "100" }],
     });
     let yes = json!({ "owed_before": { "tess": true } });
-    let receipt = jen.done("day.close", "day-key-1", evening, yes).await?;
-    let entries = async || -> laravel::Result<Option<i64>> {
-        let id = jen.id;
-        db::query!("SELECT COUNT(*) FROM entry_sources WHERE workspace_id = {id}")
-            .scalar()
-            .await
-    };
-    assert_eq!(entries().await?, Some(1));
+    jen.done("day.close", "day-key-1", evening, yes).await?;
+    let id = jen.id;
+    let entries: Option<i64> = db::query!("SELECT COUNT(*) FROM entry_sources WHERE workspace_id = {id}")
+        .scalar()
+        .await?;
+    assert_eq!(entries, Some(2));
     assert_eq!(
         jen.balances([OWED_TO_US, CAPITAL, SOLD, DRAWER]).await?,
-        [11_850, -12_000, 0, 150]
+        [100, -200, 0, 100]
     );
-
-    // What she owes later is counted from zero.
-    let next = json!({
-        "shop": shop_id, "day": "2027-01-19", "drawer_now": "150",
-        "not_paid": [{ "person": "Tess", "amount": "100" }],
-    });
-    let next = jen.done("day.close", "day-key-2", next, json!({})).await?;
-    assert_eq!(jen.balances([OWED_TO_US]).await?, [11_950]);
-    for receipt in [next, receipt] {
-        assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done");
-    }
-    assert_eq!(jen.balances([OWED_TO_US, CAPITAL]).await?, [12_000, -12_000]);
-    Ok(())
-}
-
-/// One closing of this day where these people paid what they owed from before.
-fn old_debts(shop_id: Uuid, day: &str, drawer: [&str; 2], debts: &[(&str, &str)]) -> (Value, Value) {
-    let [morning, now] = drawer;
-    let paid: Vec<Value> = debts
-        .iter()
-        .map(|(person, amount)| json!({ "person": person, "amount": amount }))
-        .collect();
-    let yes: serde_json::Map<String, Value> = debts
-        .iter()
-        .map(|(person, _)| (person.to_lowercase(), json!(true)))
-        .collect();
-    (
-        json!({ "shop": shop_id, "day": day, "drawer_start": morning, "drawer_now": now, "old_debts_paid": paid }),
-        json!({ "owed_before": yes }),
-    )
-}
-
-/// What each old debt that counts took, in the order of the amounts.
-async fn takings(jen: &Business) -> laravel::Result<Vec<(i64, i64)>> {
-    let id = jen.id;
-    db::query!(
-        "SELECT total::bigint, taken::bigint FROM sales
-         WHERE workspace_id = {id} AND kind = 'old_debt' AND state = 'counted'
-         ORDER BY total"
-    )
-    .select_as()
-    .await
-}
-
-/// The table "How much of an old debt the books hold already" in docs/plans/blueprint/steps/step-1.md.
-#[laravel::test]
-async fn an_old_debt_takes_what_is_left_of_the_balance(app: Application) -> laravel::Result<()> {
-    // The import, the debts and what all of them are together, what each takes, and the account after the payments.
-    for (slug, import, debts, paid, takes, left) in [
-        ("nothing", 0, vec![("Tess", "150")], "150", vec![(150, 0)], 0),
-        ("enough", 400, vec![("Tess", "150")], "150", vec![(150, 150)], 250),
-        ("less", 100, vec![("Tess", "150")], "150", vec![(150, 100)], 0),
-        ("credit", -200, vec![("Tess", "150")], "150", vec![(150, 0)], -200),
-        (
-            "two",
-            200,
-            vec![("Tess", "150"), ("Ben", "160")],
-            "310",
-            vec![(150, 150), (160, 50)],
-            0,
-        ),
-    ] {
-        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
-        if import > 0 {
-            jen.imported("2027-01-10", OWED_TO_US, CAPITAL, import).await?;
-        } else if import < 0 {
-            jen.imported("2027-01-10", CAPITAL, OWED_TO_US, -import).await?;
-        }
-        let (evening, yes) = old_debts(shop_id, "2027-01-18", ["0", paid], &debts);
-        jen.done("day.close", "day-key-1", evening, yes).await?;
-        assert_eq!(takings(&jen).await?, takes, "{slug}");
-        assert_eq!(jen.balances([OWED_TO_US, SOLD]).await?, [left, 0], "{slug}");
-    }
-
-    // The next day stands on what the day before took, and an Undo gives it back.
-    let (jen, shop_id) = Business::before_the_start(&app, "days", "The Carinderia", json!({})).await?;
-    jen.imported("2027-01-10", OWED_TO_US, CAPITAL, 100).await?;
-    let (evening, yes) = old_debts(shop_id, "2027-01-18", ["0", "100"], &[("Tess", "100")]);
-    let tess = jen.done("day.close", "day-key-1", evening, yes).await?;
-    assert_eq!(jen.balances([OWED_TO_US, CAPITAL]).await?, [0, -100]);
-    let (evening, yes) = old_debts(shop_id, "2027-01-19", ["", "600"], &[("Ben", "500")]);
-    let ben = jen.done("day.close", "day-key-2", evening, yes).await?;
-    assert_eq!(takings(&jen).await?, [(100, 100), (500, 0)]);
-    assert_eq!(jen.balances([OWED_TO_US, CAPITAL]).await?, [0, -600]);
-    for receipt in [ben, tess] {
-        assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done");
-    }
-    assert_eq!(jen.balances([OWED_TO_US, CAPITAL]).await?, [100, -100]);
-    // Ben is known by now, so the answer has his ID.
-    let (evening, _) = old_debts(shop_id, "2027-01-20", ["0", "500"], &[("Ben", "500")]);
-    let asked = close(&jen, "day-key-3", evening.clone(), json!({})).await?;
-    let yes = json!({ "owed_before": { asked["person"].as_str().expect("Ben"): true } });
-    jen.done("day.close", "day-key-3", evening, yes).await?;
-    assert_eq!(takings(&jen).await?, [(500, 100)]);
-    assert_eq!(jen.balances([OWED_TO_US, CAPITAL]).await?, [0, -500]);
     Ok(())
 }
 

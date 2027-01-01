@@ -116,8 +116,6 @@ pub struct Sale {
     pub day: Date,
     pub happened_at: Option<Timestamp>,
     pub total: Decimal,
-    /// How much of an old debt a balance holds that no card wrote. It has no entry.
-    pub taken: Decimal,
     pub discount: Decimal,
     pub tax_total: Decimal,
     pub currency: String,

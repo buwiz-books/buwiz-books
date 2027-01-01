@@ -510,7 +510,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 **Migration**
 
 - `shop_days`: shop_id UUID NOT NULL, double key. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
-- `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). taken NUMERIC(20,8) NOT NULL DEFAULT 0, between 0 and total: how much of an old debt the books hold already. discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'.
+- `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'.
 - `costs`: ADD COLUMN shop_day_id. `money_lines`: ADD COLUMN shop_day_id and sale_id. All double keys.
 - `REVOKE DELETE ON shop_days, sales FROM app_runtime`.
 
@@ -547,7 +547,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it.
 - What was paid from the drawer earlier that day counts in the sum. It is not posted again.
 - A debt belongs to a person. A person can pay on a day no more than they owe on that day and on every later day.
-- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. What the books hold already gets no entry.
+- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. The cards know only the debts that they wrote: the first numbers and the sales on credit.
 - The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
 - A shop with a sales account for VAT is refused until sales with VAT are built.
 
@@ -604,6 +604,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | A shop without a drawer and a number for a drawer | "Leave this empty." |
 | A shop without a box, and less stays than was counted | "Leave this empty." |
 | The costs of an open day took more from the drawer than was in it | refused, also with a typed morning number: "Close 2027-01-05 first. More was paid from the drawer that day than was in it." A morning is never below zero |
+| The same, and that open day is in the closed books | refused: "On 2026-12-31 more was paid from the drawer than was in it, and the books are closed until 2026-12-31. Take that cost back, or open the books and close that day." |
 | The morning number is not the known one | "Check the numbers", with the known one |
 | Nobody knows the morning number, and it is empty | "Write what was in the drawer in the morning." |
 | A person pays an old debt | the table below |
@@ -624,22 +625,9 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | nothing | not answered | the question |
 | nothing | yes, and the shop has a first day | the debt is written on the first day, and then it is paid |
 | nothing | yes, and the shop has no first day | the debt is written on the day of the payment, and then it is paid |
-| nothing | yes, and the account of what people owe us has a balance that no card wrote | the debt takes what is left of that balance, by the table below, and only the rest gets an entry |
 | nothing | no, and the place is the drawer or has a number in wallet_in | it is a sale. The money is in the number of that place already |
 | nothing | no, and the place has no number | it is a sale, and all of it is added to Sold |
-
-**How much of an old debt the books hold already**
-
-- left = the balance that no card wrote, up to the day the debt is written, less what earlier old debts took from it. Below 0 it is 0.
-- taken = the amount or what is left, whichever is less. The row keeps it. The entry is for the rest, and there is none when the rest is 0.
-- An Undo of the day gives back what its debts took.
-
-| The balance | The debt | Taken | The entry |
-|---|---|---|---|
-| 100 | 100 | 100 | none |
-| 100, and 100 of it is taken already | 500 | 0 | 500 |
-| 100 | 150 | 100 | 50 |
-| -200 | 150 | 0 | 150 |
+| nothing that a card wrote, and an import or a journal has a balance of what people owe us | yes | the debt is written in full, as above. Which debts that balance holds cannot be known from a sum. Decided price: if it holds this debt already, the account of what people owe us and Owner's Capital are too high by it until the bookkeeper corrects it |
 
 **Tests of the sum**
 

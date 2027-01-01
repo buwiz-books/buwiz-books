@@ -81,7 +81,7 @@ impl Business {
     /// What always holds after an answer of the door:
     /// - every entry and every receipt fits the bridge;
     /// - in the entries of the cards, the money lines of a place, the open debts of a person, the bills, the sales and the costs that count are the
-    ///   same as in the books. What an old debt takes from an import has no entry of a card;
+    ///   same as in the books;
     /// - no day begins with less than 0 in its drawer, and none leaves less than 0 for tomorrow;
     /// - a saved day has one total and a day that is not saved has none;
     /// - a counted drawer ends with what was counted, or with what stays;
@@ -105,7 +105,7 @@ impl Business {
                  FROM money_lines m JOIN financial_accounts p ON p.id = m.place_id
                  WHERE m.workspace_id = {id} AND m.state = 'counted'
                  UNION ALL
-                 SELECT 'owes', person_id::text, total - taken FROM sales
+                 SELECT 'owes', person_id::text, total FROM sales
                  WHERE workspace_id = {id} AND state = 'counted' AND kind IN ('unpaid', 'old_debt')
                  UNION ALL
                  SELECT 'owes', person_id::text, -amount FROM money_lines
