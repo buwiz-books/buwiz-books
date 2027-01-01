@@ -537,6 +537,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | A day after today, or before the year 2000 | refused | refused |
 | Anything after a day of the shop was saved | refused, by rule A | refused |
 | Something moved in a place before the first day of its first number | refused, by rule C | refused |
+| An amount for an account that has a balance from elsewhere | refused, by rule G | refused |
 
 An empty drawer_start takes the number that is known. An empty place is the drawer. stays_for_tomorrow is what stays in the drawer, and the rest goes to the box at home. Empty means that everything stays.
 
@@ -546,7 +547,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it.
 - What was paid from the drawer earlier that day counts in the sum. It is not posted again.
 - A debt belongs to a person. A person can pay on a day no more than they owe on that day and on every later day.
-- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own.
+- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. By rule G it may have no entry.
 - The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
 - A shop with a sales account for VAT is refused until sales with VAT are built.
 
@@ -565,6 +566,10 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | D. One today for a shop | a closing, first numbers or a cost after the day of the shop, which ends at day_ends_at | "This day is after today." |
 | E. The number of a place | the place is the drawer, or wallet_in has it | old debts and other money are taken off its number |
 | E | any other place | such money is only its entry. A sale that was paid into it is added to Sold as the part "paid_into" |
+| F. A shop holds a place when it has a money line there, or a first number that stands, also when that is 0 | another shop needs a drawer, and the place is Cash on Hand | that shop gets a drawer account of its own |
+| F | another shop has a first number for a place that has its first number already | "GCash has its first number already, with The Carinderia. Leave it out here." |
+| G. The first numbers are for accounts that the books have not used yet | an amount for an account with a balance on the first day that no card wrote: an import, a journal, or the transactions page | "Cash in Bank has 45,571.00 in the books already on 2027-01-18. Leave it out of the first numbers." |
+| G | such a line is left out, is empty, or is 0 | done. The books keep the number that they have |
 
 **Undo of a day and of the first numbers**
 
@@ -596,6 +601,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | A shop with a drawer and no count | "Count the drawer." |
 | A shop without a drawer and a number for a drawer | "Leave this empty." |
 | A shop without a box, and less stays than was counted | "Leave this empty." |
+| The costs of an open day took more from the drawer than was in it | refused, also with a typed morning number: "Close 2027-01-05 first. More was paid from the drawer that day than was in it." A morning is never below zero |
 | The morning number is not the known one | "Check the numbers", with the known one |
 | Nobody knows the morning number, and it is empty | "Write what was in the drawer in the morning." |
 | A person pays an old debt | the table below |
@@ -614,7 +620,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | something, but less | not asked | "Check the numbers": the rest is a sale of today |
 | nothing | not answered | the question |
 | nothing | yes, and the shop has a first day | the debt is written on the first day, and then it is paid |
-| nothing | yes, and the shop has no first day | refused: the first numbers come first |
+| nothing | yes, and the shop has no first day | the debt is written on the day of the payment, and then it is paid |
+| nothing | yes, and the account of what people owe us has a balance that no card wrote, by rule G | the payment is the only entry. That balance is taken to hold the debt |
 | nothing | no, and the place is the drawer or has a number in wallet_in | it is a sale. The money is in the number of that place already |
 | nothing | no, and the place has no number | it is a sale, and all of it is added to Sold |
 

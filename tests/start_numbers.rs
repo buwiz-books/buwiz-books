@@ -5,7 +5,7 @@ use app::models::WorkspaceRole;
 use app::tenancy::with_workspace_context;
 use laravel::db;
 use laravel::numeric::Decimal;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
@@ -667,5 +667,89 @@ async fn a_first_number_of_0_is_the_only_one_too(app: Application) -> laravel::R
     let changed = start(shop_id, &[(GCASH, "0"), (BOX, "10")]).await?;
     jen.done("start.numbers", "start-key-3", changed, json!({})).await?;
     assert_eq!(jen.balances([BOX, GCASH]).await?, [10, 0]);
+    Ok(())
+}
+
+/// Rule G in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn first_numbers_are_for_accounts_that_the_books_have_not_used(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    jen.imported("2027-01-18", BANK, CAPITAL, 45_571).await?;
+    jen.imported("2027-01-10", OWED_TO_US, CAPITAL, 12_000).await?;
+    jen.imported("2027-01-10", CAPITAL, WE_OWE, 800).await?;
+    // It is after the first day.
+    jen.imported("2027-01-19", BOX, CAPITAL, 5).await?;
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    let nobody = json!({ "owed_to_us": [], "we_owe": [] });
+    let without = async |bank: &str| -> laravel::Result<Value> {
+        let places = [(DRAWER, "2,700"), (BOX, "5,830"), (BANK, bank)];
+        Ok(with(nobody.clone(), json!({ "places": jen.places(&places).await? })))
+    };
+    let no_places = json!({ "places": [] });
+    for (key, changes, why) in [
+        (
+            "start-key-1",
+            without("45,571").await?,
+            Some("Cash in Bank has 45,571.00 in the books already on 2027-01-18. Leave it out of the first numbers."),
+        ),
+        (
+            "start-key-2",
+            with(no_places.clone(), json!({ "we_owe": [] })),
+            Some(
+                "Accounts Receivable has 12,000.00 in the books already on 2027-01-18. Leave it out of the first numbers.",
+            ),
+        ),
+        (
+            "start-key-3",
+            with(no_places, json!({ "owed_to_us": [] })),
+            Some("Accounts Payable has 800.00 in the books already on 2027-01-18. Leave it out of the first numbers."),
+        ),
+        ("start-key-4", without("0").await?, None),
+        ("start-key-5", without("").await?, None),
+    ] {
+        let given = jen
+            .press("start.numbers", key, with(start.clone(), changes), json!({}))
+            .await?;
+        assert_eq!(given.get("why").and_then(Value::as_str), why, "{given}");
+        assert_eq!(given["answer"], if why.is_some() { "refused" } else { "done" });
+    }
+    assert_eq!(jen.balances([DRAWER, BOX, BANK]).await?, [2_700, 5_835, 45_571]);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_place_with_a_first_number_of_0_is_no_drawer_of_another_shop(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let (id, cash) = (jen.id, str::uuid());
+    db::query!(
+        "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+         SELECT {cash}::uuid, {id}::uuid, a.id, 'Cash', 'cash', 'PHP'
+         FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = {DRAWER}"
+    )
+    .insert()
+    .await?;
+    let none = json!({ "drawer": false, "box_at_home": false, "gcash": false, "stays_in_drawer": "" });
+    let first = jen.save_shop("shop-key-1", with(shop("The Carinderia"), none)).await;
+    let numbers = |shop_id: Uuid, place: Uuid, amount: &str| {
+        json!({
+            "shop": shop_id, "first_day": "2027-01-18", "places": [{ "place": place, "amount": amount }],
+        })
+    };
+    jen.done("start.numbers", "start-key-1", numbers(first, cash, "0"), json!({}))
+        .await?;
+    let second = jen.save_shop("shop-key-2", shop("Night Food")).await;
+    let drawer: Option<Uuid> = db::query!("SELECT drawer_place_id FROM shops WHERE id = {second}")
+        .scalar()
+        .await?;
+    let drawer = drawer.expect("a drawer");
+    assert_ne!(drawer, cash);
+    jen.done(
+        "start.numbers",
+        "start-key-2",
+        numbers(second, drawer, "2,000"),
+        json!({}),
+    )
+    .await?;
+    assert_eq!(jen.balances([DRAWER, "10101"]).await?, [0, 2_000]);
     Ok(())
 }

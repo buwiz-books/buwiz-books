@@ -236,6 +236,10 @@ impl Work for StartNumbers {
             let account = LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await?;
             lines.push((account, Some(person.clone()), -amount));
         }
+        lines.retain(|(.., amount)| !amount.is_zero());
+        for (account, ..) in &lines {
+            assert_not_in_the_books(workspace_id, account, self.first_day).await?;
+        }
         // What is left when everything that is owed is taken off belongs to the owner.
         let capital: Decimal = lines.iter().map(|(.., amount)| amount).sum();
         lines.push((LineAccount::mapped(workspace_id, "owner_equity").await?, None, -capital));
@@ -306,6 +310,18 @@ async fn assert_no_day_is_saved(workspace_id: Uuid, shop_id: Uuid) -> laravel::R
     }
 }
 
+/// Decided: the first numbers are for accounts that the books have not used yet, because a balance that is there already
+/// would count twice. The price is that such a line is left out, and the books keep the number that they have.
+async fn assert_not_in_the_books(workspace_id: Uuid, account: &LineAccount, first_day: Date) -> laravel::Result<()> {
+    match account.in_the_books_on(workspace_id, first_day).await? {
+        Some(balance) => Err(laravel::Error::msg(format!(
+            "{} has {balance} in the books already on {first_day}. Leave it out of the first numbers.",
+            account.name()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// The people who owe something by the first numbers of this shop.
 async fn owed_at_the_start(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<BTreeSet<Uuid>> {
     let people: Vec<Uuid> = db::query!(
@@ -317,20 +333,35 @@ async fn owed_at_the_start(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result
     Ok(people.into_iter().collect())
 }
 
-/// The shop that holds the first number of a place, and its first day.
-struct Holder {
-    shop_id: Uuid,
+/// A shop that holds a place: it has a money line there, or a first number that stands, also when that is 0.
+pub(super) struct Holder {
+    pub shop_id: Uuid,
     shop: String,
-    first_day: Date,
+    /// The first day of the shop, when the place has its first number there.
+    first_day: Option<Date>,
 }
 
-/// Decided: it reads the receipts and not the money lines, because a first number of 0 has no line. The price is that it
-/// reads the standing first numbers of every shop of the business.
-async fn holder_of(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<Option<Holder>> {
-    let starts: Vec<(Uuid, String, i32, Value)> = db::query!(
-        "SELECT s.id, s.name, last.version, last.blanks
+/// Decided: a money line counts also when it was taken back, because its entries stay in the history of the account. The
+/// first numbers are read from the receipts, because a 0 has no line. The price is that every shop of the business is
+/// read.
+pub(super) async fn holders_of(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<Vec<Holder>> {
+    #[derive(db::FromRow)]
+    struct ShopRow {
+        id: Uuid,
+        name: String,
+        has_lines: bool,
+        version: Option<i32>,
+        blanks: Option<Value>,
+    }
+    let shops: Vec<ShopRow> = db::query!(
+        "SELECT s.id, s.name,
+                EXISTS (
+                    SELECT 1 FROM money_lines m
+                    WHERE m.workspace_id = s.workspace_id AND m.shop_id = s.id AND m.place_id = {place_id}
+                ) AS has_lines,
+                last.version, last.blanks
          FROM shops s
-         JOIN LATERAL (
+         LEFT JOIN LATERAL (
              SELECT r.action, r.blanks, (saved.record->>'version')::integer AS version
              FROM action_receipts r
              CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
@@ -343,28 +374,38 @@ async fn holder_of(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<Option
     )
     .select_as()
     .await?;
-    for (shop_id, shop, version, blanks) in starts {
-        let start = Start::read(version, blanks)?;
-        if start.amount_in(place_id).is_some() {
-            return Ok(Some(Holder {
-                shop_id,
-                shop,
-                first_day: start.first_day,
-            }));
+    let mut holders = Vec::new();
+    for row in shops {
+        let start = row
+            .version
+            .zip(row.blanks)
+            .map(|(version, blanks)| Start::read(version, blanks))
+            .transpose()?;
+        let first_day = start
+            .filter(|start| start.amount_in(place_id).is_some())
+            .map(|start| start.first_day);
+        if row.has_lines || first_day.is_some() {
+            holders.push(Holder {
+                shop_id: row.id,
+                shop: row.name,
+                first_day,
+            });
         }
     }
-    Ok(None)
+    Ok(holders)
 }
 
 /// Decided: a place that shops share has one first number in the business, also when it is 0, so that its money is not
 /// counted twice. The price is that the second shop leaves the box, GCash and the bank out.
 async fn assert_no_other_start(workspace_id: Uuid, shop_id: Uuid, place: &ShopPlace) -> laravel::Result<()> {
-    match holder_of(workspace_id, place.id).await? {
-        Some(holder) if holder.shop_id != shop_id => Err(laravel::Error::msg(format!(
+    let holders = holders_of(workspace_id, place.id).await?;
+    let mut others = holders.iter().filter(|holder| holder.shop_id != shop_id);
+    match others.find(|holder| holder.first_day.is_some()) {
+        Some(holder) => Err(laravel::Error::msg(format!(
             "{} has its first number already, with {}. Leave it out here.",
             place.name, holder.shop
         ))),
-        Some(_) | None => Ok(()),
+        None => Ok(()),
     }
 }
 
@@ -385,13 +426,16 @@ pub(super) async fn assert_fits_the_first_day(
 ) -> laravel::Result<()> {
     let place_id = place.id;
     match writes {
-        InPlace::Line(day) => match holder_of(workspace_id, place_id).await? {
-            Some(holder) if day < holder.first_day => Err(laravel::Error::msg(format!(
-                "This is before the first day of {}, {}.",
-                place.name, holder.first_day
-            ))),
-            Some(_) | None => Ok(()),
-        },
+        InPlace::Line(day) => {
+            let holders = holders_of(workspace_id, place_id).await?;
+            match holders.iter().find_map(|holder| holder.first_day) {
+                Some(first_day) if day < first_day => Err(laravel::Error::msg(format!(
+                    "This is before the first day of {}, {first_day}.",
+                    place.name
+                ))),
+                Some(_) | None => Ok(()),
+            }
+        }
         InPlace::FirstNumber(first_day) => {
             let earliest: Option<(Date, String, Decimal)> = db::query!(
                 "SELECT m.day, COALESCE(c.what, 'Money'), m.amount FROM money_lines m

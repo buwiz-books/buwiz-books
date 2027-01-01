@@ -1,6 +1,10 @@
 #![allow(dead_code)]
 
+use app::accounting::JournalService;
+use app::accounting::journal::{CreateJournalInput, JournalLineInput, TransactionKind};
 use app::actions::receipts::misfits;
+use app::models::WorkspaceRole;
+use app::tenancy::with_workspace_context;
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::numeric::Decimal;
@@ -76,8 +80,9 @@ impl Business {
 
     /// What always holds after an answer of the door:
     /// - every entry and every receipt fits the bridge;
-    /// - the money lines of a place, the open debts of a person, the bills, the sales and the costs that count are the
-    ///   same as in the books;
+    /// - in the entries of the cards, the money lines of a place, the open debts of a person, the bills, the sales and the costs that count are the
+    ///   same as in the books. A debt that an import holds already has no entry of a card;
+    /// - no day begins with less than 0 in its drawer, and none leaves less than 0 for tomorrow;
     /// - a saved day has one total and a day that is not saved has none;
     /// - a counted drawer ends with what was counted, or with what stays;
     /// - the account of a drawer holds what the last saved day says stays, or else the first number, and what moved since.
@@ -91,7 +96,7 @@ impl Business {
                  FROM journal_lines l
                  JOIN journal_headers h ON h.id = l.journal_header_id
                  JOIN accounts a ON a.id = l.account_id
-                 WHERE l.workspace_id = {id} AND h.status = 'posted'
+                 WHERE l.workspace_id = {id} AND h.status = 'posted' AND h.source = 'system'
                  GROUP BY a.id, a.account_number, a.account_type, a.subtype, l.party_id
              ),
              rows AS (
@@ -100,8 +105,11 @@ impl Business {
                  FROM money_lines m JOIN financial_accounts p ON p.id = m.place_id
                  WHERE m.workspace_id = {id} AND m.state = 'counted'
                  UNION ALL
-                 SELECT 'owes', person_id::text, total FROM sales
-                 WHERE workspace_id = {id} AND state = 'counted' AND kind IN ('unpaid', 'old_debt')
+                 SELECT 'owes', person_id::text, total FROM sales s
+                 WHERE workspace_id = {id} AND state = 'counted'
+                   AND (kind = 'unpaid' OR came_from = 'start' OR kind = 'old_debt' AND EXISTS (
+                       SELECT 1 FROM entry_sources e WHERE e.record_type = 'sale' AND e.record_id = s.id
+                   ))
                  UNION ALL
                  SELECT 'owes', person_id::text, -amount FROM money_lines
                  WHERE workspace_id = {id} AND state = 'counted' AND why = 'old_debt'
@@ -163,6 +171,13 @@ impl Business {
                 assert_eq!(moved_to, ends_with, "the drawer of {day}");
             }
         }
+        let below_zero: Vec<String> = db::query!(
+            "SELECT day::text FROM shop_days
+             WHERE workspace_id = {id} AND LEAST(start_amount, stays_for_tomorrow, counted_amount) < 0"
+        )
+        .select_as()
+        .await?;
+        assert!(below_zero.is_empty(), "a drawer below zero: {below_zero:?}");
         self.assert_the_drawers_hold_what_stays().await
     }
 
@@ -193,7 +208,7 @@ impl Business {
              )
              SELECT c.name,
                     (SELECT COALESCE(SUM(l.debit - l.credit), 0) FROM journal_lines l
-                     JOIN journal_headers h ON h.id = l.journal_header_id AND h.status = 'posted'
+                     JOIN journal_headers h ON h.id = l.journal_header_id AND h.status = 'posted' AND h.source = 'system'
                      WHERE l.account_id = c.account_id),
                     CASE WHEN c.last_day IS NULL
                     THEN (SELECT COALESCE(SUM(amount), 0) FROM moved WHERE place_id = c.id)
@@ -222,6 +237,45 @@ impl Business {
             *balance = self.balance(number).await?.to_i64().expect("whole pesos");
         }
         Ok(balances)
+    }
+
+    /// An imported entry of this day between two accounts.
+    pub async fn imported(&self, day: &str, debit: &str, credit: &str, amount: i64) -> laravel::Result<()> {
+        let id = self.id;
+        let accounts: Vec<(Uuid, String)> =
+            db::query!("SELECT id, account_number FROM accounts WHERE workspace_id = {id}")
+                .select_as()
+                .await?;
+        let line = |number: &str, debit: i64, credit: i64| JournalLineInput {
+            account_id: accounts
+                .iter()
+                .find(|account| account.1 == number)
+                .expect("an account")
+                .0,
+            description: None,
+            debit: Decimal::from(debit),
+            credit: Decimal::from(credit),
+            party_id: None,
+            tax_code_id: None,
+            dimension_id: None,
+        };
+        let input = CreateJournalInput {
+            entry_date: day.parse()?,
+            transaction_type: TransactionKind::Journal,
+            description: "Opening balance".into(),
+            reference: None,
+            currency_code: "PHP".into(),
+            exchange_rate: None,
+            party_id: None,
+            idempotency_key: None,
+            lines: vec![line(debit, amount, 0), line(credit, 0, amount)],
+        };
+        let owner_id = i64::try_from(self.owner.id).expect("a user ID");
+        with_workspace_context(id, Some(owner_id), WorkspaceRole::Owner, async move |_| {
+            JournalService::create_import_journal(id, "PHP", owner_id, input, true).await
+        })
+        .await?;
+        Ok(())
     }
 
     /// Places on these accounts with their first amounts.

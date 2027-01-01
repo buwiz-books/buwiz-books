@@ -283,21 +283,23 @@ impl People {
     }
 }
 
-/// What came into a place less what went out of it, from one day to the day before another. First numbers do not count.
+/// What came into a place less what went out of it on each day, from one day to the day before another. First numbers do
+/// not count.
 pub(super) async fn moved_in_place(
     workspace_id: Uuid,
     place_id: Uuid,
     from: Date,
     before: Date,
-) -> laravel::Result<Decimal> {
-    let moved: Option<Decimal> = db::query!(
-        "SELECT COALESCE(SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END), 0) FROM money_lines
+) -> laravel::Result<Vec<(Date, Decimal)>> {
+    db::query!(
+        "SELECT day, SUM(CASE direction WHEN 'in' THEN amount ELSE -amount END) FROM money_lines
          WHERE workspace_id = {workspace_id} AND place_id = {place_id} AND state = 'counted' AND why <> 'start'
-           AND day >= {from} AND day < {before}"
+           AND day >= {from} AND day < {before}
+         GROUP BY day
+         ORDER BY day"
     )
-    .scalar()
-    .await?;
-    Ok(moved.unwrap_or_default())
+    .select_as()
+    .await
 }
 
 /// Rows that a save takes away, so they are left out of what a person owes.
@@ -433,6 +435,36 @@ impl LineAccount {
             account_number,
             name,
         }))
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Known(account) => &account.name,
+            Self::New(wanted) => wanted.name,
+        }
+    }
+
+    /// What the books have in this account at the end of `day` that no card wrote, such as an import, a journal or the
+    /// transactions page, in words on the side that the account grows on. Nothing when that is zero.
+    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<String>> {
+        let Self::Known(CostAccount { id, .. }) = self else {
+            return Ok(None);
+        };
+        db::query!(
+            "SELECT to_char(
+                 SUM(l.debit - l.credit) * CASE a.normal_balance WHEN 'credit' THEN -1 ELSE 1 END,
+                 'FM999,999,999,999,990.00'
+             )
+             FROM journal_lines l
+             JOIN journal_headers h ON h.id = l.journal_header_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
+               AND h.source <> 'system' AND h.entry_date <= {day}
+             GROUP BY a.normal_balance
+             HAVING SUM(l.debit - l.credit) <> 0"
+        )
+        .scalar()
+        .await
     }
 
     pub fn shown(&self, part: &str, person: Option<&Person>, amount: &Decimal) -> Value {

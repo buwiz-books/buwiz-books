@@ -35,7 +35,7 @@ const BORROWED: MappedAccount = MappedAccount {
     first_number: 20300,
 };
 
-/// The part of an old debt that nobody wrote down before. It has its own entry, on the first day of the shop.
+/// The part of an old debt that nobody wrote down before. It has its own entry, on the day that the debt begins.
 const OLD_DEBT: &str = "old_debt";
 
 pub(crate) struct DayClose {
@@ -404,7 +404,13 @@ impl Work for DayClose {
         }
         let closed_through = PeriodCloseService::closed_through(workspace_id).await?;
         let mut closed_month = None;
-        for (person, first_day, amount) in &owed_from_before {
+        for debt in owed_from_before.iter().filter(|debt| !debt.is_in_the_books) {
+            let OwedFromBefore {
+                person,
+                first_day,
+                amount,
+                ..
+            } = debt;
             let (entry_date, tax_day) = books::written_on(workspace_id, *first_day).await?;
             if let Some(closed) = closed_through.filter(|closed| first_day <= closed) {
                 closed_month = Some(write_this_today(closed, entry_date, tax_day));
@@ -567,6 +573,15 @@ impl PlannedDebt {
     }
 }
 
+/// A debt from before that nobody wrote down yet.
+struct OwedFromBefore {
+    person: Person,
+    first_day: Date,
+    amount: Decimal,
+    /// The balance that the books have already holds it, so it gets a row and no entry.
+    is_in_the_books: bool,
+}
+
 struct PlannedMoneyIn {
     why: MoneyIn,
     amount: Decimal,
@@ -697,7 +712,8 @@ impl DayClose {
         let (Some((next_day, morning)), Some(place_id)) = (next, shop.drawer_place_id) else {
             return Ok(());
         };
-        let since = moved_in_place(workspace_id, place_id, day_after(day), next_day).await?;
+        let moved = moved_in_place(workspace_id, place_id, day_after(day), next_day).await?;
+        let since: Decimal = moved.iter().map(|(_, amount)| amount).sum();
         let ends_with = (&morning - since).normalized();
         if *drawer.stays.as_ref().unwrap_or(&drawer.now) == ends_with {
             return Ok(());
@@ -709,7 +725,7 @@ impl DayClose {
     }
 
     /// Looks at every person who paid an old debt, by the table "An old debt that is paid" in
-    /// docs/plans/blueprint/steps/step-1.md. It gives the debts that begin on the first day of the shop. A line that is no
+    /// docs/plans/blueprint/steps/step-1.md. It gives the debts from before that nobody wrote down yet. A line that is no
     /// old debt is taken out of `old_debts`. Its money is in the number of its place already, or else it is given back as
     /// a sale that was paid into that place.
     async fn owed_from_before(
@@ -718,7 +734,10 @@ impl DayClose {
         start: Option<&Start>,
         old_debts: &mut Vec<PlannedDebt>,
         said: &[Said],
-    ) -> laravel::Result<(Vec<(Person, Date, Decimal)>, Vec<Said>)> {
+    ) -> laravel::Result<(Vec<OwedFromBefore>, Vec<Said>)> {
+        if old_debts.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let mut paid: Vec<(Person, Decimal)> = Vec::new();
         for debt in old_debts.iter() {
             match paid.iter_mut().find(|(person, _)| person.id == debt.person.id) {
@@ -726,6 +745,13 @@ impl DayClose {
                 None => paid.push((debt.person.clone(), debt.amount.clone())),
             }
         }
+        // Decided: a shop without first numbers writes an old debt on the day of the payment, because its first numbers are
+        // closed once a day is saved. The price is that the debt looks as new as its payment.
+        let first_day = start.map_or(self.day, |start| start.first_day);
+        // Decided: a balance from before that no card wrote is taken to hold the old debts, so that none counts twice. The
+        // price: if it did not hold this one, that account goes too low and the bookkeeper corrects it.
+        let receivable = LineAccount::mapped(workspace_id, "accounts_receivable").await?;
+        let is_in_the_books = receivable.in_the_books_on(workspace_id, first_day).await?;
         let mut from_before = Vec::new();
         let mut no_debts = BTreeSet::new();
         for (person, paid) in paid {
@@ -740,20 +766,20 @@ impl DayClose {
                     person.name
                 )));
             }
-            match (self.owed_before.get(&person.key()), start) {
-                (None, _) => {
+            match self.owed_before.get(&person.key()) {
+                None => {
                     return Err(Answer::asks(Question::OwedBefore {
                         words: format!("Did {} owe this from before?", person.name),
                         person: person.key(),
                     }));
                 }
-                (Some(true), None) => {
-                    return Err(laravel::Error::msg(
-                        "This shop has no first day yet. Save its first numbers first. Their amounts may stay empty.",
-                    ));
-                }
-                (Some(true), Some(start)) => from_before.push((person, start.first_day, paid)),
-                (Some(false), _) => {
+                Some(true) => from_before.push(OwedFromBefore {
+                    person,
+                    first_day,
+                    amount: paid,
+                    is_in_the_books: is_in_the_books.is_some(),
+                }),
+                Some(false) => {
                     no_debts.insert(person.id);
                 }
             }
@@ -802,6 +828,9 @@ fn day_after(day: Date) -> Date {
 
 /// What the drawer held on the morning of `day`, by what is saved: what the last saved day left in it, or else its first
 /// number, and what a cost took out since. Nothing when neither is known.
+///
+/// Decided: a morning is never below zero, so a day whose costs took more than the drawer had is closed first, because
+/// only its count says what came in. The price is that such a day can not be left open.
 async fn known_morning(
     workspace_id: Uuid,
     shop_id: Uuid,
@@ -822,11 +851,18 @@ async fn known_morning(
         Some((last_day, left)) => Some((day_after(last_day), left)),
         None => start.and_then(|start| Some((start.first_day, start.amount_in(place_id)?))),
     };
-    let Some((from, amount)) = known else {
+    let Some((from, mut amount)) = known else {
         return Ok(None);
     };
-    let moved = moved_in_place(workspace_id, place_id, from, day).await?;
-    Ok(Some((amount + moved).normalized()))
+    for (open_day, moved) in moved_in_place(workspace_id, place_id, from, day).await? {
+        amount += moved;
+        if amount < Decimal::from(0) {
+            return Err(laravel::Error::msg(format!(
+                "Close {open_day} first. More was paid from the drawer that day than was in it."
+            )));
+        }
+    }
+    Ok(Some(amount.normalized()))
 }
 
 /// The open days before `day` that are neither saved nor a rest day, from the first day of the shop or from its first
@@ -892,7 +928,7 @@ pub(crate) struct DayPlan {
     costs: Vec<PlannedCost>,
     not_paid: Vec<(Person, Decimal)>,
     old_debts: Vec<PlannedDebt>,
-    owed_from_before: Vec<(Person, Date, Decimal)>,
+    owed_from_before: Vec<OwedFromBefore>,
     other_in: Vec<PlannedMoneyIn>,
     i_took: Decimal,
     said_total: Option<Decimal>,
@@ -910,11 +946,12 @@ struct DayRow {
     version: i32,
 }
 
-/// A debt that begins on the first day of the shop.
+/// The row of a debt from before.
 struct DebtFromBefore {
     id: Uuid,
     day: Date,
     name: String,
+    is_in_the_books: bool,
 }
 
 const FIRST_VERSION: i32 = 1;
@@ -1071,7 +1108,13 @@ impl DayPlan {
         } = save;
         let (shop_id, shop_day_id, currency) = (self.shop.id, day.id, &self.currency);
         let mut written = Vec::new();
-        for (person, first_day, amount) in &self.owed_from_before {
+        for OwedFromBefore {
+            person,
+            first_day,
+            amount,
+            is_in_the_books,
+        } in &self.owed_from_before
+        {
             let (id, person_id) = (str::uuid(), person.id);
             db::query!(
                 "INSERT INTO sales (
@@ -1088,6 +1131,7 @@ impl DayPlan {
                 id,
                 day: *first_day,
                 name: person.name.clone(),
+                is_in_the_books: *is_in_the_books,
             });
         }
         Ok(written)
@@ -1263,27 +1307,23 @@ impl Plan for DayPlan {
         })];
 
         let old_debt_lines: Vec<&DayLine> = self.lines.iter().filter(|line| line.part == OLD_DEBT).collect();
-        // Each debt has two lines, in the order of the debts.
-        for (debt, two_lines) in debts.iter().zip(old_debt_lines.chunks(2)) {
-            let mut lines = Vec::new();
-            for line in two_lines {
-                lines.push(self.door_line(workspace_id, line).await?);
+        // Each debt that the books do not have yet has two lines, in the order of the debts.
+        let mut pairs = old_debt_lines.chunks(2);
+        for debt in &debts {
+            let mut parts = Vec::new();
+            if !debt.is_in_the_books {
+                let mut lines = Vec::new();
+                for line in pairs.next().unwrap_or_default() {
+                    lines.push(self.door_line(workspace_id, line).await?);
+                }
+                parts.push(Part {
+                    name: OLD_DEBT.into(),
+                    lines,
+                });
             }
-            let part = Part {
-                name: OLD_DEBT.into(),
-                lines,
-            };
             let words = format!("{} owed this from before", debt.name);
             let record = debt_record(debt.id, debt.day, &words);
-            let entries = books::show(
-                workspace_id,
-                actor_user_id,
-                receipt_id,
-                &record,
-                FIRST_VERSION,
-                vec![part],
-            )
-            .await?;
+            let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, FIRST_VERSION, parts).await?;
             records.push(json!({
                 "type": "sale", "id": debt.id, "version": FIRST_VERSION, "entries": entries.len(),
             }));
