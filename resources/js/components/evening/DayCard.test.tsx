@@ -446,14 +446,16 @@ describe('the table of the day that changes', () => {
         ['saved', () => open({ evening: SAVED }, DAY, LOOK)],
         ['typed', openWithCount],
     ])(
-        'every request names the shop and the day of the card, and a cost begins with that day: %s',
+        'every request names the shop and the day of the card, and a cost begins with the day of the shop: %s',
         async (_n, show) => {
             const mounted = await show();
             await moveOn(mounted);
-            await moveOn(mounted);
+            server.page = { ...server.page, today: '2027-01-19' };
+            await vi.advanceTimersByTimeAsync(86_401_000);
+            await settle(mounted);
             expect(new Set(server.asked)).toEqual(new Set(['/w/carinderia/today?shop=shop-1&day=2027-01-18']));
             mounted.click('Add a cost');
-            expect(valueOf(mounted, 'day')).toBe('2027-01-18');
+            expect(valueOf(mounted, 'day')).toBe('2027-01-19');
         },
     );
 

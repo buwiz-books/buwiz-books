@@ -93,7 +93,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                     ask={ask}
                 />
             )}
-            {canSave && shops.length > 0 && <AddCost {...newest} day={shownDay ?? newest.today} ask={ask} />}
+            {canSave && shops.length > 0 && <AddCost {...newest} ask={ask} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&
                 (canSetUpShops ? (
@@ -390,7 +390,7 @@ function emptyRest({ shop, day }: Pick<Evening, 'shop' | 'day'>): Filling {
     return { blanks: { shop, day, how_often: 'once' }, filledFrom: '' };
 }
 
-function emptyCost(shops: OfferedShop[], day: string): Filling {
+function emptyCost({ today, shops }: TodayValues): Filling {
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
     return {
         blanks: {
@@ -399,24 +399,20 @@ function emptyCost(shops: OfferedShop[], day: string): Filling {
             shop: onlyShop?.id ?? '',
             paid_from: onlyShop?.drawer_id ?? '',
             who_got_it: '',
-            day,
+            day: today,
         },
         filledFrom: '',
     };
 }
 
-/**
- * Decided: under an evening a cost begins with the day of that evening, because the person is looking at that day. The
- * price is that a cost of the new day needs another day on the card while the page still shows the day before.
- */
-function AddCost({ ask, day, ...newest }: TodayValues & { day: string; ask: Ask }) {
-    const { shops, people } = newest;
+function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
+    const { today, shops, people } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
-    const card = useCard('cost.save', emptyCost(shops, day));
+    const card = useCard('cost.save', emptyCost(newest));
     const fullName = useFullNames();
-    useEffect(() => card.act.renew(emptyCost(shops, day)), [day, shops, people]);
+    useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
     const { blanks, says } = card.view;
     // Under an evening it is one button, and opens by itself when it holds something.
     const [isOpen, setIsOpen] = useState(newest.evening === null);
@@ -444,8 +440,7 @@ function AddCost({ ask, day, ...newest }: TodayValues & { day: string; ask: Ask 
                 onNext={async () => {
                     const answer = await ask(PAGE_WAIT_MS);
                     // After every failure the next card goes on with what the page has.
-                    const now = answer.kind === 'values' ? answer.values : newest;
-                    card.act.next(emptyCost(now.shops, now.evening?.day ?? now.today));
+                    card.act.next(emptyCost(answer.kind === 'values' ? answer.values : newest));
                     return 'loaded';
                 }}
             />
@@ -455,7 +450,7 @@ function AddCost({ ask, day, ...newest }: TodayValues & { day: string; ask: Ask 
     const places = placesOf(shops, blanks.shop);
     // A blank that holds a value always has its field, or nobody could clear it.
     return (
-        <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(shops, day)}>
+        <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (

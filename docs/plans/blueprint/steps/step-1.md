@@ -972,7 +972,7 @@ Every request of an open page for its newest values names the shop and the day o
 | The person takes another shop, or another day by its address | The evening of that shop and that day. Each has a card of its own, in the tab and on the phone, and a locked one shows on its own address | the other one stays |
 | The boxes are empty: no box and no line holds anything | "We were closed" under them, also after a press on Save, after a number that was cleared, and after a reload | as on the card |
 | "We were closed" | One card of `day.rest` for this day. "Every Monday" only for who may change the open days. After Save "Closed" | as every card |
-| A cost | Is one button under the evening. It is open when it holds something, or when the page has no evening. An untouched one begins with the day of the evening that is shown, and without an evening with the day of the business | as in 6 |
+| A cost | Is one button under the evening. It is open when it holds something, or when the page has no evening. An untouched one begins with the shop day, as in 6, also while the evening of another day is shown | as in 6 |
 
 **What a line needs.** The door asks for these fields, so each is on the card without "More". `isRequired` in Boxes.tsx has the same rows, and `Boxes.test` walks them. The amount is always needed.
 
