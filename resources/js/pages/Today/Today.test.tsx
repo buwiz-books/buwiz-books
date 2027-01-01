@@ -29,7 +29,6 @@ interface Sent {
     blanks: Blanks;
 }
 
-/** The seconds of a whole day. */
 const DAY = 86_400;
 const SAVED_AT = '2027-01-18T12:00:00Z';
 const READY = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
@@ -40,9 +39,7 @@ let replies: Array<object | 'lost' | 'signed out' | Promise<object>>;
 let becomesVisible: () => void;
 let getsFocus: () => void;
 let phone: Map<string, string>;
-/** What the address of the day answers. */
 let dayOfTheBusiness: () => Response | Promise<Response>;
-/** What the address of the shops answers. */
 let shopsOfTheBusiness: () => Response | Promise<Response>;
 
 beforeEach(() => {
@@ -98,7 +95,6 @@ function loadsNext(...shops: LoadedShop[]) {
     shopsOfTheBusiness = () => new Response(JSON.stringify({ day_ends_in: DAY, shops, people: PEOPLE }));
 }
 
-/** Presses a button that loads something, and waits for it. */
 async function load(mounted: Mounted, label: string) {
     mounted.click(label);
     await vi.advanceTimersByTimeAsync(0);
@@ -213,6 +209,20 @@ it('a page that gets no new day when the day ends asks again each minute until i
     expect(valueOf(mounted, 'day')).toBe('2027-01-19');
     await vi.advanceTimersByTimeAsync(10 * DAY_AGAIN_MS);
     expect(ask).toHaveBeenCalledTimes(3);
+});
+
+it('a page whose first request fails asks again after a minute, and has the new day when it comes', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = vi.fn(dayIs('2027-01-18', TODAY.shops, 600));
+    dayOfTheBusiness = ask;
+    await vi.advanceTimersByTimeAsync(DAY_AGAIN_MS - 1);
+    expect(ask).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ask).toHaveBeenCalledTimes(1);
+    dayOfTheBusiness = dayIs('2027-01-19');
+    await vi.advanceTimersByTimeAsync(601_000);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-19');
 });
 
 it('only the newest answer sets the timer', async () => {

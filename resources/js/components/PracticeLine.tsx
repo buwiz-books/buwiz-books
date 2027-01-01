@@ -2,7 +2,6 @@ import { usePage } from '@inertiajs/react';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
 
-/** The one line on every page of a business that is only for practice. */
 export function PracticeLine() {
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
@@ -17,7 +16,6 @@ export function PracticeLine() {
     );
 }
 
-/** Stands in place of a button that a practice business does not have, and says why. */
 export function PracticeNote({ words }: { words: string }) {
     const { locale } = useTexts();
     return (

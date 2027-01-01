@@ -70,7 +70,6 @@ pub fn blanks_of(shop: &Value) -> Value {
     blanks
 }
 
-/// The names in a list of the page.
 pub fn names(list: &Value) -> Vec<&str> {
     let list = list.as_array().expect("a list");
     list.iter().map(|item| item["name"].as_str().expect("a name")).collect()

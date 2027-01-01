@@ -16,7 +16,6 @@ async fn pick(app: &Application, person: &User, locale: &str) -> TestResponse {
         .await
 }
 
-/// Picks Tagalog on a page of the app.
 async fn pick_on(app: &Application, person: &User, back: Value) -> TestResponse {
     app.patch("/account/language")
         .acting_as(person)

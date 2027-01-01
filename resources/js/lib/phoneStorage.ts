@@ -10,7 +10,6 @@ export const phoneStorage = {
             return null;
         }
     },
-    /** Says whether the phone keeps it. */
     set(name: string, kept: object): boolean {
         try {
             localStorage.setItem(name, JSON.stringify(kept));
@@ -19,12 +18,11 @@ export const phoneStorage = {
             return false;
         }
     },
-    /** The names of everything that starts with this. */
-    names(start: string): string[] {
+    removeAll(start: string) {
         try {
-            return Object.keys(localStorage).filter((name) => name.startsWith(start));
+            for (const name of Object.keys(localStorage)) if (name.startsWith(start)) localStorage.removeItem(name);
         } catch {
-            return [];
+            // The page goes on without it.
         }
     },
     remove(name: string) {

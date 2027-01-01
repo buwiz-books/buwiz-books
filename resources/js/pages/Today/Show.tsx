@@ -18,11 +18,9 @@ interface Named {
 
 interface OfferedShop extends Named {
     drawer_id: string | null;
-    /** The places that may pay a cost of this shop. */
     places: Named[];
 }
 
-/** What the page asks for again. */
 interface TodayValues {
     /** The day of the business, by the server. */
     today: string;
@@ -70,7 +68,6 @@ export default function TodayShow({ canSave, canSetUpShops, ...given }: TodaySho
     );
 }
 
-/** A new card. The only shop and its drawer are picked. */
 function emptyCost({ today, shops }: TodayValues): Filling {
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
     return {

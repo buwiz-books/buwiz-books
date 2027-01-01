@@ -10,7 +10,6 @@ import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
 
-/** The blanks of `shop.save`. */
 type ShopBlanks = Record<
     'shop' | 'name' | 'colour' | 'closes_at' | 'open_days' | 'stays_in_drawer' | 'who_closes',
     string
@@ -19,7 +18,6 @@ type ShopBlanks = Record<
 
 export type LoadedShop = ShopBlanks & { updated_at: string };
 
-/** What the page asks for again. */
 interface ShopValues {
     shops: LoadedShop[];
     people: Array<{ id: string; name: string }>;
@@ -91,7 +89,6 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<Page
     useNewestShop(card, shops);
     const { blanks, says } = card.view;
 
-    /** Loads the shops again, and gives the card of this one. */
     const loadAgain = async (shopId: unknown, onLoaded: (filling: Filling) => void): Promise<Loaded> => {
         const answer = await ask();
         if (answer.kind !== 'values') return answer.kind;

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { workspacePath, type SharedProps } from '@/types/books';
 
-/** How long the card waits for an open page to get its newest values. */
 export const PAGE_WAIT_MS = 5_000;
 
 export type PageAnswer<Values = Record<string, unknown>> =
@@ -37,7 +36,6 @@ export async function askPage(url: string): Promise<PageAnswer> {
 /** The day is over a moment before the page asks. */
 const AFTER_THE_DAY_MS = 1_000;
 
-/** How long the page waits before it asks again for a day that did not come. */
 export const DAY_AGAIN_MS = 60_000;
 
 /** A token of the page that is gone means that its session is gone too. */
@@ -52,7 +50,7 @@ export function isSignedOut({ status, headers }: Response): boolean {
  * is one more request for each time that it opens, and a failure keeps what is there.
  *
  * Decided: the server says in how many seconds the day ends, because the clock and the zone of a phone can be others.
- * The price is one timer for each page that is open.
+ * The price is one timer for each page that is open, which asks each minute while no answer has the day.
  */
 export function useNewest<Values extends object>(
     path: string,
@@ -69,28 +67,20 @@ export function useNewest<Values extends object>(
     const ask = async (): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
         const answer = await askPage(workspacePath(workspace?.slug ?? '', path));
-        if (answer.kind !== 'values') return answer;
-        const { day_ends_in: dayEndsIn, ...rest } = answer.values;
-        if (typeof dayEndsIn !== 'number' || !isWhole(rest as Partial<Values>)) return { kind: 'none' };
-        const values = rest as Values;
+        const { day_ends_in: dayEndsIn, ...rest } = answer.kind === 'values' ? answer.values : {};
+        const hasDay = typeof dayEndsIn === 'number' && isWhole(rest as Partial<Values>);
         // An answer that was overtaken by a later one is older than what the page shows.
         if (mine > shown.current) {
-            shown.current = mine;
-            setNewest(values);
             clearTimeout(timer.current);
-            if (isOpen.current) timer.current = setTimeout(askForTheDay, dayEndsIn * 1_000 + AFTER_THE_DAY_MS);
+            const wait = hasDay ? dayEndsIn * 1_000 + AFTER_THE_DAY_MS : DAY_AGAIN_MS;
+            if (isOpen.current) timer.current = setTimeout(ask, wait);
+            if (hasDay) {
+                shown.current = mine;
+                setNewest(rest as Values);
+            }
         }
-        return { kind: 'values', values };
-    };
-
-    /** The timer never ends without the next one: it goes on until an answer has the day. */
-    const askForTheDay = async () => {
-        timer.current = undefined;
-        const { kind } = await ask();
-        // Another request can have set the next timer in the meantime.
-        if (kind !== 'values' && isOpen.current && !timer.current) {
-            timer.current = setTimeout(askForTheDay, DAY_AGAIN_MS);
-        }
+        if (hasDay) return { kind: 'values', values: rest as Values };
+        return answer.kind === 'signed_out' ? answer : { kind: 'none' };
     };
 
     useEffect(() => {

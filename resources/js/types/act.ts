@@ -1,7 +1,6 @@
 /** What a person filled in, by the names of the blanks. Everything is text, and only yes or no is a boolean. */
 export type Blanks = Record<string, string | boolean>;
 
-/** What the person answered to the questions of the door. */
 export interface Answers {
     another_one?: true;
     write_today?: true;
@@ -12,7 +11,6 @@ export interface NeedsBlank {
     why: string;
 }
 
-/** One side of an entry, with the amount as the server worked it out. */
 export interface ShownLine {
     account_id: string;
     account: string;
@@ -33,7 +31,6 @@ export interface Shown {
 export interface Receipt {
     id: string;
     action: string;
-    /** The blanks as the server saved them. */
     blanks: Record<string, string | number | boolean | null>;
     records: Array<{ type: string; id: string }>;
     created_at: string;
@@ -54,7 +51,6 @@ export type Answer =
     | ({ answer: 'question' } & Question)
     | { answer: 'refused'; why: string; receipt?: Receipt };
 
-/** What came back for one request. */
 export type Outcome =
     | Answer
     /** No answer, or one that does not say whether it was saved. */
@@ -69,7 +65,6 @@ export interface Saved {
     receipt: Receipt;
 }
 
-/** What the card says after an answer. */
 export type Says =
     | { kind: 'check' }
     | { kind: 'needs_blank'; blanks: NeedsBlank[] }
@@ -84,7 +79,6 @@ export type Says =
 
 export interface ActView {
     blanks: Blanks;
-    /** A press is on its way. */
     busy: boolean;
     /** The answer to a save is missing, so nothing on the card can change. */
     isLocked: boolean;

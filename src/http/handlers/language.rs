@@ -15,7 +15,6 @@ use crate::models::User;
 pub struct LanguageInput {
     #[validate(required, one_of(["en", "fil"]))]
     pub locale: String,
-    /// The path of the page that the person is on.
     pub back: Option<String>,
 }
 

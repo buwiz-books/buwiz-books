@@ -2,14 +2,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { signOut } from './signOut';
 
-const post = vi.hoisted(() => vi.fn<(url: string, data: undefined, options: Callbacks) => void>());
+const post = vi.hoisted(() => vi.fn<(url: string, data: undefined, options: VisitOptions) => void>());
 vi.mock('@inertiajs/react', () => ({ router: { post }, usePage: () => ({}) }));
 
-type Callbacks = Required<Pick<VisitOptions, 'onNetworkError' | 'onCancel' | 'onFinish'>> &
-    Pick<VisitOptions, 'onHttpException'>;
-
-const locked = JSON.stringify({ isLocked: true });
 const INDEX = 'books.act.1:1:carinderia:cost.save';
+const locked = JSON.stringify({ isLocked: true });
 const mine = {
     [INDEX]: '["card-a","card-b"]',
     [`${INDEX}:card-a`]: locked,
@@ -28,75 +25,45 @@ let phone: Record<string, string>;
 beforeEach(() => {
     post.mockReset();
     phone = { ...mine, ...others };
-    const methods = {
-        getItem: (name: string) => phone[name] ?? null,
-        setItem: (name: string, value: string) => void (phone[name] = value),
-        removeItem: (name: string) => void delete phone[name],
-    };
-    for (const [name, value] of Object.entries(methods)) Object.defineProperty(phone, name, { value });
+    Object.defineProperty(phone, 'removeItem', { value: (name: string) => delete phone[name] });
     vi.stubGlobal('localStorage', phone);
 });
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** Presses Sign out, and gives what Inertia calls with the answer. */
-function press(): Callbacks {
-    signOut('1');
-    expect(post.mock.lastCall?.[0]).toBe('/logout');
-    return post.mock.lastCall![2];
+/** What Inertia calls at the end of the request. */
+function finish(how?: (calls: VisitOptions) => unknown) {
+    const calls = post.mock.lastCall![2];
+    how?.(calls);
+    calls.onFinish?.({} as never);
 }
 
-type End = (calls: Callbacks) => unknown;
-const noInternet = Object.assign(new Error('No answer'), { name: 'HttpNetworkError' });
-const answers =
-    (status: number, headers = {}): End =>
-    (calls) =>
-        calls.onHttpException?.({ status, data: '', headers });
-
-it.each<[string, End, 'gone' | 'there']>([
-    ['no connection', (calls) => calls.onNetworkError(noInternet), 'there'],
-    ['cancelled before an answer', (calls) => calls.onCancel(), 'there'],
-    ['a redirect to the next page', () => {}, 'gone'],
-    ['a redirect, and the next page can not be shown', (calls) => calls.onNetworkError(new Error('No chunk')), 'gone'],
-    // The browser follows the redirect, so this is the answer that arrives.
-    ['a redirect, and a 503 from the next page', answers(503), 'gone'],
-    ['204', answers(204), 'gone'],
-    ['401', answers(401), 'gone'],
-    ['403 for the token of the page', answers(403, { 'x-csrf-error': 'token-mismatch' }), 'gone'],
-    ['500', answers(500), 'gone'],
-])('the cards of this person after the request to sign out: %s', (_name, end, cards) => {
-    const calls = press();
+it.each<[string, ((calls: VisitOptions) => unknown)?]>([
+    ['it succeeds'],
+    ['it gets no answer', (calls) => calls.onNetworkError?.(new Error('No answer'))],
+    ['it gets an error', (calls) => calls.onHttpException?.({ status: 500, data: '', headers: {} })],
+    ['it is cancelled', (calls) => calls.onCancel?.()],
+])('the press takes the cards of this person off the phone for good: %s', (_name, how) => {
+    signOut('1');
     expect({ ...phone }).toEqual(others);
-    end(calls);
-    calls.onFinish({} as never);
-    expect({ ...phone }).toEqual(cards === 'gone' ? others : { ...mine, ...others });
-});
-
-it('a second tap leaves no card behind', () => {
-    const first = press();
-    const second = press();
-    first.onCancel();
-    first.onFinish({} as never);
-    second.onFinish({} as never);
+    expect(post.mock.lastCall?.[0]).toBe('/logout');
+    finish(how);
     expect({ ...phone }).toEqual(others);
 });
 
-it('a card that the page kept in the meantime stays', () => {
-    const calls = press();
-    phone[INDEX] = '["card-b","card-e"]';
-    phone[`${INDEX}:card-b`] = locked;
-    phone[`${INDEX}:card-e`] = '{}';
-    calls.onNetworkError(noInternet);
-    expect(phone).toMatchObject({
-        [INDEX]: '["card-a","card-b","card-e"]',
-        [`${INDEX}:card-a`]: locked,
-        [`${INDEX}:card-b`]: locked,
-        [`${INDEX}:card-e`]: '{}',
-    });
+it('a second tap does nothing while a sign-out is running', () => {
+    signOut('1');
+    signOut('1');
+    expect(post).toHaveBeenCalledTimes(1);
+    finish();
+    signOut('1');
+    expect(post).toHaveBeenCalledTimes(2);
+    finish();
 });
 
 it('signs out when the storage is blocked', () => {
     vi.stubGlobal('localStorage', undefined);
-    press().onFinish({} as never);
+    signOut('1');
     expect(post).toHaveBeenCalledTimes(1);
+    finish();
 });

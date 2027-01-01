@@ -15,7 +15,6 @@ use crate::actions::Action;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::tenancy::with_workspace_context;
 
-/// Something that a person picks by its name.
 #[derive(Serialize, db::FromRow)]
 pub(super) struct Named<Id> {
     id: Id,

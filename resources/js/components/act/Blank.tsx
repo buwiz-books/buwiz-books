@@ -15,12 +15,10 @@ export const CHIP_INPUT = 'absolute inset-0 m-0 size-full cursor-pointer opacity
 
 interface BlankProps {
     card: Card;
-    /** The name of the blank in the action. */
     name: string;
     label: string;
 }
 
-/** What the door says about a blank. */
 export function whyOf({ view }: Card, name: string): string | undefined {
     if (view.says?.kind !== 'needs_blank') return undefined;
     return view.says.blanks.find((blank) => blank.name === name)?.why;
@@ -38,7 +36,6 @@ export function Why({ id, why }: { id: string; why?: string }) {
 
 interface TextBlankProps extends BlankProps {
     kind: 'money' | 'words' | 'day' | 'time';
-    /** The big number of the card. */
     isBig?: boolean;
 }
 
@@ -73,11 +70,9 @@ interface Option {
 
 interface OptionsProps extends BlankProps {
     options: Option[];
-    /** What else changes with this blank. */
     alsoChange?: (id: string) => Record<string, string | boolean>;
 }
 
-/** A few options, all in sight. */
 export function ChipsBlank({ card, name, label, options, alsoChange }: OptionsProps) {
     const why = whyOf(card, name);
     return (
@@ -119,7 +114,6 @@ export function Group({
     );
 }
 
-/** One of many options, or none. */
 export function PickBlank({ card, name, label, options, none }: BlankProps & { options: Option[]; none: string }) {
     const why = whyOf(card, name);
     const value = String(card.view.blanks[name]);
@@ -151,14 +145,12 @@ export function PickBlank({ card, name, label, options, none }: BlankProps & { o
     );
 }
 
-/** Yes or no, as a chip that is on or off. */
 export function YesNoChip({
     card,
     name,
     label,
     alsoOff,
 }: BlankProps & {
-    /** What else changes when it goes off. */
     alsoOff?: Record<string, string>;
 }) {
     return (

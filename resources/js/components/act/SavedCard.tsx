@@ -8,13 +8,10 @@ import type { Saved } from '@/types/act';
 
 interface SavedCardProps {
     saved: Saved;
-    /** The number or the name, from the receipt. */
     title: string;
     detail: string;
-    /** Whether the action of the receipt can be taken back. */
     hasUndo: boolean;
     nextLabel: string;
-    /** Brings the next card, and says whether it did. */
     onNext: () => Promise<Loaded>;
 }
 

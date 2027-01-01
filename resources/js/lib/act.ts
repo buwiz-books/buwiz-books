@@ -22,14 +22,12 @@ const ANSWERS: Record<Answer['answer'], true> = {
     refused: true,
 };
 
-/** What a card is filled with. */
 export interface Filling {
     blanks: Blanks;
     /** The `updated_at` of the shop that the blanks come from. Empty for a new shop and for every other card. */
     filledFrom: string;
 }
 
-/** What the page has now. */
 export interface Offered {
     /** The IDs that a choice offers, for the blanks as they are. */
     choices?: (blanks: Blanks) => Record<string, string[]>;
@@ -93,12 +91,10 @@ export class Act {
         return this.kept() !== null;
     }
 
-    /** Whether nobody typed, pressed or kept anything on this card, so that a newer one may take its place. */
     get isUntouched(): boolean {
         return !this.isTouched && !this.view.says;
     }
 
-    /** Brings back what was kept, and looks what became of it. */
     open(show: (view: ActView) => void) {
         this.show = show;
         const cards = this.keys().flatMap((key) => this.kept(key) ?? []);
@@ -122,7 +118,6 @@ export class Act {
         this.isTouched = true;
     }
 
-    /** What the next change of a blank checks its choices against. */
     follow(offered: Offered) {
         this.offered = offered;
     }
@@ -163,7 +158,6 @@ export class Act {
         await this.send('press');
     }
 
-    /** Yes to the question on the card. */
     async yes() {
         const says = this.view.says;
         if (says?.kind !== 'question') return;
@@ -265,7 +259,6 @@ export class Act {
         this.take(outcome, why === 'press');
     }
 
-    /** Locks the card when the answer to a save is missing, and opens it when it is known what was saved. */
     private lock(outcome: Outcome, isSave: boolean) {
         const isLocked = this.view.isLocked ? !isAfterTheReceipt(outcome, isSave) : outcome.answer === 'none';
         const canLeave = isLocked && (this.view.canLeave || (this.view.isLocked && isSave));
@@ -371,7 +364,6 @@ export class Act {
         else phoneStorage.remove(keepAs);
     }
 
-    /** The cards of this kind on the phone, the oldest first. */
     private keys(): string[] {
         const { keepAs } = this.options;
         return (keepAs && phoneStorage.get<string[]>(keepAs)) || [];
@@ -383,7 +375,6 @@ export class Act {
     }
 }
 
-/** The blanks without a choice that the page does not offer any more. */
 function withoutGone(blanks: Blanks, { choices }: Offered): Blanks {
     const now = { ...blanks };
     for (const [name, ids] of Object.entries(choices?.(now) ?? {})) {
@@ -460,12 +451,10 @@ export interface Card {
     act: Act;
 }
 
-/** How the names of everything start that the phone keeps of the cards of a person. */
 export function cardsOf(userId: string | undefined): string {
     return `books.act.1:${userId}:`;
 }
 
-/** The card of an action. The phone keeps it for this person in this business. */
 export function useCard(action: string, { blanks, filledFrom }: Filling, offered: Offered): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? '';
@@ -481,7 +470,6 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
     return card;
 }
 
-/** The Undo of the save with this receipt. */
 export function useUndo(receiptId: string): Card {
     const { workspace } = usePage<SharedProps>().props;
     return useAct({

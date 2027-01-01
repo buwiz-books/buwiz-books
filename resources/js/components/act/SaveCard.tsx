@@ -18,7 +18,6 @@ export const CARD =
 
 export type Loaded = 'loaded' | 'none' | 'signed_out';
 
-/** One load at a time. `load` says whether it loaded. */
 export function useLoad(load: () => Promise<Loaded>) {
     const [state, setState] = useState<Loaded | 'loading'>('loaded');
     const start = async () => {
@@ -30,7 +29,6 @@ export function useLoad(load: () => Promise<Loaded>) {
     return { isLoading: state === 'loading', failure, start, forget: () => setState('loaded') };
 }
 
-/** The blanks, what the door says about them, and one big Save. */
 export function SaveCard({
     card,
     title,
@@ -40,7 +38,6 @@ export function SaveCard({
 }: {
     card: Card;
     title: string;
-    /** What a new card is filled with. */
     empty: Filling;
     /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
     onLoadAgain?: () => Promise<Loaded>;
@@ -104,7 +101,6 @@ export function SaveCard({
     );
 }
 
-/** The way out of a locked card. */
 function LeaveCard({ onLeave }: { onLeave: () => void }) {
     const { t } = useTexts();
     const [isAsking, setIsAsking] = useState(false);

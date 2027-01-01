@@ -42,7 +42,6 @@ export function useFocusBack() {
     };
 }
 
-/** A question of the door, with its two answers. */
 export function QuestionCard({ card, question, onNo }: { card: Card; question: Question; onNo: () => void }) {
     const { t, said } = useTexts();
     const yes = () => {
@@ -67,7 +66,6 @@ export function QuestionCard({ card, question, onNo }: { card: Card; question: Q
     );
 }
 
-/** What the card says, in one line. */
 function Line({ words }: { words: string }) {
     return (
         <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
@@ -130,7 +128,6 @@ export function Note({
     );
 }
 
-/** What the card says when the page did not get its newest values. */
 export function NotLoaded({ failure, isKept = false }: { failure: 'none' | 'signed_out'; isKept?: boolean }) {
     const { t } = useTexts();
     if (failure === 'signed_out') return <Note says={{ kind: 'signed_out' }} isKept={isKept} />;
