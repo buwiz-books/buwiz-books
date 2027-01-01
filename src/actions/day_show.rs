@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cost_words::CostAccount;
-use super::day_close::{DayClose, DebtLine, MoneyInLine, NotPaidLine, OLD_DEBT, PaidLine, START, WhyIn, sales_account};
-use super::day_sum::Role;
+use super::day_close::{DayClose, DebtLine, MoneyInLine, NotPaidLine, PaidLine, WhyIn, sales_account};
 use super::evening::{self, Person};
 use super::kinds::{Blanks, Who};
 use super::receipts::Receipt;
@@ -123,16 +122,15 @@ struct CostRow {
     place_id: Uuid,
 }
 
-/// A line of an entry that stands for the day, or for a debt from before that it wrote down.
+/// One of the two accounts of a debt from before, by the entry of its own row.
 #[derive(db::FromRow)]
-struct StandingLine {
-    part: String,
-    account_id: Uuid,
+struct DebtAccount {
+    person_id: Uuid,
+    /// What the person owes, and not the capital of the owner against it.
+    is_owed: bool,
+    id: Uuid,
     account_number: String,
-    account: String,
-    person_id: Option<Uuid>,
-    amount: Decimal,
-    is_of_a_place: bool,
+    name: String,
 }
 
 /// A saved day as its rows have it now.
@@ -158,7 +156,11 @@ pub(super) struct SavedEvening {
     places: BTreeMap<Uuid, String>,
     /// The places that the day has already.
     pub places_of_the_day: BTreeSet<Uuid>,
-    standing: Vec<StandingLine>,
+    /// The account of each row that does not hold it itself.
+    accounts: BTreeMap<Uuid, CostAccount>,
+    accounts_of_debts: Vec<(Uuid, bool, CostAccount)>,
+    start_row: Option<Uuid>,
+    took_row: Option<Uuid>,
 }
 
 impl SavedEvening {
@@ -219,6 +221,7 @@ impl SavedEvening {
         shop.box_place_id = moved_to.or(shop.box_place_id);
 
         let wallet_in = said_for_places(&receipt)?;
+        let accounts = accounts_of_rows(workspace_id, &receipt).await?;
         let of_why = |wanted: &'static str| money.iter().filter(move |(_, why, ..)| why == wanted);
         let has_its_own_number = |place_id: &Uuid| {
             shop.drawer_place_id == Some(*place_id) || wallet_in.iter().any(|(said, _)| said == place_id)
@@ -234,6 +237,7 @@ impl SavedEvening {
                     person: Who::Known((*person_id)?),
                     amount: amount.clone(),
                     place: Some(*place_id),
+                    account: accounts.get(id).cloned(),
                 })
             })
             .collect();
@@ -245,10 +249,12 @@ impl SavedEvening {
                     why: WhyIn::of(why, person_id.map(Who::Known))?,
                     amount: amount.clone(),
                     place: Some(*place_id),
+                    account: accounts.get(id).cloned(),
                 })
             })
             .collect();
         let i_took: Decimal = of_why("owner_took").map(|(_, _, _, amount, ..)| amount).sum();
+        let [start_row, took_row] = ["start", "owner_took"].map(|why| of_why(why).map(|(id, ..)| *id).next());
         let first_number = of_why("start").map(|(_, _, _, amount, ..)| amount.clone()).next();
 
         let (mut paid_out, mut earlier) = (Vec::new(), Vec::new());
@@ -283,30 +289,29 @@ impl SavedEvening {
                 });
             }
         }
-        let standing: Vec<StandingLine> = db::query!(
-            "SELECT source.part, a.id AS account_id, a.account_number, a.name AS account, l.party_id AS person_id,
-                    l.debit - l.credit AS amount,
-                    EXISTS (
-                        SELECT 1 FROM financial_accounts p
-                        WHERE p.workspace_id = a.workspace_id AND p.account_id = a.id
-                    ) AS is_of_a_place
-             FROM entry_sources source
+        let debt_accounts: Vec<DebtAccount> = db::query!(
+            "SELECT s.person_id, l.party_id IS NOT NULL AS is_owed, a.id, a.account_number, a.name
+             FROM sales s
+             JOIN entry_sources source
+                 ON source.workspace_id = s.workspace_id AND source.record_type = 'sale' AND source.record_id = s.id
+                 AND NOT source.takes_back
              JOIN journal_headers h ON h.workspace_id = source.workspace_id AND h.id = source.journal_id
              JOIN journal_lines l ON l.workspace_id = h.workspace_id AND l.journal_header_id = h.id
              JOIN accounts a ON a.workspace_id = l.workspace_id AND a.id = l.account_id
-             WHERE source.workspace_id = {workspace_id} AND NOT source.takes_back AND h.reversed_by_journal_id IS NULL
-               AND (
-                   (source.record_type = 'shop_day' AND source.record_id = {day_id})
-                   OR (source.record_type = 'sale' AND source.record_id IN (
-                       SELECT id FROM sales
-                       WHERE workspace_id = {workspace_id} AND shop_day_id = {day_id} AND kind = 'old_debt'
-                         AND state = 'counted'
-                   ))
-               )
-             ORDER BY source.record_type DESC, source.version, source.part, h.id, l.line_number"
+             WHERE s.workspace_id = {workspace_id} AND s.shop_day_id = {day_id} AND s.kind = 'old_debt'
+               AND s.state = 'counted' AND h.reversed_by_journal_id IS NULL"
         )
         .select_as()
         .await?;
+        let accounts_of_debts = debt_accounts.into_iter().map(|found| {
+            let account = CostAccount {
+                id: found.id,
+                account_number: found.account_number,
+                name: found.name,
+            };
+            (found.person_id, found.is_owed, account)
+        });
+        let accounts_of_debts = accounts_of_debts.collect();
         let places_of_the_day = money.iter().map(|(.., place_id, _)| *place_id);
         let places_of_the_day = places_of_the_day
             .chain(wallet_in.iter().map(|(place_id, _)| *place_id))
@@ -331,6 +336,7 @@ impl SavedEvening {
                     line: Some(id),
                     person: Who::Known(person_id),
                     amount,
+                    account: accounts.get(&id).cloned(),
                 })
                 .collect(),
             old_debts_paid,
@@ -358,7 +364,10 @@ impl SavedEvening {
             vat_class,
             places: places.into_iter().collect(),
             places_of_the_day,
-            standing,
+            accounts,
+            accounts_of_debts,
+            start_row,
+            took_row,
         })
     }
 
@@ -372,49 +381,29 @@ impl SavedEvening {
         })
     }
 
-    /// Every account in the entries of the day.
-    pub fn accounts(&self) -> Vec<Uuid> {
-        self.standing.iter().map(|line| line.account_id).collect()
+    /// The account against the first number that a typed morning gave.
+    pub fn start_account(&self) -> Option<CostAccount> {
+        self.accounts.get(&self.start_row?).cloned()
     }
 
-    /// The account that the day used for this, when the entries say it and not a place, the shop or a cost.
-    ///
-    /// Decided: a day that is posted again keeps the accounts that it had, also when a mapping points at another one by
-    /// now, so that only the numbers change. The price is that a new mapping counts from the next day that is closed.
-    pub fn account_of(&self, role: &Role) -> Option<CostAccount> {
-        let of_parts = |parts: &[&str], is_it: &dyn Fn(&StandingLine) -> bool| {
-            let mut lines = self.standing.iter();
-            lines.find(|line| parts.contains(&line.part.as_str()) && !line.is_of_a_place && is_it(line))
-        };
-        let of_person = |wanted: &dyn Fn(&WhyIn) -> bool| {
-            let money = self.told.money_in_no_sale.iter().filter(|money| wanted(&money.why));
-            let people: BTreeSet<Uuid> = money.clone().filter_map(|money| known(money.why.person()?)).collect();
-            people.into_iter().find_map(|person_id| {
-                let of_this = money
-                    .clone()
-                    .filter(|money| money.why.person() == Some(&Who::Known(person_id)));
-                let amount: Decimal = of_this.map(|money| &money.amount).sum();
-                of_parts(&["other_in"], &|line| {
-                    line.person_id == Some(person_id) && line.amount == -&amount
-                })
-            })
-        };
-        let line = match role {
-            Role::Owes(_) => of_parts(&["sales", "old_debts", OLD_DEBT], &|line| line.person_id.is_some()),
-            Role::OwnerTook => of_parts(&["owner"], &|_| true),
-            Role::OwnerPut => of_parts(&["other_in", START, OLD_DEBT], &|line| line.person_id.is_none()),
-            Role::Gap => of_parts(&["sales"], &|line| {
-                line.person_id.is_none() && line.account_id != self.income_account_id
-            }),
-            Role::Deposit(_) => of_person(&|why| matches!(why, WhyIn::Deposit(_))),
-            Role::Borrowed(_) => of_person(&|why| matches!(why, WhyIn::Borrowed(_))),
-            Role::Place(_) | Role::Sales | Role::Cost(_) => None,
-        }?;
-        Some(CostAccount {
-            id: line.account_id,
-            account_number: line.account_number.clone(),
-            name: line.account.clone(),
-        })
+    pub fn took_account(&self) -> Option<CostAccount> {
+        self.accounts.get(&self.took_row?).cloned()
+    }
+
+    pub fn gap_account(&self) -> Option<CostAccount> {
+        self.accounts.get(&self.row.id).cloned()
+    }
+
+    /// An account of the debt from before of this person. A day has one such debt for a person at most.
+    pub fn account_of_debt(&self, person_id: Uuid, is_owed: bool) -> Option<&CostAccount> {
+        let mut accounts = self.accounts_of_debts.iter();
+        accounts
+            .find(|(person, owed, _)| *person == person_id && *owed == is_owed)
+            .map(|(.., account)| account)
+    }
+
+    pub fn accounts_of_debts(&self) -> Vec<Uuid> {
+        self.accounts_of_debts.iter().map(|(.., account)| account.id).collect()
     }
 
     /// Whether the day wrote down this debt from before.
@@ -576,6 +565,32 @@ fn said_for_places(receipt: &Receipt) -> laravel::Result<Vec<(Uuid, Decimal)>> {
     };
     let said: Vec<Said> = serde_json::from_value(said)?;
     Ok(said.into_iter().map(|said| (said.place, said.amount)).collect())
+}
+
+/// The accounts that the receipt of the day names for its rows.
+async fn accounts_of_rows(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<BTreeMap<Uuid, CostAccount>> {
+    #[derive(Deserialize)]
+    struct AccountOfRow {
+        row: Uuid,
+        account: Uuid,
+    }
+    let Some(named) = receipt.records[0].get("accounts") else {
+        return Ok(BTreeMap::new());
+    };
+    let named: Vec<AccountOfRow> = serde_json::from_value(named.clone())?;
+    let ids: Vec<String> = named.iter().map(|named| named.account.to_string()).collect();
+    let ids = ids.join(",");
+    let accounts: Vec<CostAccount> = db::query!(
+        "SELECT id, account_number, name FROM accounts
+         WHERE workspace_id = {workspace_id} AND id = ANY(string_to_array({ids}, ',')::uuid[])"
+    )
+    .select_as()
+    .await?;
+    let of_row = |named: &AccountOfRow| {
+        let account = accounts.iter().find(|account| account.id == named.account)?;
+        Some((named.row, account.clone()))
+    };
+    Ok(named.iter().filter_map(of_row).collect())
 }
 
 /// Every cost of the day that counts, with the place that paid it.

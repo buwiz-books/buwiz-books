@@ -133,6 +133,7 @@ impl Business {
         let look = look.json();
         body["save"] = json!(true);
         body["seen_hash"] = look["seen_hash"].clone();
+        let (blanks, before) = (body["blanks"].clone(), self.parts().await);
         let saved = self.knock(&self.owner, body).await;
         saved.assert_status(200);
         let saved = saved.json();
@@ -141,10 +142,74 @@ impl Business {
             if let Some("day.fix" | "day.rest" | "undo") = saved["receipt"]["action"].as_str() {
                 self.assert_the_card_was_true(&look, &saved).await;
             }
+            if saved["receipt"]["action"] == "day.fix" {
+                self.assert_other_parts_stay(&blanks, &before, &saved).await;
+            }
         } else {
             assert_eq!(saved, look);
         }
         saved
+    }
+
+    /// What each account holds in each part of the cards, for each person.
+    async fn parts(&self) -> Vec<(String, String, String, Decimal)> {
+        let id = self.id;
+        db::query!(
+            "SELECT s.part, a.account_number, COALESCE(l.party_id::text, ''), SUM(l.debit - l.credit)
+             FROM entry_sources s
+             JOIN journal_lines l ON l.journal_header_id = s.journal_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.workspace_id = {id}
+             GROUP BY 1, 2, 3
+             HAVING SUM(l.debit - l.credit) <> 0
+             ORDER BY 1, 2, 3"
+        )
+        .select_as()
+        .await
+        .expect("the parts")
+    }
+
+    /// A part that a fix did not name holds what it held before, account by account, and the fix posts nothing for it. The
+    /// sales follow every change.
+    async fn assert_other_parts_stay(
+        &self,
+        blanks: &Value,
+        before: &[(String, String, String, Decimal)],
+        saved: &Value,
+    ) {
+        let mut may_change = vec!["sales"];
+        for (blank, parts) in [
+            ("drawer_now", &["to_box"][..]),
+            ("stays_for_tomorrow", &["to_box"]),
+            ("sale_after", &["to_box"]),
+            ("i_took", &["owner"]),
+            ("wallet_in", &["paid_into"]),
+            ("paid_out", &["costs", "cost"]),
+            ("old_debts_paid", &["old_debts", "old_debt", "paid_into"]),
+            ("money_in_no_sale", &["other_in"]),
+        ] {
+            if blanks[blank]
+                .as_array()
+                .map_or(!blanks[blank].is_null(), |lines| !lines.is_empty())
+            {
+                may_change.extend(parts);
+            }
+        }
+        let others = |parts: &[(String, String, String, Decimal)]| {
+            let mut parts = parts.to_vec();
+            parts.retain(|(part, ..)| !may_change.contains(&part.as_str()));
+            parts
+        };
+        assert_eq!(others(&self.parts().await), others(before), "{blanks}");
+        let receipt = id_of(&saved["receipt"]["id"]);
+        let posted: Vec<String> = db::query!("SELECT DISTINCT part FROM entry_sources WHERE receipt_id = {receipt}")
+            .select_as()
+            .await
+            .expect("the parts of the receipt");
+        assert!(
+            posted.iter().all(|part| may_change.contains(&part.as_str())),
+            "{blanks}: {posted:?}"
+        );
     }
 
     /// The card had every line that the save posted, with the same account, amount and days, and no other line.

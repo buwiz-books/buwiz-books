@@ -80,6 +80,8 @@ pub(super) struct NotPaidLine {
     pub line: Option<Uuid>,
     pub person: Who,
     pub amount: Decimal,
+    /// The account that the line has already. Without one it takes the account of today.
+    pub account: Option<CostAccount>,
 }
 
 #[derive(Clone)]
@@ -88,6 +90,8 @@ pub(super) struct DebtLine {
     pub person: Who,
     pub amount: Decimal,
     pub place: Option<Uuid>,
+    /// The account that the line has already. Without one it takes the account of today.
+    pub account: Option<CostAccount>,
 }
 
 #[derive(Clone)]
@@ -96,6 +100,8 @@ pub(super) struct MoneyInLine {
     pub why: WhyIn,
     pub amount: Decimal,
     pub place: Option<Uuid>,
+    /// The account that the line has already. Without one it takes the account of today.
+    pub account: Option<CostAccount>,
 }
 
 /// Why money came in that is no sale. A deposit and a loan have a person, and the owner needs none.
@@ -158,6 +164,7 @@ impl Work for DayClose {
                     why: WhyIn::of(&line.words("why").expect("a needed blank"), line.who("person"))?,
                     amount: amount_of(line),
                     place: line.id("place"),
+                    account: None,
                 })
             })
             .collect();
@@ -204,6 +211,7 @@ impl Work for DayClose {
                     line: None,
                     person: person(line),
                     amount: amount_of(line),
+                    account: None,
                 })
                 .collect(),
             old_debts_paid: old_debts_paid
@@ -212,6 +220,7 @@ impl Work for DayClose {
                     person: person(line),
                     amount: amount_of(line),
                     place: line.id("place"),
+                    account: None,
                 })
                 .collect(),
             i_took: blanks.money("i_took"),
@@ -399,20 +408,29 @@ impl DayClose {
         let accounts = Accounts {
             workspace_id,
             places: &places,
-            costs: &told.costs,
+            told: &told,
             income: &income,
-            saved: again.map(|again| again.saved),
         };
-        let mut lines = first_number_lines(&accounts, first_number.as_ref()).await?;
-        lines.extend(evening_lines(&accounts, &sum, &people).await?);
-        lines.extend(old_debt_lines(&accounts, &owed_from_before, &debt_day, self.day).await?);
+        let single = match again {
+            Some(Again { saved, .. }) => SingleLines {
+                start: Booked::with(saved.start_account()),
+                took: Booked::with(saved.took_account()),
+                gap: Booked::with(saved.gap_account()),
+            },
+            None => SingleLines::default(),
+        };
+        let mut lines = first_number_lines(&accounts, first_number.as_ref(), &single.start).await?;
+        lines.extend(evening_lines(&accounts, &sum, &people, &single).await?);
+        let saved = again.map(|again| again.saved);
+        lines.extend(old_debt_lines(&accounts, &owed_from_before, &debt_day, self.day, saved).await?);
         Ok(DayPlan {
             open_days_before: match self.day.yesterday() {
                 Ok(yesterday) => missing_days(workspace_id, &shop, FIRST_DAY, yesterday).await?,
                 Err(_) => Vec::new(),
             },
             replaces_total: again.map(|again| again.saved.total_id),
-            kept_accounts: again.map(|again| again.saved.accounts()).unwrap_or_default(),
+            kept_accounts: again.map(|again| again.saved.accounts_of_debts()).unwrap_or_default(),
+            single,
             kept_debts: kept_debts.into_iter().cloned().collect(),
             day: self.day,
             said_total: self.said_total,
@@ -445,6 +463,39 @@ struct Told {
     old_debts: Vec<PlannedDebt>,
 }
 
+/// The row that a line gets, and the account that it has from the row before it.
+struct Booked {
+    row: Uuid,
+    account: Option<CostAccount>,
+}
+
+impl Booked {
+    fn with(account: Option<CostAccount>) -> Self {
+        Self {
+            row: str::uuid(),
+            account,
+        }
+    }
+}
+
+/// The lines that an evening has once at most. The row of the gap is the day itself.
+struct SingleLines {
+    start: Booked,
+    took: Booked,
+    gap: Booked,
+}
+
+impl Default for SingleLines {
+    fn default() -> Self {
+        let new = || Booked::with(None);
+        Self {
+            start: new(),
+            took: new(),
+            gap: new(),
+        }
+    }
+}
+
 /// The day on which the old debts of a closing begin, and the date of their entries.
 pub(super) struct DebtDay {
     pub first_day: Date,
@@ -474,23 +525,23 @@ impl DebtDay {
 struct Accounts<'a> {
     workspace_id: Uuid,
     places: &'a Places,
-    costs: &'a [PlannedCost],
+    told: &'a Told,
     income: &'a Account,
-    /// The day that is posted again. What it used already stays.
-    saved: Option<&'a SavedEvening>,
 }
 
 impl Accounts<'_> {
-    async fn of(&self, role: &Role) -> laravel::Result<LineAccount> {
+    /// Decided: a line that stands keeps its account, also when a mapping points at another one by now, and a line that is
+    /// added takes the account of today. The price is that one day can have two accounts for the same thing.
+    async fn of(&self, role: &Role, kept: Option<&CostAccount>) -> laravel::Result<LineAccount> {
         let workspace_id = self.workspace_id;
-        if let Some(account) = self.saved.and_then(|saved| saved.account_of(role)) {
-            return Ok(LineAccount::Known(account));
+        if let Some(account) = kept {
+            return Ok(LineAccount::Known(account.clone()));
         }
         match role {
             Role::Place(key) => self.places.account(key).await,
             Role::Owes(_) => LineAccount::mapped(workspace_id, "accounts_receivable").await,
             Role::Sales => Ok(LineAccount::Known(self.income.clone().into())),
-            Role::Cost(position) => Ok(LineAccount::Known(self.costs[*position].account.clone())),
+            Role::Cost(position) => Ok(LineAccount::Known(self.told.costs[*position].account.clone())),
             Role::OwnerTook => LineAccount::mapped(workspace_id, "owner_draw").await,
             Role::OwnerPut => LineAccount::mapped(workspace_id, "owner_equity").await,
             Role::Deposit(_) => LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await,
@@ -501,36 +552,69 @@ impl Accounts<'_> {
 }
 
 /// The entry of a morning that was typed: the first number of the drawer, against Owner's Capital.
-async fn first_number_lines(accounts: &Accounts<'_>, first_number: Option<&Decimal>) -> laravel::Result<Vec<DayLine>> {
+async fn first_number_lines(
+    accounts: &Accounts<'_>,
+    first_number: Option<&Decimal>,
+    start: &Booked,
+) -> laravel::Result<Vec<DayLine>> {
     let Some(amount) = first_number else {
         return Ok(Vec::new());
     };
-    let line = |account, amount| DayLine {
+    let line = |account, row, amount| DayLine {
         part: START,
         account,
+        row,
         person: None,
         amount,
         on_another_day: None,
     };
     Ok(vec![
-        line(accounts.of(&Role::Place(DRAWER.into())).await?, amount.clone()),
-        line(accounts.of(&Role::OwnerPut).await?, -amount),
+        line(
+            accounts.of(&Role::Place(DRAWER.into()), None).await?,
+            None,
+            amount.clone(),
+        ),
+        line(
+            accounts.of(&Role::OwnerPut, start.account.as_ref()).await?,
+            Some(start.row),
+            -amount,
+        ),
     ])
 }
 
 /// The lines of the sum, each with the account and the person of its role.
-async fn evening_lines(accounts: &Accounts<'_>, sum: &Sum, people: &People) -> laravel::Result<Vec<DayLine>> {
+async fn evening_lines(
+    accounts: &Accounts<'_>,
+    sum: &Sum,
+    people: &People,
+    single: &SingleLines,
+) -> laravel::Result<Vec<DayLine>> {
+    let told = accounts.told;
+    // The sum gives the lines of each list in its order.
+    let mut not_paid = told.not_paid.iter().map(|sale| &sale.booked);
+    let mut old_debts = told.old_debts.iter().map(|debt| &debt.booked);
+    let mut other_in = told.other_in.iter().map(|money| &money.booked);
     let mut lines = Vec::new();
     for part in &sum.parts {
         for line in &part.lines {
             let person = match &line.role {
-                Role::Cost(position) => accounts.costs[*position].person.clone(),
+                Role::Cost(position) => told.costs[*position].person.clone(),
                 Role::Owes(id) | Role::Deposit(id) | Role::Borrowed(id) => Some(people.with_id(id)?),
                 Role::Place(_) | Role::Sales | Role::OwnerTook | Role::OwnerPut | Role::Gap => None,
             };
+            let booked = match &line.role {
+                Role::Owes(_) if part.name == "sales" => not_paid.next(),
+                Role::Owes(_) => old_debts.next(),
+                Role::OwnerPut | Role::Deposit(_) | Role::Borrowed(_) => other_in.next(),
+                Role::OwnerTook => Some(&single.took),
+                Role::Gap => Some(&single.gap),
+                Role::Place(_) | Role::Sales | Role::Cost(_) => None,
+            };
+            let kept = booked.and_then(|booked| booked.account.as_ref());
             lines.push(DayLine {
                 part: part.name,
-                account: accounts.of(&line.role).await?,
+                account: accounts.of(&line.role, kept).await?,
+                row: booked.map(|booked| booked.row),
                 person,
                 amount: line.amount.clone(),
                 on_another_day: None,
@@ -540,24 +624,28 @@ async fn evening_lines(accounts: &Accounts<'_>, sum: &Sum, people: &People) -> l
     Ok(lines)
 }
 
-/// Two lines for each debt from before, in the order of the debts.
+/// Two lines for each debt from before, in the order of the debts. A debt that is written again keeps its accounts.
 async fn old_debt_lines(
     accounts: &Accounts<'_>,
     owed_from_before: &[(Person, Decimal)],
     debt_day: &DebtDay,
     day: Date,
+    saved: Option<&SavedEvening>,
 ) -> laravel::Result<Vec<DayLine>> {
     let &DebtDay { first_day, entry_day } = debt_day;
     let tax_day = (entry_day != first_day).then_some(first_day);
     let mut lines = Vec::new();
     for (person, amount) in owed_from_before {
+        let person_id = person.id;
         for (role, person, amount) in [
             (Role::Owes(person.id.to_string()), Some(person.clone()), amount.clone()),
             (Role::OwnerPut, None, -amount),
         ] {
+            let kept = saved.and_then(|saved| saved.account_of_debt(person_id, person.is_some()));
             lines.push(DayLine {
                 part: OLD_DEBT,
-                account: accounts.of(&role).await?,
+                account: accounts.of(&role, kept).await?,
+                row: None,
                 person,
                 amount,
                 on_another_day: (first_day != day).then_some((entry_day, tax_day)),
@@ -703,12 +791,14 @@ impl PlannedCost {
 
 struct PlannedNotPaid {
     line: Option<Uuid>,
+    booked: Booked,
     person: Person,
     amount: Decimal,
 }
 
 struct PlannedDebt {
     line: Option<Uuid>,
+    booked: Booked,
     person: Person,
     amount: Decimal,
     place: String,
@@ -726,6 +816,7 @@ impl PlannedDebt {
 
 struct PlannedMoneyIn {
     line: Option<Uuid>,
+    booked: Booked,
     why: MoneyIn,
     amount: Decimal,
     person: Option<Person>,
@@ -832,6 +923,7 @@ impl DayClose {
         for line in &self.not_paid {
             not_paid.push(PlannedNotPaid {
                 line: line.line,
+                booked: Booked::with(line.account.clone()),
                 person: people.find(&line.person)?,
                 amount: line.amount.clone(),
             });
@@ -842,6 +934,7 @@ impl DayClose {
             let key = person.as_ref().map(|person| person.id.to_string()).unwrap_or_default();
             other_in.push(PlannedMoneyIn {
                 line: line.line,
+                booked: Booked::with(line.account.clone()),
                 why: match line.why {
                     WhyIn::OwnerPut => MoneyIn::OwnerPut,
                     WhyIn::Deposit(_) => MoneyIn::Deposit { person: key },
@@ -856,6 +949,7 @@ impl DayClose {
         for line in &self.old_debts_paid {
             old_debts.push(PlannedDebt {
                 line: line.line,
+                booked: Booked::with(line.account.clone()),
                 person: people.find(&line.person)?,
                 amount: line.amount.clone(),
                 place: places.for_money_in("old_debts_paid", line.place).await?,
@@ -1236,6 +1330,8 @@ async fn known_morning(
 struct DayLine {
     part: &'static str,
     account: LineAccount,
+    /// The row that says what this line is, when the row does not hold its account.
+    row: Option<Uuid>,
     person: Option<Person>,
     amount: Decimal,
     /// The date and the tax day of its entry, when that is not written on the day that is closed.
@@ -1273,7 +1369,9 @@ pub(crate) struct DayPlan {
     gap_answer: Option<String>,
     open_days_before: Vec<Date>,
     lines: Vec<DayLine>,
-    /// The accounts that the day has already.
+    /// The lines that come once at most.
+    single: SingleLines,
+    /// The accounts of the debts from before that the day has already.
     kept_accounts: Vec<Uuid>,
     /// The total that a fix writes again.
     replaces_total: Option<Uuid>,
@@ -1323,6 +1421,7 @@ pub(super) fn debt_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
 
 /// Money that moved, for one row.
 struct Moved<'a> {
+    id: Uuid,
     place: &'a str,
     direction: &'static str,
     amount: &'a Decimal,
@@ -1336,6 +1435,7 @@ struct Moved<'a> {
 impl<'a> Moved<'a> {
     fn into(place: &'a str, amount: &'a Decimal, why: &'static str) -> Self {
         Self {
+            id: str::uuid(),
             place,
             direction: "in",
             amount,
@@ -1380,6 +1480,7 @@ impl DayPlan {
             receipt_id,
         } = save;
         let Moved {
+            id,
             place,
             direction,
             amount,
@@ -1389,8 +1490,7 @@ impl DayPlan {
             cost_id,
             sale_id,
         } = moved;
-        let (id, place_id, shop_id, shop_day_id, date) =
-            (str::uuid(), self.places.get(place)?.id, self.shop.id, day.id, self.day);
+        let (place_id, shop_id, shop_day_id, date) = (self.places.get(place)?.id, self.shop.id, day.id, self.day);
         db::query!(
             "INSERT INTO money_lines (
                  id, workspace_id, group_id, day, shop_id, shop_day_id, place_id, direction, amount, why, person_id,
@@ -1434,8 +1534,14 @@ impl DayPlan {
         )
         .insert()
         .await?;
-        for PlannedNotPaid { line, person, amount } in &self.told.not_paid {
-            let (id, person_id) = (str::uuid(), person.id);
+        for PlannedNotPaid {
+            line,
+            booked,
+            person,
+            amount,
+        } in &self.told.not_paid
+        {
+            let (id, person_id) = (booked.row, person.id);
             db::query!(
                 "INSERT INTO sales (
                      id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, person_id, inside_sale_id,
@@ -1525,6 +1631,7 @@ impl DayPlan {
     async fn write_money(&self, save: &Save, day: &DayRow, total_id: Uuid) -> laravel::Result<()> {
         if let Some(amount) = &self.first_number {
             let first = Moved {
+                id: self.single.start.row,
                 came_from: "start",
                 ..Moved::into(DRAWER, amount, "start")
             };
@@ -1537,10 +1644,14 @@ impl DayPlan {
             };
             self.write_money_line(save, day, sale).await?;
         }
-        self.write_money_line(save, day, Moved::out_of(DRAWER, &self.i_took, "owner_took"))
-            .await?;
+        let took = Moved {
+            id: self.single.took.row,
+            ..Moved::out_of(DRAWER, &self.i_took, "owner_took")
+        };
+        self.write_money_line(save, day, took).await?;
         for debt in &self.told.old_debts {
             let paid = Moved {
+                id: debt.booked.row,
                 person: Some(debt.person.id),
                 ..Moved::into(&debt.place, &debt.amount, "old_debt")
             };
@@ -1548,6 +1659,7 @@ impl DayPlan {
         }
         for money in &self.told.other_in {
             let came_in = Moved {
+                id: money.booked.row,
                 person: money.person.as_ref().map(|person| person.id),
                 ..Moved::into(&money.place, &money.amount, money.why())
             };
@@ -1580,6 +1692,22 @@ impl DayPlan {
         self.write_money(save, day, total_id).await?;
         self.write_day(save, day).await?;
         Ok(debts)
+    }
+
+    /// The account of each line whose row does not hold it, for the record of the day.
+    ///
+    /// Decided: the receipt says which account each row has, because two lines of one person can have the same amount in
+    /// the entry. The price is that a day without this list takes the accounts of today when it is fixed.
+    pub(super) async fn accounts_of_rows(&self, workspace_id: Uuid, day: &DayRow) -> laravel::Result<Vec<Value>> {
+        let mut accounts = Vec::new();
+        for line in &self.lines {
+            let Some(row) = line.row else {
+                continue;
+            };
+            let row = if row == self.single.gap.row { day.id } else { row };
+            accounts.push(json!({ "row": row, "account": line.account.find_or_make(workspace_id).await? }));
+        }
+        Ok(accounts)
     }
 
     /// The parts of the day for its entries.
@@ -1867,6 +1995,7 @@ impl Plan for DayPlan {
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
         let mut records = vec![json!({
             "type": "shop_day", "id": day.id, "version": day.version, "entries": entries.len(),
+            "accounts": self.accounts_of_rows(workspace_id, &day).await?,
         })];
         records.extend(self.post_debts(save, &debts).await?);
         Ok(Written {

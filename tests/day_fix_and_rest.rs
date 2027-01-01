@@ -1230,3 +1230,105 @@ async fn a_shop_without_a_drawer_is_fixed_too(app: Application) -> laravel::Resu
     }
     Ok(())
 }
+
+/// A line is found by its own row, so a deposit and borrowed money of one person with the same amount stay apart.
+#[laravel::test]
+async fn two_equal_lines_of_one_person_keep_their_accounts(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let lito = json!({ "money_in_no_sale": [
+        { "why": "deposit", "person": "Lito", "amount": "200" },
+        { "why": "borrowed", "person": "Lito", "amount": "200" },
+    ] });
+    let evening = with(jen.evening_of_the_carinderia(shop_id).await?, lito);
+    jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let (before, shown) = (accounts(&jen).await?, show(&jen, shop_id, MONDAY).await?);
+    assert_eq!(jen.balances(["20200", "20300"]).await?, [-200, -200]);
+    for number in ["20200", "20300"] {
+        let market = json!({ "paid_out": [{ "line": line(&shown, "costs", "Market"), "amount": "1,400" }] });
+        let key = format!("fix-key-{number}");
+        let fix = jen.done("day.fix", &key, of_monday(shop_id, market), json!({})).await?;
+        let parts: Vec<String> =
+            db::query!("SELECT DISTINCT part FROM entry_sources WHERE receipt_id = {fix}::text::uuid ORDER BY 1")
+                .select_as()
+                .await?;
+        assert_eq!(parts, ["costs", "sales"]);
+        assert_eq!(jen.balances(["20200", "20300"]).await?, [-200, -200]);
+        undone(&jen, &fix).await?;
+        assert_eq!(accounts(&jen).await?, before);
+        // The second round has two other accounts behind the mappings.
+        map_to_another(&jen, number, &format!("New {number}")).await?;
+    }
+    Ok(())
+}
+
+/// A line that stands keeps the account of the day, and a line that a fix adds takes the account of today.
+#[laravel::test]
+async fn an_added_line_takes_the_account_of_today(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let romy = json!({ "old_debts_paid": [{ "person": "Romy", "amount": "150" }] });
+    let monday = with(jen.evening_of_the_carinderia(shop_id).await?, romy);
+    let owed = json!({ "owed_before": { "romy": true } });
+    jen.done("day.close", "day-key-1", monday, owed).await?;
+    let tuesday = json!({
+        "shop": shop_id, "day": "2027-01-19", "drawer_now": "3,500",
+        "money_in_no_sale": [
+            { "why": "owner_put", "amount": "100" },
+            { "why": "deposit", "person": "Lito", "amount": "200" },
+        ],
+    });
+    jen.done("day.close", "day-key-2", tuesday, json!({})).await?;
+    let shown = show(&jen, shop_id, "2027-01-19").await?;
+    let lines = shown["numbers"]["money_in_no_sale"].as_array().expect("lines").clone();
+    let of_why = |why: &str| lines.iter().find(|line| line["why"] == why).expect("a line")["line"].clone();
+    for number in [CAPITAL, "20200"] {
+        let name = account_name(&jen, number).await?;
+        map_to_another(&jen, number, &format!("New {number}")).await?;
+        inactive(&jen, "accounts", &name).await?;
+    }
+    let before = accounts(&jen).await?;
+    let [capital, deposits] = jen.balances([CAPITAL, "20200"]).await?;
+    for (position, (day, money, [old_capital, new_capital, old_deposits, new_deposits])) in [
+        (MONDAY, json!({ "why": "owner_put", "amount": "200" }), [0, -200, 0, 0]),
+        (
+            "2027-01-19",
+            json!({ "line": of_why("owner_put"), "amount": "150" }),
+            [-50, 0, 0, 0],
+        ),
+        (
+            "2027-01-19",
+            json!({ "line": of_why("deposit"), "amount": "250" }),
+            [0, 0, -50, 0],
+        ),
+        (
+            "2027-01-19",
+            json!({ "why": "deposit", "person": "Lito", "amount": "70" }),
+            [0, 0, 0, -70],
+        ),
+        // It is another kind of money now.
+        (
+            "2027-01-19",
+            json!({ "line": of_why("deposit"), "why": "owner_put" }),
+            [0, -200, 200, 0],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fix-key-{position}");
+        let fix = json!({ "shop": shop_id, "day": day, "money_in_no_sale": [money] });
+        let receipt = jen.done("day.fix", &key, fix.clone(), json!({})).await?;
+        assert_eq!(
+            jen.balances([CAPITAL, "930100", "20200", "920200"]).await?,
+            [
+                capital + old_capital,
+                new_capital,
+                deposits + old_deposits,
+                new_deposits
+            ],
+            "{fix}"
+        );
+        undone(&jen, &receipt).await?;
+        assert_eq!(accounts(&jen).await?, before, "{fix}");
+    }
+    Ok(())
+}

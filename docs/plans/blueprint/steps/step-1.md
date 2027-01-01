@@ -844,7 +844,9 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | What is not active any more, or has changed | The answer |
 |---|---|
 | A place, its account, the income account, the account of a cost or a person that the saved day has already | done. A cost keeps its account while its words stay |
-| An account behind a mapping, such as what people owe us, when the mapping points at another one by now | done, with the account that the day had. The price: a new mapping counts from the next day that is closed |
+| The mapping of an account, such as what people owe us, points at another one by now | a line that stands, also a changed one: the account the day had. A line the fix adds: the account of today, as in a closing |
+| Two lines of one person with the same amount, such as a deposit of 200 and 200 borrowed | each keeps its own account. A line is found by its own row: the receipt of the day names the account of each row |
+| A day whose receipt does not name these accounts yet | a fix takes the accounts of today |
 | A place or an account that only the fix names | refused, with its name |
 | A place that holds another currency by now | refused, with its name |
 
@@ -854,7 +856,7 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 |---|---|
 | A line | the name of its account, its side, its amount, its day and its tax day |
 | Two lines for two accounts that the save makes, such as a deposit of 200 and 500 borrowed, also from one person | two lines, each under its own name |
-| A part of the day that does not change | nothing |
+| A part of the day that the fix does not name, except the sales, which follow every change | nothing. Each of its accounts holds what it held before |
 
 **What a fix writes.** The rows of the evening become replaced, and the new ones point to them. A cost with a receipt of its own, and the row of the day, stay one row with the next version. A debt from before that did not change keeps its row.
 
@@ -924,6 +926,7 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
 - `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The take-back of 3,850 and the new entry of 3,950 have entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
 - `what_a_saved_day_holds_stays_valid`: every place, account and mapping of the day is set inactive or moved. Three fixes and their Undo are done, and only the old accounts move. `what_a_fix_names_first_has_to_be_active`.
+- `two_equal_lines_of_one_person_keep_their_accounts`. `an_added_line_takes_the_account_of_today`: 200 that the owner put in goes to the new account, and 100 that becomes 150 stays in the old one.
 - `an_undo_of_a_fix_keeps_the_first_day_of_a_place`: and both steps that the answer names work. `an_undo_of_a_fix_looks_at_the_currency_of_a_place`.
 - `the_card_shows_every_line_under_its_own_account`. Every look in these tests that is ready is followed by a save that is done and posts what the card showed, account by account.
 - `a_shop_without_a_drawer_is_fixed_too`: 5,000 becomes 5,500.

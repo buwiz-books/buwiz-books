@@ -389,6 +389,7 @@ impl DayFix {
                     line: None,
                     person: person(fix),
                     amount: amount(fix),
+                    account: None,
                 })
             },
         )?;
@@ -408,6 +409,7 @@ impl DayFix {
                     person: person(fix),
                     amount: amount(fix),
                     place: fix.place,
+                    account: None,
                 })
             },
         )?;
@@ -420,6 +422,9 @@ impl DayFix {
             |line| line.line,
             |line, fix| {
                 let why = fix.why.as_deref().unwrap_or(line.why.as_str());
+                if why != line.why.as_str() {
+                    line.account = None;
+                }
                 // Money of the owner has no person, so the one of the old line goes.
                 let old_person = line.why.person().filter(|_| why != WhyIn::OwnerPut.as_str());
                 line.why = why_in(why, fix.who.as_ref().or(old_person).cloned())?;
@@ -433,6 +438,7 @@ impl DayFix {
                     why: why_in(fix.why.as_deref().expect("a needed blank"), fix.who.clone())?,
                     amount: amount(fix),
                     place: fix.place,
+                    account: None,
                 })
             },
         )?;
@@ -770,6 +776,7 @@ impl Plan for FixPlan {
         let mut records = vec![json!({
             "type": "shop_day", "id": day.id, "version": day.version, "entries": entries.len(),
             "wallet_in": self.evening.wallet_in()?,
+            "accounts": self.evening.accounts_of_rows(workspace_id, &day).await?,
         })];
         records.extend(self.evening.post_debts(save, &debts).await?);
         let removed = self
