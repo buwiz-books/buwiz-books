@@ -113,6 +113,7 @@ const SAID_BY_THE_DOOR: &[&str] = &[
     "This day is saved. Fix the day to add this cost.",
     "This cost is counted in a saved day. Fix the day to change it.",
     "This day is not saved yet, so there is nothing to fix.",
+    "Someone is changing this day. Load it again.",
     "Nothing is different. The day stays as it is saved.",
     "This line is not in the saved day any more. Look at the day again.",
     "Write each line once.",

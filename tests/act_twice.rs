@@ -552,6 +552,23 @@ async fn an_undo_waits_for_the_closing_of_the_month_and_is_asked(_app: Applicati
     .await
 }
 
+/// Waits until this many connections wait for a lock.
+async fn once_waiting(count: i64) -> laravel::Result<()> {
+    for _ in 0..1500 {
+        let waiting: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        .scalar()
+        .await?;
+        if waiting == Some(count) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 /// Two saves in the evening of January 18: the second one starts when the first one has done all but its receipt.
 async fn one_after_the_other(
     jen: &Business,
@@ -561,18 +578,7 @@ async fn one_after_the_other(
 ) -> laravel::Result<(Value, Value)> {
     third.batch(HOLD_RECEIPTS).await?;
     let second = async {
-        for _ in 0..1500 {
-            let waiting: Option<i64> = db::query!(
-                "SELECT COUNT(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            )
-            .scalar()
-            .await?;
-            if waiting == Some(1) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        once_waiting(1).await?;
         Ok::<_, laravel::Error>(jen.knock(&jen.owner, second).await.json())
     };
     let (first, second, released) = tokio::join!(
@@ -851,6 +857,66 @@ async fn a_rest_day_and_a_cost_at_the_same_moment(_app: Application) -> laravel:
                 .await?;
             assert_eq!(state.as_deref(), Some("open"), "{cost_is_first}");
             assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// A reader is held after the row of the day and before its receipt. The change is saved in between.
+#[laravel::test]
+async fn a_day_that_changes_while_it_is_read_is_shown_in_one_version(_app: Application) -> laravel::Result<()> {
+    for is_undo in [false, true] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+            let change = if is_undo {
+                jen.seen("undo", &day, undo_body(&day, json!({}))["blanks"].clone())
+                    .await
+            } else {
+                let changes = json!({ "drawer_now": "3,370", "wallet_in": jen.places(&[("10120", "800")]).await? });
+                seen_fix(&jen, "fix-key-1", shop_id, changes).await
+            };
+            let show = async || {
+                let body = json!({
+                    "action": "day.show", "version": 1, "repeat_key": "show-key-1", "save": false,
+                    "blanks": { "shop": shop_id, "day": "2027-01-18" },
+                });
+                jen.knock(&jen.owner, body).await.json()
+            };
+            let before = show().await;
+            third.batch(HOLD_RECEIPTS).await?;
+            // It waits behind the change, and the reader waits behind it.
+            let barrier = async {
+                once_waiting(1).await?;
+                let mut fourth = db::begin().await?;
+                fourth
+                    .scope(async |_| {
+                        db::query!("LOCK TABLE action_receipts IN ACCESS EXCLUSIVE MODE")
+                            .statement()
+                            .await
+                    })
+                    .await?;
+                fourth.commit().await
+            };
+            let reader = async {
+                once_waiting(2).await?;
+                Ok::<_, laravel::Error>(show().await)
+            };
+            let (changed, freed, shown, released) = tokio::join!(
+                jen.knock(&jen.owner, change),
+                barrier,
+                reader,
+                finish_once_waited_for(&mut third, 3, "")
+            );
+            released?;
+            freed?;
+            assert_eq!(changed.json()["answer"], "done");
+            let (shown, after) = (shown?, show().await);
+            assert_ne!(before, after);
+            assert!(shown == before || shown == after, "{shown}\n{before}\n{after}");
+            assert_eq!(after["state"], if is_undo { "open" } else { "saved" });
             Ok(())
         })
         .await?;

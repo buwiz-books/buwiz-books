@@ -1,5 +1,6 @@
 //! "Fix the day", "We were closed", and one day in simple numbers.
 
+use app::actions::day_show::RowKind;
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
@@ -975,7 +976,6 @@ async fn what_a_fix_names_first_has_to_be_active(app: Application) -> laravel::R
         json!({ "paid_out": [{ "what": "Rice", "amount": "60", "from": bank }] }),
     );
     let rice = of_monday(shop_id, json!({ "paid_out": [{ "what": "Rice", "amount": "60" }] }));
-    let costs_name = account_name(&jen, COSTS).await?;
     inactive(&jen, "accounts", &bank_name).await?;
     let of_account = format!("The account '10200 {bank_name}' of {bank_name} is not active. Activate it first.");
     let refused = jen.press("day.fix", "fix-key-1", from_bank.clone(), json!({})).await?;
@@ -990,10 +990,12 @@ async fn what_a_fix_names_first_has_to_be_active(app: Application) -> laravel::R
         (&refused["answer"], said(&refused)),
         (&json!("refused"), of_place.as_str())
     );
-    inactive(&jen, "accounts", &costs_name).await?;
+    // The day has ice in the account of before, and not in this one.
+    map_to_another(&jen, COSTS, "New costs").await?;
+    inactive(&jen, "accounts", "New costs").await?;
     let refused = jen.press("day.fix", "fix-key-1", rice, json!({})).await?;
     assert_eq!(refused["answer"], "refused", "{refused}");
-    assert!(said(&refused).contains(&costs_name), "{refused}");
+    assert!(said(&refused).contains("New costs"), "{refused}");
     Ok(())
 }
 
@@ -1330,5 +1332,290 @@ async fn an_added_line_takes_the_account_of_today(app: Application) -> laravel::
         undone(&jen, &receipt).await?;
         assert_eq!(accounts(&jen).await?, before, "{fix}");
     }
+    Ok(())
+}
+
+/// A row of the evening, and the two fixes that touch it.
+struct HeldRow {
+    person: Option<&'static str>,
+    /// The number of the account of its place.
+    place: Option<&'static str>,
+    /// The number of its account, or the key of its mapping.
+    account: Option<&'static str>,
+    change: Value,
+    /// A second line with the same person, place and account.
+    second: Option<Value>,
+}
+
+/// The evening with every kind of row. A typed morning stands for the first numbers of the shop.
+async fn evening_with_every_row(
+    app: &Application,
+    slug: &'static str,
+    types_the_morning: bool,
+) -> laravel::Result<(Business, Uuid)> {
+    let (jen, shop_id) = Business::before_the_start(app, slug, "The Carinderia", json!({})).await?;
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    if !types_the_morning {
+        jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+    }
+    let id = jen.id;
+    db::query!(
+        "INSERT INTO parties (id, workspace_id, name, party_type) VALUES (gen_random_uuid(), {id}, 'Ice man', 'other')"
+    )
+    .insert()
+    .await?;
+    let ice = with(
+        jen.ice(shop_id).await?,
+        json!({ "who_got_it": person_id(&jen, "Ice man").await? }),
+    );
+    jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+    let mut evening = with(
+        jen.evening_of_the_carinderia(shop_id).await?,
+        json!({
+            "paid_out": [{ "what": "Market", "amount": "1,500", "person": "Nena" }],
+            "money_in_no_sale": [
+                { "why": "deposit", "person": "Lito", "amount": "200" },
+                { "why": "borrowed", "person": "Ana", "amount": "500" },
+                { "why": "owner_put", "amount": "100" },
+            ],
+            "old_debts_paid": [{ "person": "Tess", "amount": "150" }, { "person": "Romy", "amount": "40" }],
+            "said_total": "2,700",
+        }),
+    );
+    if types_the_morning {
+        evening["drawer_start"] = json!("2,700");
+    }
+    let answers = json!({ "owed_before": { "romy": true, "tess": true }, "gap": "Nobody knows" });
+    jen.done("day.close", "day-key-1", evening, answers).await?;
+    Ok((jen, shop_id))
+}
+
+async fn person_id(jen: &Business, name: &str) -> laravel::Result<Uuid> {
+    let id = jen.id;
+    let person = db::query!("SELECT id FROM parties WHERE workspace_id = {id} AND name = {name}")
+        .scalar()
+        .await?;
+    Ok(person.expect("a person"))
+}
+
+async fn held_row(jen: &Business, shown: &Value, kind: RowKind) -> laravel::Result<HeldRow> {
+    let why = |why: &str| {
+        let mut lines = shown["numbers"]["money_in_no_sale"].as_array().expect("lines").iter();
+        lines.find(|line| line["why"] == why).expect("a line")["line"].clone()
+    };
+    let (receivable, equity) = (Some("accounts_receivable"), Some("owner_equity"));
+    Ok(match kind {
+        RowKind::Cost => HeldRow {
+            person: Some("Nena"),
+            place: Some(DRAWER),
+            account: Some(COST_OF_FOOD),
+            change: json!({ "paid_out": [{ "line": line(shown, "costs", "Market"), "amount": "1,450" }] }),
+            second: Some(json!({ "paid_out": [
+                { "what": "Market", "amount": "20", "person": person_id(jen, "Nena").await? },
+            ] })),
+        },
+        RowKind::EarlierCost => HeldRow {
+            person: Some("Ice man"),
+            place: Some(DRAWER),
+            account: Some(COSTS),
+            change: json!({ "paid_out": [{ "line": line(shown, "costs", "Ice"), "amount": "100" }] }),
+            second: Some(json!({ "paid_out": [
+                { "what": "Ice", "amount": "20", "person": person_id(jen, "Ice man").await? },
+            ] })),
+        },
+        RowKind::NotPaid => HeldRow {
+            person: Some("Dodong"),
+            place: None,
+            account: receivable,
+            change: json!({ "not_paid": [{ "line": line(shown, "not_paid", "Dodong"), "amount": "250" }] }),
+            second: Some(json!({ "not_paid": [{ "person": person_id(jen, "Dodong").await?, "amount": "20" }] })),
+        },
+        RowKind::OldDebtPaid => HeldRow {
+            person: Some("Tess"),
+            place: Some(DRAWER),
+            account: receivable,
+            change: json!({ "old_debts_paid": [{ "line": line(shown, "old_debts_paid", "Tess"), "amount": "140" }] }),
+            second: Some(json!({ "old_debts_paid": [{ "person": person_id(jen, "Tess").await?, "amount": "20" }] })),
+        },
+        RowKind::OwnerPut => HeldRow {
+            person: None,
+            place: Some(DRAWER),
+            account: equity,
+            change: json!({ "money_in_no_sale": [{ "line": why("owner_put"), "amount": "150" }] }),
+            second: Some(json!({ "money_in_no_sale": [{ "why": "owner_put", "amount": "20" }] })),
+        },
+        RowKind::Deposit => HeldRow {
+            person: Some("Lito"),
+            place: Some(DRAWER),
+            account: Some("customer_deposits"),
+            change: json!({ "money_in_no_sale": [{ "line": why("deposit"), "amount": "250" }] }),
+            second: Some(json!({ "money_in_no_sale": [
+                { "why": "deposit", "person": person_id(jen, "Lito").await?, "amount": "20" },
+            ] })),
+        },
+        RowKind::Borrowed => HeldRow {
+            person: Some("Ana"),
+            place: Some(DRAWER),
+            account: Some("borrowed"),
+            change: json!({ "money_in_no_sale": [{ "line": why("borrowed"), "amount": "450" }] }),
+            second: Some(json!({ "money_in_no_sale": [
+                { "why": "borrowed", "person": person_id(jen, "Ana").await?, "amount": "20" },
+            ] })),
+        },
+        RowKind::OwnerTook => HeldRow {
+            person: None,
+            place: Some(DRAWER),
+            account: Some("owner_draw"),
+            change: json!({ "i_took": "250" }),
+            second: None,
+        },
+        RowKind::Sale => HeldRow {
+            person: None,
+            place: Some(GCASH),
+            account: Some(SOLD),
+            change: json!({ "wallet_in": jen.places(&[(GCASH, "800")]).await? }),
+            second: None,
+        },
+        RowKind::Moved => HeldRow {
+            person: None,
+            place: Some(BOX),
+            account: None,
+            change: json!({ "stays_for_tomorrow": "2,600" }),
+            second: None,
+        },
+        RowKind::Gap => HeldRow {
+            person: None,
+            place: None,
+            account: Some("drawer_gap"),
+            change: json!({ "said_total": "2,600" }),
+            second: None,
+        },
+        RowKind::DebtFromBefore => HeldRow {
+            person: Some("Romy"),
+            place: None,
+            account: equity,
+            change: json!({ "old_debts_paid": [{ "line": line(shown, "old_debts_paid", "Romy"), "amount": "60" }] }),
+            second: Some(json!({ "old_debts_paid": [{ "person": person_id(jen, "Romy").await?, "amount": "20" }] })),
+        },
+        // No blank changes the morning, so this fix changes the count beside it.
+        RowKind::TypedMorning => HeldRow {
+            person: None,
+            place: Some(DRAWER),
+            account: equity,
+            change: json!({ "drawer_now": "3,300" }),
+            second: None,
+        },
+    })
+}
+
+/// What a saved day holds is one list, over every kind of row: the person, the place and the accounts of the row are not
+/// active any more, and a fix of the row and a second line like it are done.
+#[laravel::test]
+async fn every_row_of_a_saved_day_stays_valid(app: Application) -> laravel::Result<()> {
+    for kind in RowKind::all() {
+        let slug = format!("{kind:?}").to_lowercase().leak();
+        let (jen, shop_id) = evening_with_every_row(&app, slug, kind == RowKind::TypedMorning).await?;
+        let shown = show(&jen, shop_id, MONDAY).await?;
+        let row = held_row(&jen, &shown, kind).await?;
+        let id = jen.id;
+        if let Some(name) = row.person {
+            inactive(&jen, "parties", name).await?;
+        }
+        if let Some(number) = row.place {
+            let places = db::query!(
+                "UPDATE financial_accounts SET is_active = FALSE
+                 WHERE workspace_id = {id}
+                   AND account_id = (SELECT id FROM accounts WHERE workspace_id = {id} AND account_number = {number})"
+            )
+            .update()
+            .await?;
+            assert_eq!(places, 1, "{kind:?}");
+        }
+        for account in row.place.into_iter().chain(row.account) {
+            let accounts = db::query!(
+                "UPDATE accounts SET is_active = FALSE
+                 WHERE workspace_id = {id} AND (
+                     account_number = {account}
+                     OR id = (SELECT account_id FROM category_mappings
+                              WHERE workspace_id = {id} AND mapping_type = 'core' AND source_key = {account})
+                 )"
+            )
+            .update()
+            .await?;
+            assert_eq!(accounts, 1, "{kind:?} {account}");
+        }
+        let before = accounts(&jen).await?;
+        for (position, changes) in [Some(row.change), row.second].into_iter().flatten().enumerate() {
+            let key = format!("fix-key-{position}");
+            let answers = json!({ "gap": "Nobody knows" });
+            let fix = jen
+                .press("day.fix", &key, of_monday(shop_id, changes.clone()), answers)
+                .await?;
+            assert_eq!(fix["answer"], "done", "{kind:?} {changes}: {fix}");
+            let now = accounts(&jen).await?;
+            let numbers =
+                |accounts: &[(String, Decimal)]| accounts.iter().map(|(number, _)| number.clone()).collect::<Vec<_>>();
+            assert_eq!(numbers(&now), numbers(&before), "{kind:?} {changes}");
+            undone(&jen, fix["receipt"]["id"].as_str().expect("a receipt")).await?;
+            assert_eq!(accounts(&jen).await?, before, "{kind:?} {changes}");
+        }
+    }
+    Ok(())
+}
+
+/// Rule B of section 8 for a fix: a day that did not count the drawer lies under a later day that did.
+#[laravel::test]
+async fn a_fix_never_moves_a_drawer_under_a_later_day(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
+    let start = json!({
+        "shop": shop_id, "first_day": "2027-01-14", "places": jen.places(&[(DRAWER, "1,000"), (GCASH, "500")]).await?,
+    });
+    jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+    let thursday =
+        json!({ "shop": shop_id, "day": "2027-01-14", "drawer_now": "1,200", "stays_for_tomorrow": "1,000" });
+    jen.done("day.close", "day-key-14", thursday, json!({})).await?;
+    let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+    jen.save_shop("shop-key-2", with(shop::shop("The Carinderia"), without_a_drawer))
+        .await;
+    let gcash = jen.places(&[(GCASH, "780")]).await?;
+    let friday = json!({ "shop": shop_id, "day": "2027-01-15", "wallet_in": gcash });
+    jen.done("day.close", "day-key-15", friday, json!({})).await?;
+    let with_a_drawer = json!({ "shop": shop_id });
+    jen.save_shop("shop-key-3", with(shop::shop("The Carinderia"), with_a_drawer))
+        .await;
+    let ice_from = async |number: &str| -> laravel::Result<Value> {
+        let from = jen.place(number).await?;
+        Ok(json!({
+            "shop": shop_id, "day": "2027-01-15", "paid_out": [{ "what": "Ice", "amount": "90", "from": from }],
+        }))
+    };
+    let saturday = json!({ "shop": shop_id, "day": "2027-01-16", "drawer_now": "1,500" });
+    let later = "This changes what stays in the drawer, and later days are saved. Take the later days back first, the \
+                 last one first: 2027-01-16.";
+
+    let saved = jen.done("day.close", "day-key-16", saturday.clone(), json!({})).await?;
+    let mornings = async || -> laravel::Result<Option<Decimal>> {
+        db::query!("SELECT start_amount FROM shop_days WHERE shop_id = {shop_id} AND day = '2027-01-16'")
+            .scalar()
+            .await
+    };
+    assert_eq!(mornings().await?, Some(Decimal::from(1_000)));
+    let refused = jen
+        .press("day.fix", "fix-key-1", ice_from(DRAWER).await?, json!({}))
+        .await?;
+    assert_eq!((&refused["answer"], said(&refused)), (&json!("refused"), later));
+    let from_gcash = jen
+        .done("day.fix", "fix-key-2", ice_from(GCASH).await?, json!({}))
+        .await?;
+    undone(&jen, &from_gcash).await?;
+
+    // While no later day counted the drawer, it can pay. The Undo of that fix is under the same rule.
+    undone(&jen, &saved).await?;
+    let from_drawer = jen
+        .done("day.fix", "fix-key-3", ice_from(DRAWER).await?, json!({}))
+        .await?;
+    jen.done("day.close", "day-key-17", saturday, json!({})).await?;
+    assert_eq!(mornings().await?, Some(Decimal::from(910)));
+    assert_eq!(said(&jen.undo(&from_drawer, json!({})).await?), later);
     Ok(())
 }

@@ -191,7 +191,7 @@ impl Work for StartNumbers {
         let mut not_known_yet = Vec::new();
         let mut places = Vec::new();
         for (place_id, amount) in &self.places {
-            let place = evening::place_of(workspace_id, &shop, *place_id).await?;
+            let place = evening::place_of(workspace_id, shop.id, shop.drawer_place_id, *place_id).await?;
             evening::assert_holds_money(&place)?;
             let Some(amount) = amount else {
                 not_known_yet.push(place.name);

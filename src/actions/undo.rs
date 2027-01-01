@@ -87,11 +87,15 @@ impl Work for Undo {
             };
             lines.extend(books::planned_lines(workspace_id, &record, parts).await?);
         }
+        let lines = with_accounts(workspace_id, lines).await?;
+        if let Standing::Fix(fix) = &standing {
+            fix.assert_drawer_may_move(workspace_id, &lines).await?;
+        }
         Ok(UndoPlan {
             receipt_id: receipt.id,
             closed_through: PeriodCloseService::closed_through(workspace_id).await?,
             standing,
-            lines: with_accounts(workspace_id, lines).await?,
+            lines,
         })
     }
 }

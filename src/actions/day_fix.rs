@@ -16,14 +16,19 @@ use super::day_close::{
     Again, DayClose, DayPlan, DayRow, DebtDay, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, PaidLine, WhyIn,
     as_it_was, day_record, debt_record, saved_again, words_of,
 };
-use super::day_show::{DayNumbers, EarlierCost, SavedDebt, SavedEvening, own_drawer, stays_in};
+use super::day_show::{DayNumbers, EarlierCost, IS_CHANGING, SavedDebt, SavedEvening, own_drawer};
 use super::door::{Answer, Answers, Plan, Save, Work, Written, write_this_today};
-use super::evening::{self, People, Without, assert_nobody_paid_too_much, saved_record, version_that_counts};
+use super::evening::{
+    self, People, Without, assert_drawer_may_move, assert_nobody_paid_too_much, in_one, saved_record,
+    version_that_counts,
+};
 use super::kinds::{Blanks, NeedsBlank, Who, name_key};
 use super::receipts::Receipt;
 use super::start_numbers::{InPlace, assert_fits_the_first_day};
 use super::undo::{shown_line, with_accounts};
 use crate::accounting::PeriodCloseService;
+
+const NOT_SAVED_YET: &str = "This day is not saved yet, so there is nothing to fix.";
 
 pub(crate) struct DayFix {
     shop_id: Uuid,
@@ -204,9 +209,7 @@ impl Work for DayFix {
     async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
         match evening::saved_day(workspace_id, self.shop_id, self.day).await? {
             Some(_) => Ok(()),
-            None => Err(laravel::Error::msg(
-                "This day is not saved yet, so there is nothing to fix.",
-            )),
+            None => Err(laravel::Error::msg(NOT_SAVED_YET)),
         }
     }
 
@@ -223,10 +226,11 @@ impl Work for DayFix {
     }
 
     async fn plan(self, workspace_id: Uuid) -> laravel::Result<FixPlan> {
-        let row = evening::saved_day(workspace_id, self.shop_id, self.day)
+        let (shop_id, day) = (self.shop_id, self.day);
+        let saved = SavedEvening::now(workspace_id, shop_id, day)
             .await?
-            .ok_or_else(|| laravel::Error::msg("The row of this day is gone"))?;
-        let saved = SavedEvening::of(workspace_id, row).await?;
+            .ok_or_else(|| laravel::Error::msg(NOT_SAVED_YET))?;
+        let version = saved.row.rev;
         let mut people = People::of(workspace_id).await?;
         people.know(&saved.people_of_the_day());
         let Fixed { told, earlier, changes } = self.applied_to(workspace_id, &saved, &mut people).await?;
@@ -246,7 +250,6 @@ impl Work for DayFix {
             }
             .into());
         }
-        assert_drawer_may_move(workspace_id, self.shop_id, self.day, saved.stays(), evening.stays()).await?;
 
         let removed_debts: Vec<SavedDebt> = saved
             .debts
@@ -277,7 +280,12 @@ impl Work for DayFix {
             lines: Vec::new(),
         };
         plan.lines = plan.planned_lines(workspace_id).await?;
-        Ok(plan)
+        assert_drawer_may_move(workspace_id, shop_id, day, &plan.lines).await?;
+        // A look holds nothing, so the day can change before its entries are read.
+        match evening::saved_day(workspace_id, shop_id, day).await? {
+            Some(row) if row.rev == version => Ok(plan),
+            Some(_) | None => Err(laravel::Error::msg(IS_CHANGING)),
+        }
     }
 }
 
@@ -514,7 +522,7 @@ async fn earlier_costs(
             new.person = Some(people.find(who)?);
         }
         if name_key(&new.what) != name_key(&old.what) {
-            new.account = account_for(workspace_id, &new.what).await?;
+            new.account = account_for(workspace_id, &new.what, &saved.held().accounts).await?;
         }
         let person = |cost: &EarlierCost| cost.person.as_ref().map(|person| person.id);
         if new.what != old.what || new.amount != old.amount || person(&new) != person(old) {
@@ -526,40 +534,6 @@ async fn earlier_costs(
         earlier.push(new);
     }
     Ok((earlier, changes))
-}
-
-/// Decided: when a later day is saved, what stays in the drawer can not change, because the morning after stands on it. Any
-/// other fix is free. The price is that such a fix takes the later days back first.
-async fn assert_drawer_may_move(
-    workspace_id: Uuid,
-    shop_id: Uuid,
-    day: Date,
-    was: Option<&Decimal>,
-    will_be: Option<&Decimal>,
-) -> laravel::Result<()> {
-    if was == will_be {
-        return Ok(());
-    }
-    let later: Option<(Option<Date>, Option<Date>)> = db::query!(
-        "SELECT MIN(day), MAX(day) FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day > {day}
-           AND counted_amount IS NOT NULL"
-    )
-    .select_one_as()
-    .await?;
-    let Some((Some(next), Some(last))) = later else {
-        return Ok(());
-    };
-    let take_back = "This changes what stays in the drawer, and later days are saved.";
-    Err(match PeriodCloseService::closed_through(workspace_id).await? {
-        Some(closed) if next <= closed => laravel::Error::msg(format!(
-            "{take_back} The books are closed until {closed}. Open them first, then take the later days back, the last \
-             one first: {last}."
-        )),
-        Some(_) | None => laravel::Error::msg(format!(
-            "{take_back} Take the later days back first, the last one first: {last}."
-        )),
-    })
 }
 
 pub(crate) struct FixPlan {
@@ -593,14 +567,20 @@ impl FixPlan {
                     &cost.amount,
                 )
             });
-            let record = cost_save::record(cost.id, self.saved.row.day, &cost.what);
+            let record = Record {
+                keeps: &self.evening.kept_accounts,
+                ..cost_save::record(cost.id, self.saved.row.day, &cost.what)
+            };
             (record, old.rev + 1, parts.collect())
         })
     }
 
     async fn planned_lines(&self, workspace_id: Uuid) -> laravel::Result<Vec<(PlannedLine, CostAccount)>> {
         let words = words_of(&self.evening.shop.name);
-        let record = day_record(self.saved.row.id, self.saved.row.day, &words);
+        let record = Record {
+            keeps: &self.evening.kept_accounts,
+            ..day_record(self.saved.row.id, self.saved.row.day, &words)
+        };
         let mut lines = self.evening.planned_lines(workspace_id, &record).await?;
         let mut others = Vec::new();
         for (record, _) in self.removed_debt_records() {
@@ -770,7 +750,10 @@ impl Plan for FixPlan {
         let (earlier_costs, earlier_money) = self.write_changed_costs(save).await?;
         money_lines.extend(earlier_money);
 
-        let record = day_record(day.id, saved_row.day, &words);
+        let record = Record {
+            keeps: &self.evening.kept_accounts,
+            ..day_record(day.id, saved_row.day, &words)
+        };
         let parts = self.evening.parts(workspace_id).await?;
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
         let mut records = vec![json!({
@@ -805,8 +788,6 @@ impl Plan for FixPlan {
 struct Before {
     /// The version whose content the day had.
     version: i32,
-    counted_amount: Option<Decimal>,
-    stays_for_tomorrow: Option<Decimal>,
     replaced: Replaced,
     earlier_costs: Vec<CostBefore>,
 }
@@ -849,11 +830,6 @@ pub(super) struct StandingFix {
     debt_entry_day: Option<Date>,
 }
 
-fn in_one(ids: &[Uuid]) -> String {
-    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-    ids.join(",")
-}
-
 impl StandingFix {
     /// Decided: an Undo of a fix is allowed in closed books, other than the one of a closing, because the day stays saved.
     /// The price is the question whether to write it today.
@@ -882,8 +858,6 @@ impl StandingFix {
         .await?
         .ok_or_else(|| laravel::Error::msg("This receipt is not in this business."))?;
         let before: Before = serde_json::from_value(before)?;
-        let stays_before = before.stays_for_tomorrow.as_ref().or(before.counted_amount.as_ref());
-        assert_drawer_may_move(workspace_id, shop_id, day, stays_in(&row), stays_before).await?;
 
         let of_receipt: Vec<Uuid> = receipt
             .records
@@ -962,6 +936,14 @@ impl StandingFix {
             debts,
             debt_entry_day,
         })
+    }
+
+    pub async fn assert_drawer_may_move(
+        &self,
+        workspace_id: Uuid,
+        lines: &[(PlannedLine, CostAccount)],
+    ) -> laravel::Result<()> {
+        assert_drawer_may_move(workspace_id, self.shop_id, self.day, lines).await
     }
 
     pub fn what_day_and_currency(&self) -> (&str, Date, &str) {

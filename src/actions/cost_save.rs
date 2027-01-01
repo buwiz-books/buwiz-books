@@ -157,7 +157,7 @@ impl Work for CostSave {
         .await?
         .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
         Ok(CostPlan {
-            account: account_for(workspace_id, &self.what).await?,
+            account: account_for(workspace_id, &self.what, &[]).await?,
             cost: self,
             shop,
             place,

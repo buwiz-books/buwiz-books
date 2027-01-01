@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use super::books::{self, Part, PlannedLine, Record};
 use super::cost_words::{CostAccount, account_for};
 use super::day_rest::missing_days;
-use super::day_show::{DayNumbers, EarlierCost, Named, Numbered, PaidNumber, PlaceNumber, SavedDebt, SavedEvening};
+use super::day_show::{
+    DayNumbers, EarlierCost, Named, Numbered, PaidNumber, PlaceNumber, RowKind, SavedDebt, SavedEvening,
+};
 use super::day_sum::{
     BOX_AT_HOME, CanNotBe, DRAWER, Drawer, Evening, MoneyIn, NotPaid, OldDebt, OtherIn, PaidOut, Role, Said, Sum,
 };
@@ -129,6 +131,14 @@ impl WhyIn {
         match self {
             Self::OwnerPut => None,
             Self::Deposit(who) | Self::Borrowed(who) => Some(who),
+        }
+    }
+
+    pub fn kind(&self) -> RowKind {
+        match self {
+            Self::OwnerPut => RowKind::OwnerPut,
+            Self::Deposit(_) => RowKind::Deposit,
+            Self::Borrowed(_) => RowKind::Borrowed,
         }
     }
 
@@ -362,10 +372,9 @@ impl DayClose {
         };
         assert_has_no_vat(&income)?;
 
-        let of_the_day = again
-            .map(|again| again.saved.places_of_the_day.clone())
-            .unwrap_or_default();
-        let mut places = Places::of(workspace_id, &shop, of_the_day).await?;
+        let held = again.map(|again| again.saved.held()).unwrap_or_default();
+        let drawer_now = again.map_or(shop.drawer_place_id, |again| again.saved.drawer_now);
+        let mut places = Places::of(workspace_id, &shop, drawer_now, held.places).await?;
         if let (Some(box_id), Some(_)) = (shop.box_place_id, &self.stays_for_tomorrow) {
             places.key(box_id).await?;
         }
@@ -374,7 +383,9 @@ impl DayClose {
             saved_earlier,
             first_number,
         } = self.drawer(workspace_id, &shop, start.as_ref(), &places, again).await?;
-        let mut told = self.told(workspace_id, &shop, &mut places, &mut people).await?;
+        let mut told = self
+            .told(workspace_id, &mut places, &mut people, &held.accounts)
+            .await?;
         let (mut owed_from_before, mut paid_into) = self
             .owed_from_before(workspace_id, &mut told.old_debts, &told.said, again)
             .await?;
@@ -410,6 +421,7 @@ impl DayClose {
             places: &places,
             told: &told,
             income: &income,
+            held: &held.accounts,
         };
         let single = match again {
             Some(Again { saved, .. }) => SingleLines {
@@ -429,7 +441,7 @@ impl DayClose {
                 Err(_) => Vec::new(),
             },
             replaces_total: again.map(|again| again.saved.total_id),
-            kept_accounts: again.map(|again| again.saved.accounts_of_debts()).unwrap_or_default(),
+            kept_accounts: held.accounts,
             single,
             kept_debts: kept_debts.into_iter().cloned().collect(),
             day: self.day,
@@ -527,6 +539,8 @@ struct Accounts<'a> {
     places: &'a Places,
     told: &'a Told,
     income: &'a Account,
+    /// The accounts that the saved day has already. They stay valid when they are not active any more.
+    held: &'a [Uuid],
 }
 
 impl Accounts<'_> {
@@ -537,16 +551,23 @@ impl Accounts<'_> {
         if let Some(account) = kept {
             return Ok(LineAccount::Known(account.clone()));
         }
-        match role {
-            Role::Place(key) => self.places.account(key).await,
-            Role::Owes(_) => LineAccount::mapped(workspace_id, "accounts_receivable").await,
-            Role::Sales => Ok(LineAccount::Known(self.income.clone().into())),
-            Role::Cost(position) => Ok(LineAccount::Known(self.told.costs[*position].account.clone())),
-            Role::OwnerTook => LineAccount::mapped(workspace_id, "owner_draw").await,
-            Role::OwnerPut => LineAccount::mapped(workspace_id, "owner_equity").await,
-            Role::Deposit(_) => LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await,
-            Role::Borrowed(_) => LineAccount::when_needed(workspace_id, &BORROWED).await,
-            Role::Gap => LineAccount::mapped(workspace_id, "drawer_gap").await,
+        let (source_key, made_when_needed) = match role {
+            Role::Place(key) => return self.places.account(key).await,
+            Role::Sales => return Ok(LineAccount::Known(self.income.clone().into())),
+            Role::Cost(position) => return Ok(LineAccount::Known(self.told.costs[*position].account.clone())),
+            Role::Owes(_) => ("accounts_receivable", None),
+            Role::OwnerTook => ("owner_draw", None),
+            Role::OwnerPut => ("owner_equity", None),
+            Role::Deposit(_) => (CUSTOMER_DEPOSITS.source_key, Some(&CUSTOMER_DEPOSITS)),
+            Role::Borrowed(_) => (BORROWED.source_key, Some(&BORROWED)),
+            Role::Gap => ("drawer_gap", None),
+        };
+        if let Some(account) = LineAccount::held(workspace_id, source_key, self.held).await? {
+            return Ok(account);
+        }
+        match made_when_needed {
+            Some(wanted) => LineAccount::when_needed(workspace_id, wanted).await,
+            None => LineAccount::mapped(workspace_id, source_key).await,
         }
     }
 }
@@ -699,16 +720,24 @@ fn assert_has_no_vat(account: &Account) -> laravel::Result<()> {
 struct Places {
     workspace_id: Uuid,
     shop: Shop,
+    /// The drawer that the shop uses now, also for a day that did not count it.
+    drawer_now: Option<Uuid>,
     /// The places that the saved day has already.
     of_the_day: BTreeSet<Uuid>,
     by_key: BTreeMap<String, ShopPlace>,
 }
 
 impl Places {
-    async fn of(workspace_id: Uuid, shop: &Shop, of_the_day: BTreeSet<Uuid>) -> laravel::Result<Self> {
+    async fn of(
+        workspace_id: Uuid,
+        shop: &Shop,
+        drawer_now: Option<Uuid>,
+        of_the_day: BTreeSet<Uuid>,
+    ) -> laravel::Result<Self> {
         let mut places = Self {
             workspace_id,
             shop: shop.clone(),
+            drawer_now,
             of_the_day,
             by_key: BTreeMap::new(),
         };
@@ -730,7 +759,7 @@ impl Places {
             let place = if self.of_the_day.contains(&place_id) {
                 evening::place_as_saved(self.workspace_id, place_id).await?
             } else {
-                evening::place_of(self.workspace_id, &self.shop, place_id).await?
+                evening::place_of(self.workspace_id, self.shop.id, self.drawer_now, place_id).await?
             };
             self.by_key.insert(key.clone(), place);
         }
@@ -891,13 +920,13 @@ impl DayClose {
     async fn told(
         &self,
         workspace_id: Uuid,
-        shop: &Shop,
         places: &mut Places,
         people: &mut People,
+        held: &[Uuid],
     ) -> laravel::Result<Told> {
         let mut said = Vec::new();
         for (place_id, amount) in &self.wallet_in {
-            if Some(*place_id) == shop.drawer_place_id {
+            if [places.shop.drawer_place_id, places.drawer_now].contains(&Some(*place_id)) {
                 return Err(Answer::needs("wallet_in", "The drawer is counted. Leave it out here."));
             }
             said.push(Said {
@@ -915,7 +944,7 @@ impl DayClose {
                 from: places.key_or_drawer("paid_out", line.from).await?,
                 account: match &line.account {
                     Some(account) => account.clone(),
-                    None => account_for(workspace_id, &line.what).await?,
+                    None => account_for(workspace_id, &line.what, held).await?,
                 },
             });
         }
@@ -1371,8 +1400,8 @@ pub(crate) struct DayPlan {
     lines: Vec<DayLine>,
     /// The lines that come once at most.
     single: SingleLines,
-    /// The accounts of the debts from before that the day has already.
-    kept_accounts: Vec<Uuid>,
+    /// The accounts that the saved day has already.
+    pub(super) kept_accounts: Vec<Uuid>,
     /// The total that a fix writes again.
     replaces_total: Option<Uuid>,
     /// The debts from before that a fix leaves as they are.

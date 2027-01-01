@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::db;
+use laravel::db::DatabaseError;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::civil::Date;
@@ -16,6 +17,8 @@ use super::kinds::{Blanks, Who};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
 use crate::models::{Account, Shop, ShopDay};
+
+pub(super) const IS_CHANGING: &str = "Someone is changing this day. Load it again.";
 
 /// A person or a place. A person who is not saved yet has no ID.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -133,6 +136,73 @@ struct DebtAccount {
     name: String,
 }
 
+/// Every kind of row that a saved day can hold.
+///
+/// Decided: the first numbers of a shop are no rows of a day, because they have a receipt of their own and a fix can not
+/// change them. The price is that a place which only they name has to be active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RowKind {
+    /// A cost of the closing.
+    Cost,
+    /// A cost with a receipt of its own that the drawer paid before the closing.
+    EarlierCost,
+    NotPaid,
+    OldDebtPaid,
+    OwnerPut,
+    Deposit,
+    Borrowed,
+    OwnerTook,
+    /// The sales, with the places that they were paid into.
+    Sale,
+    /// What went from the drawer to the box.
+    Moved,
+    Gap,
+    DebtFromBefore,
+    /// A morning that was typed, as the first number of the drawer.
+    TypedMorning,
+}
+
+impl RowKind {
+    pub fn all() -> impl Iterator<Item = Self> {
+        std::iter::successors(Some(Self::Cost), |kind| match kind {
+            Self::Cost => Some(Self::EarlierCost),
+            Self::EarlierCost => Some(Self::NotPaid),
+            Self::NotPaid => Some(Self::OldDebtPaid),
+            Self::OldDebtPaid => Some(Self::OwnerPut),
+            Self::OwnerPut => Some(Self::Deposit),
+            Self::Deposit => Some(Self::Borrowed),
+            Self::Borrowed => Some(Self::OwnerTook),
+            Self::OwnerTook => Some(Self::Sale),
+            Self::Sale => Some(Self::Moved),
+            Self::Moved => Some(Self::Gap),
+            Self::Gap => Some(Self::DebtFromBefore),
+            Self::DebtFromBefore => Some(Self::TypedMorning),
+            Self::TypedMorning => None,
+        })
+    }
+}
+
+/// The people, places and accounts that the rows of a saved day have. All of them stay valid for a fix of that day.
+#[derive(Default)]
+pub(super) struct Held {
+    pub people: BTreeSet<Uuid>,
+    pub places: BTreeSet<Uuid>,
+    pub accounts: Vec<Uuid>,
+}
+
+impl Held {
+    fn add(&mut self, person: Option<Uuid>, place: Option<Uuid>, account: Option<&CostAccount>) {
+        self.people.extend(person);
+        self.places.extend(place);
+        self.accounts.extend(account.map(|account| account.id));
+    }
+}
+
+struct PlaceOfMoney {
+    name: String,
+    account_id: Uuid,
+}
+
 /// A saved day as its rows have it now.
 pub(super) struct SavedEvening {
     pub row: ShopDay,
@@ -153,9 +223,11 @@ pub(super) struct SavedEvening {
     income_account_id: Uuid,
     income_category: Option<String>,
     vat_class: Option<String>,
-    places: BTreeMap<Uuid, String>,
-    /// The places that the day has already.
-    pub places_of_the_day: BTreeSet<Uuid>,
+    places: BTreeMap<Uuid, PlaceOfMoney>,
+    /// The drawer that the shop uses now, also when the day did not count it.
+    pub drawer_now: Option<Uuid>,
+    /// The box that took the rest of the drawer.
+    moved_to: Option<Uuid>,
     /// The account of each row that does not hold it itself.
     accounts: BTreeMap<Uuid, CostAccount>,
     accounts_of_debts: Vec<(Uuid, bool, CostAccount)>,
@@ -163,8 +235,46 @@ pub(super) struct SavedEvening {
     took_row: Option<Uuid>,
 }
 
+/// Reads until the row is the same before and after, at most three times, so that everything is of one version.
+///
+/// Decided: it reads again and does not open a snapshot, because the door has read the role of the member by then, and a
+/// transaction takes its snapshot with its first read. The price is a second read of the row.
+async fn in_one_version<Row, Shown, RowNow, Reading>(
+    row_now: impl Fn() -> RowNow,
+    read: impl Fn(Row) -> Reading,
+) -> laravel::Result<Shown>
+where
+    Row: Clone + PartialEq,
+    RowNow: Future<Output = laravel::Result<Row>>,
+    Reading: Future<Output = laravel::Result<Shown>>,
+{
+    for _ in 0..3 {
+        let row = row_now().await?;
+        let shown = read(row.clone()).await;
+        // The transaction is over after an error of the database.
+        if shown.as_ref().is_err_and(|error| error.is::<DatabaseError>()) || row_now().await? == row {
+            return shown;
+        }
+    }
+    Err(laravel::Error::msg(IS_CHANGING))
+}
+
 impl SavedEvening {
-    pub async fn of(workspace_id: Uuid, row: ShopDay) -> laravel::Result<Self> {
+    /// The day as it is saved now, all of one version. Nothing when it is not saved.
+    pub async fn now(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<Self>> {
+        in_one_version(
+            move || evening::saved_day(workspace_id, shop_id, day),
+            move |row| async move {
+                match row {
+                    Some(row) => Self::of(workspace_id, row).await.map(Some),
+                    None => Ok(None),
+                }
+            },
+        )
+        .await
+    }
+
+    async fn of(workspace_id: Uuid, row: ShopDay) -> laravel::Result<Self> {
         let receipt = evening::receipt_of(workspace_id, &row)
             .await?
             .ok_or_else(|| laravel::Error::msg("The row of this day is gone"))?;
@@ -181,10 +291,13 @@ impl SavedEvening {
             db::query!("SELECT id, name FROM parties WHERE workspace_id = {workspace_id}")
                 .select_as()
                 .await?;
-        let places: Vec<(Uuid, String)> =
-            db::query!("SELECT id, name FROM financial_accounts WHERE workspace_id = {workspace_id}")
+        let places: Vec<(Uuid, String, Uuid)> =
+            db::query!("SELECT id, name, account_id FROM financial_accounts WHERE workspace_id = {workspace_id}")
                 .select_as()
                 .await?;
+        let places = places
+            .into_iter()
+            .map(|(id, name, account_id)| (id, PlaceOfMoney { name, account_id }));
         let money: Vec<(Uuid, String, String, Decimal, Uuid, Option<Uuid>)> = db::query!(
             "SELECT id, why, direction, amount, place_id, person_id FROM money_lines
              WHERE workspace_id = {workspace_id} AND shop_day_id = {day_id} AND state = 'counted'
@@ -210,6 +323,7 @@ impl SavedEvening {
         .await?;
 
         let mut shop = open_shop(workspace_id, row.shop_id).await?;
+        let drawer_now = shop.drawer_place_id;
         shop.drawer_place_id = match &row.counted_amount {
             Some(_) => own_drawer(workspace_id, shop.id).await?,
             None => None,
@@ -312,11 +426,6 @@ impl SavedEvening {
             (found.person_id, found.is_owed, account)
         });
         let accounts_of_debts = accounts_of_debts.collect();
-        let places_of_the_day = money.iter().map(|(.., place_id, _)| *place_id);
-        let places_of_the_day = places_of_the_day
-            .chain(wallet_in.iter().map(|(place_id, _)| *place_id))
-            .chain(shop.drawer_place_id)
-            .collect();
 
         // When everything stays, what stays follows the count.
         let stays_for_tomorrow = row
@@ -362,8 +471,9 @@ impl SavedEvening {
             income_account_id,
             income_category,
             vat_class,
-            places: places.into_iter().collect(),
-            places_of_the_day,
+            places: places.collect(),
+            drawer_now,
+            moved_to,
             accounts,
             accounts_of_debts,
             start_row,
@@ -402,8 +512,62 @@ impl SavedEvening {
             .map(|(.., account)| account)
     }
 
-    pub fn accounts_of_debts(&self) -> Vec<Uuid> {
-        self.accounts_of_debts.iter().map(|(.., account)| account.id).collect()
+    /// What the rows of the day have. It is the only list of what stays valid.
+    pub fn held(&self) -> Held {
+        let mut held = Held::default();
+        for kind in RowKind::all() {
+            self.hold(kind, &mut held);
+        }
+        let of_places = held.places.iter().filter_map(|place_id| self.places.get(place_id));
+        held.accounts.extend(of_places.map(|place| place.account_id));
+        held
+    }
+
+    fn hold(&self, kind: RowKind, held: &mut Held) {
+        let drawer = self.shop.drawer_place_id;
+        match kind {
+            RowKind::Cost => {
+                for line in &self.told.paid_out {
+                    held.add(line.person.as_ref().and_then(known), line.from, line.account.as_ref());
+                }
+            }
+            RowKind::EarlierCost => {
+                for cost in &self.earlier {
+                    let person = cost.person.as_ref().map(|person| person.id);
+                    held.add(person, drawer, Some(&cost.account));
+                }
+            }
+            RowKind::NotPaid => {
+                for line in &self.told.not_paid {
+                    held.add(known(&line.person), None, line.account.as_ref());
+                }
+            }
+            RowKind::OldDebtPaid => {
+                for line in &self.told.old_debts_paid {
+                    held.add(known(&line.person), line.place, line.account.as_ref());
+                }
+            }
+            RowKind::OwnerPut | RowKind::Deposit | RowKind::Borrowed => {
+                let lines = self.told.money_in_no_sale.iter();
+                for line in lines.filter(|line| line.why.kind() == kind) {
+                    held.add(line.why.person().and_then(known), line.place, line.account.as_ref());
+                }
+            }
+            RowKind::OwnerTook => held.add(None, drawer, self.took_account().as_ref()),
+            RowKind::Sale => {
+                let said = self.told.wallet_in.iter().chain(&self.paid_into);
+                held.places.extend(said.map(|(place_id, _)| *place_id).chain(drawer));
+                held.accounts.push(self.income_account_id);
+            }
+            RowKind::Moved => held.add(None, self.moved_to, None),
+            RowKind::Gap => held.add(None, None, self.gap_account().as_ref()),
+            RowKind::DebtFromBefore => {
+                held.people.extend(self.debts.iter().map(|debt| debt.person_id));
+                let accounts = self.accounts_of_debts.iter();
+                held.accounts.extend(accounts.map(|(.., account)| account.id));
+            }
+            RowKind::TypedMorning => held.add(None, drawer, self.start_account().as_ref()),
+        }
     }
 
     /// Whether the day wrote down this debt from before.
@@ -413,11 +577,9 @@ impl SavedEvening {
             .any(|debt| debt.person_id == person_id && debt.amount == *amount)
     }
 
-    /// Everybody who has a line on the day.
+    /// Everybody who has a row on the day, with their names.
     pub fn people_of_the_day(&self) -> Vec<(Uuid, String)> {
-        let of_costs = self.told.paid_out.iter().filter_map(|line| line.person.as_ref());
-        let of_money = self.told.money_in_no_sale.iter().filter_map(|line| line.why.person());
-        let on_the_day: BTreeSet<Uuid> = self.owing().chain(of_costs.chain(of_money).filter_map(known)).collect();
+        let on_the_day = self.held().people;
         let people = self.people.iter().filter(|(id, _)| on_the_day.contains(id));
         people.cloned().collect()
     }
@@ -456,7 +618,7 @@ impl SavedEvening {
         };
         let place = |id: Uuid| Named {
             id: Some(id),
-            name: self.places.get(&id).cloned().unwrap_or_default(),
+            name: self.places.get(&id).map(|place| place.name.clone()).unwrap_or_default(),
         };
         let at_places = |numbers: &[(Uuid, Decimal)]| {
             let numbers = numbers.iter().map(|(place_id, amount)| PlaceNumber {
@@ -614,6 +776,16 @@ async fn costs_of(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Resu
 pub(super) async fn show(workspace_id: Uuid, blanks: &Blanks) -> laravel::Result<Value> {
     let shop_id = blanks.id("shop").expect("a needed blank");
     let day = blanks.day("day").expect("a needed blank");
+    in_one_version(
+        move || evening::row_of_day(workspace_id, shop_id, day),
+        move |row| show_as(workspace_id, shop_id, day, row),
+    )
+    .await
+}
+
+/// The day with this row.
+async fn show_as(workspace_id: Uuid, shop_id: Uuid, day: Date, row: Option<ShopDay>) -> laravel::Result<Value> {
+    let state = row.as_ref().map(|row| row.state.clone());
     let shop = open_shop(workspace_id, shop_id).await?;
     let (currency, _) = evening::business(workspace_id).await?;
     let costs = costs_of(workspace_id, shop_id, day).await?;
@@ -623,7 +795,7 @@ pub(super) async fn show(workspace_id: Uuid, blanks: &Blanks) -> laravel::Result
         "currency": currency,
     });
 
-    let saved = match evening::saved_day(workspace_id, shop_id, day).await? {
+    let saved = match row.filter(|row| row.state == "saved") {
         Some(row) => Some(SavedEvening::of(workspace_id, row).await?),
         None => None,
     };
@@ -644,12 +816,6 @@ pub(super) async fn show(workspace_id: Uuid, blanks: &Blanks) -> laravel::Result
         shown["saved_at"] = json!(saved.row.saved_at);
         shown["receipt_id"] = json!(saved.receipt.id);
     } else {
-        let state: Option<String> = db::query!(
-            "SELECT state FROM shop_days
-             WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day}"
-        )
-        .scalar()
-        .await?;
         let is_open_day = shop
             .open_days
             .contains(&day.weekday().to_monday_one_offset().to_string());
@@ -657,4 +823,32 @@ pub(super) async fn show(workspace_id: Uuid, blanks: &Blanks) -> laravel::Result
         shown["state"] = json!(if is_rest_day { "rest" } else { "open" });
     }
     Ok(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::{IS_CHANGING, in_one_version};
+
+    /// A row that changes during the first reads, and what the third read or an earlier one gives.
+    #[laravel::test]
+    async fn a_day_is_read_again_while_it_changes() {
+        for (changes, reads, answer) in [(0, 1, Ok(0)), (1, 2, Ok(1)), (2, 3, Ok(2)), (3, 3, Err(IS_CHANGING))] {
+            let (version, read) = (Cell::new(0), Cell::new(0));
+            let shown = in_one_version(
+                async || Ok(version.get()),
+                async |seen: i32| {
+                    read.set(read.get() + 1);
+                    if version.get() < changes {
+                        version.set(version.get() + 1);
+                    }
+                    Ok(seen)
+                },
+            )
+            .await;
+            assert_eq!(shown.map_err(|error| error.to_string()), answer.map_err(str::to_string));
+            assert_eq!(read.get(), reads, "{changes} changes");
+        }
+    }
 }

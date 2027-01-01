@@ -10,6 +10,7 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::books::PlannedLine;
 use super::cost_words::CostAccount;
 use super::door::{Answer, DayToFix};
 use super::kinds::{Who, name_key};
@@ -31,6 +32,12 @@ pub(super) const CUSTOMER_DEPOSITS: MappedAccount = MappedAccount {
     subtype: "customer_deposits",
     first_number: 20200,
 };
+
+/// IDs as one value for `string_to_array`.
+pub(super) fn in_one(ids: &[Uuid]) -> String {
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    ids.join(",")
+}
 
 pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
@@ -69,6 +76,54 @@ pub(crate) fn shop_today_and_its_end(timezone: &str, shop: &Shop) -> (Date, u64)
     (today, left.max(0).unsigned_abs().div_ceil(1000))
 }
 
+/// The first and the last saved day of this shop from `from` on that counted its drawer.
+async fn days_that_counted(workspace_id: Uuid, shop_id: Uuid, from: Date) -> laravel::Result<Option<(Date, Date)>> {
+    let days: Option<(Option<Date>, Option<Date>)> = db::query!(
+        "SELECT MIN(day), MAX(day) FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {from}
+           AND counted_amount IS NOT NULL"
+    )
+    .select_one_as()
+    .await?;
+    Ok(days.and_then(|(first, last)| first.zip(last)))
+}
+
+/// Decided: a fix of a day and its Undo change what is in the drawer only while no later saved day counted it, by the same
+/// rule as for a cost. Any other fix is free. The price is that such a fix takes the later days back first.
+pub(super) async fn assert_drawer_may_move(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    day: Date,
+    lines: &[(PlannedLine, CostAccount)],
+) -> laravel::Result<()> {
+    let drawer: Option<Uuid> = db::query!(
+        "SELECT account_id FROM financial_accounts WHERE workspace_id = {workspace_id} AND shop_id = {shop_id}"
+    )
+    .scalar()
+    .await?;
+    let of_the_drawer = lines.iter().filter(|(line, _)| Some(line.account_id) == drawer);
+    let moves_by: Decimal = of_the_drawer.map(|(line, _)| &line.amount).sum();
+    let Ok(from) = day.tomorrow() else {
+        return Ok(());
+    };
+    if moves_by.is_zero() {
+        return Ok(());
+    }
+    let Some((next, last)) = days_that_counted(workspace_id, shop_id, from).await? else {
+        return Ok(());
+    };
+    let take_back = "This changes what stays in the drawer, and later days are saved.";
+    Err(match PeriodCloseService::closed_through(workspace_id).await? {
+        Some(closed) if next <= closed => laravel::Error::msg(format!(
+            "{take_back} The books are closed until {closed}. Open them first, then take the later days back, the last \
+             one first: {last}."
+        )),
+        Some(_) | None => laravel::Error::msg(format!(
+            "{take_back} Take the later days back first, the last one first: {last}."
+        )),
+    })
+}
+
 /// Decided: a drawer moves only after the last saved day that counted it, because each such day stands on what was in it
 /// before. The price is that a forgotten cost goes through a fix of the day. Other places are not in that count.
 pub(super) async fn assert_drawer_is_open(
@@ -77,16 +132,9 @@ pub(super) async fn assert_drawer_is_open(
     day: Date,
     day_is_saved: &'static str,
 ) -> laravel::Result<()> {
-    let saved: Option<Option<Date>> = db::query!(
-        "SELECT MIN(day) FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {day}
-           AND counted_amount IS NOT NULL"
-    )
-    .scalar()
-    .await?;
-    match saved.flatten() {
+    match days_that_counted(workspace_id, shop_id, day).await? {
         None => Ok(()),
-        Some(saved) if saved == day => Err(Answer::Refused {
+        Some((saved, _)) if saved == day => Err(Answer::Refused {
             why: day_is_saved.into(),
             receipt: None,
             fix_day: Some(DayToFix { shop: shop_id, day }),
@@ -142,11 +190,17 @@ pub(super) async fn hold_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> la
 }
 
 pub(super) async fn saved_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<ShopDay>> {
+    let row = row_of_day(workspace_id, shop_id, day).await?;
+    Ok(row.filter(|row| row.state == "saved"))
+}
+
+/// The row of a day in any state. A day that nobody has touched has none.
+pub(super) async fn row_of_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<ShopDay>> {
     db::query!(
         "SELECT id, workspace_id, shop_id, day, state, start_amount, counted_amount, should_be, said_total, gap,
                 gap_answer, stays_for_tomorrow, sure, saved_by, saved_at, rev, created_at, updated_at
          FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'saved'"
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day}"
     )
     .select_one_as()
     .await
@@ -272,7 +326,12 @@ pub(super) async fn place_as_saved(workspace_id: Uuid, place_id: Uuid) -> larave
 
 /// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
 /// drawer except the one that the shop has now.
-pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) -> laravel::Result<ShopPlace> {
+pub(super) async fn place_of(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    drawer_id: Option<Uuid>,
+    place_id: Uuid,
+) -> laravel::Result<ShopPlace> {
     let (place, is_active) = find_place(workspace_id, place_id).await?;
     if !is_active {
         return Err(laravel::Error::msg(format!(
@@ -280,13 +339,13 @@ pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) ->
             place.name
         )));
     }
-    if place.shop_id.is_some_and(|shop_id| shop_id != shop.id) {
+    if place.shop_id.is_some_and(|of_shop| of_shop != shop_id) {
         return Err(laravel::Error::msg(format!(
             "{} is the drawer of another shop.",
             place.name
         )));
     }
-    if place.shop_id.is_some() && shop.drawer_place_id != Some(place.id) {
+    if place.shop_id.is_some() && drawer_id != Some(place.id) {
         return Err(laravel::Error::msg(format!(
             "{} is not the drawer of this shop now.",
             place.name
@@ -592,6 +651,20 @@ impl LineAccount {
                 "This business has no account for '{source_key}'. Choose a list of accounts first."
             ))
         })
+    }
+
+    /// The account of this mapping when it is one of `held`, also when it is not active any more.
+    pub async fn held(workspace_id: Uuid, source_key: &str, held: &[Uuid]) -> laravel::Result<Option<Self>> {
+        let held = in_one(held);
+        let account: Option<CostAccount> = db::query!(
+            "SELECT a.id, a.account_number, a.name FROM category_mappings m
+             JOIN accounts a ON a.workspace_id = m.workspace_id AND a.id = m.account_id
+             WHERE m.workspace_id = {workspace_id} AND m.mapping_type = 'core' AND m.source_key = {source_key}
+               AND a.id = ANY(string_to_array({held}, ',')::uuid[])"
+        )
+        .select_one_as()
+        .await?;
+        Ok(account.map(Self::Known))
     }
 
     pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {

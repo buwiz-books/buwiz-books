@@ -3,6 +3,7 @@
 use laravel::db;
 use laravel::str::Uuid;
 
+use super::evening::{LineAccount, in_one};
 use super::kinds::name_key;
 use crate::accounting::CategoryMappingService;
 use crate::models::Account;
@@ -59,12 +60,15 @@ impl From<Account> for CostAccount {
 ///
 /// Decided: an account that a person named wins over the table, and a step counts only when it gives exactly one open
 /// account. With two, nobody knows which one was meant, and the next step decides. The price is that a cost that no step
-/// knows is moved by hand later.
-pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Result<CostAccount> {
-    if let Some(account) = by_name(workspace_id, what).await? {
+/// knows is moved by hand later. An account of `held`, which a saved day has already, counts as open.
+pub(super) async fn account_for(workspace_id: Uuid, what: &str, held: &[Uuid]) -> laravel::Result<CostAccount> {
+    if let Some(account) = by_name(workspace_id, what, held).await? {
         return Ok(account);
     }
-    if let Some(account) = by_meaning(workspace_id, what).await? {
+    if let Some(account) = by_meaning(workspace_id, what, held).await? {
+        return Ok(account);
+    }
+    if let Some(LineAccount::Known(account)) = LineAccount::held(workspace_id, "default_expense", held).await? {
         return Ok(account);
     }
     let account = CategoryMappingService::find_account(workspace_id, "default_expense")
@@ -79,7 +83,8 @@ pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Resu
     })
 }
 
-async fn by_meaning(workspace_id: Uuid, what: &str) -> laravel::Result<Option<CostAccount>> {
+async fn by_meaning(workspace_id: Uuid, what: &str, held: &[Uuid]) -> laravel::Result<Option<CostAccount>> {
+    let held = in_one(held);
     let accounts = match meaning(what) {
         Some(Meaning::Mapping(source_key)) => {
             db::query!(
@@ -87,7 +92,8 @@ async fn by_meaning(workspace_id: Uuid, what: &str) -> laravel::Result<Option<Co
                  FROM category_mappings m
                  JOIN accounts a ON a.workspace_id = m.workspace_id AND a.id = m.account_id
                  WHERE m.workspace_id = {workspace_id} AND m.mapping_type = 'core' AND m.source_key = {source_key}
-                   AND a.is_active AND a.account_type IN ('expense', 'cost_of_revenue')
+                   AND (a.is_active OR a.id = ANY(string_to_array({held}, ',')::uuid[]))
+                   AND a.account_type IN ('expense', 'cost_of_revenue')
                  LIMIT 2"
             )
             .select_as()
@@ -96,8 +102,8 @@ async fn by_meaning(workspace_id: Uuid, what: &str) -> laravel::Result<Option<Co
         Some(Meaning::Subtype(subtype)) => {
             db::query!(
                 "SELECT id, account_number, name FROM accounts
-                 WHERE workspace_id = {workspace_id} AND is_active AND account_type = 'expense'
-                   AND subtype = {subtype}
+                 WHERE workspace_id = {workspace_id} AND account_type = 'expense' AND subtype = {subtype}
+                   AND (is_active OR id = ANY(string_to_array({held}, ',')::uuid[]))
                  LIMIT 2"
             )
             .select_as()
@@ -109,10 +115,11 @@ async fn by_meaning(workspace_id: Uuid, what: &str) -> laravel::Result<Option<Co
 }
 
 /// "Rent" is also the name of the account "Rent Expense", when no account is called just "Rent".
-async fn by_name(workspace_id: Uuid, what: &str) -> laravel::Result<Option<CostAccount>> {
+async fn by_name(workspace_id: Uuid, what: &str, held: &[Uuid]) -> laravel::Result<Option<CostAccount>> {
+    let held = in_one(held);
     let accounts: Vec<CostAccount> = db::query!(
         "SELECT id, account_number, name FROM accounts
-         WHERE workspace_id = {workspace_id} AND is_active
+         WHERE workspace_id = {workspace_id} AND (is_active OR id = ANY(string_to_array({held}, ',')::uuid[]))
            AND account_type IN ('expense', 'cost_of_revenue')"
     )
     .select_as()
