@@ -337,7 +337,7 @@ async fn owed_at_the_start(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result
 
 /// A shop that holds a place: it has a money line there, or a first number that stands, also when that is 0.
 pub(super) struct Holder {
-    pub shop_id: Uuid,
+    shop_id: Uuid,
     shop: String,
     /// The day of the first number of the place, when it has it there.
     first_day: Option<Date>,

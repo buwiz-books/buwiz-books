@@ -289,7 +289,7 @@ enum DrawerNeed {
     None,
     /// The drawer that belongs to the shop.
     Own(ShopPlace),
-    /// Cash on Hand, which no other shop uses.
+    /// Cash on Hand, where nothing has moved yet.
     Cash(Box<Found>),
     /// A new drawer with an account of its own.
     Further,
@@ -390,7 +390,7 @@ impl ShopSave {
                 let cash = find_role(workspace_id, "cash", &CASH).await?;
                 let cash_account_id = cash.account.as_ref().map(|account| account.id);
                 let is_free = match &cash.place {
-                    Some(place) => is_cash_free(workspace_id, self.shop_id, place.id).await?,
+                    Some(place) => is_cash_free(workspace_id, place.id).await?,
                     None => true,
                 };
                 let drawer = if is_free {
@@ -830,16 +830,15 @@ async fn own_drawer(workspace_id: Uuid, shop_id: Option<Uuid>) -> laravel::Resul
     .await
 }
 
-/// Decided: the drawer of a shop is a place that this shop alone uses, because the shop counts it in the evening. The
-/// place on Cash on Hand becomes a drawer only when it is not there yet, or when it has no shop, no open shop has it as
-/// its box or its GCash, and no other shop holds it. The price is one more account for a shop that
-/// comes later.
+/// Decided: Cash on Hand becomes a drawer only while no shop holds it, this shop included, because a drawer begins with its
+/// first count. The price: a shop that used it before has its earlier cash there and its drawer in a second account.
+///
+/// A place that is the drawer of a shop, or the box or the GCash of an open one, is not free either. Who holds a place is
+/// the rule of `holders_of`. A shop that has its drawer already does not come here.
 ///
 /// The column `shop_id` of the place says for which shop it was made or taken as a drawer, and it stays when the shop
 /// gives the drawer up. The column `drawer_place_id` of the shop says which place is its drawer now.
-///
-/// A place that another shop holds, by the rule of `holders_of`, is never free, because a drawer is one shop's place alone.
-async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>, place_id: Uuid) -> laravel::Result<bool> {
+async fn is_cash_free(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<bool> {
     let is_taken: Option<bool> = db::query!(
         "SELECT EXISTS (
              SELECT 1 FROM financial_accounts p
@@ -854,8 +853,7 @@ async fn is_cash_free(workspace_id: Uuid, shop_id: Option<Uuid>, place_id: Uuid)
     )
     .scalar()
     .await?;
-    let holders = holders_of(workspace_id, place_id).await?;
-    Ok(is_taken != Some(true) && holders.iter().all(|holder| Some(holder.shop_id) == shop_id))
+    Ok(is_taken != Some(true) && holders_of(workspace_id, place_id).await?.is_empty())
 }
 
 /// Decided: a drawer stays with its shop, also when the shop has no drawer for a while. A shop gets Cash on Hand while

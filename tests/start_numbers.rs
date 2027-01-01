@@ -760,7 +760,7 @@ async fn first_numbers_are_for_accounts_that_the_books_have_not_used(app: Applic
 }
 
 #[laravel::test]
-async fn a_place_with_a_first_number_of_0_is_no_drawer_of_another_shop(app: Application) -> laravel::Result<()> {
+async fn a_place_with_a_first_number_of_0_is_no_new_drawer(app: Application) -> laravel::Result<()> {
     let jen = Business::without_vat(&app, "carinderia").await?;
     let (id, cash) = (jen.id, str::uuid());
     db::query!(
@@ -771,7 +771,8 @@ async fn a_place_with_a_first_number_of_0_is_no_drawer_of_another_shop(app: Appl
     .insert()
     .await?;
     let none = json!({ "drawer": false, "box_at_home": false, "gcash": false, "stays_in_drawer": "" });
-    let first = jen.save_shop("shop-key-1", with(shop("The Carinderia"), none)).await;
+    let none = with(shop("The Carinderia"), none);
+    let first = jen.save_shop("shop-key-1", none.clone()).await;
     let numbers = |shop_id: Uuid, place: Uuid, amount: &str| {
         json!({
             "shop": shop_id, "first_day": "2027-01-18", "places": [{ "place": place, "amount": amount }],
@@ -793,6 +794,14 @@ async fn a_place_with_a_first_number_of_0_is_no_drawer_of_another_shop(app: Appl
     )
     .await?;
     assert_eq!(jen.balances([DRAWER, "10101"]).await?, [0, 2_000]);
+
+    // Its own shop gets another drawer too.
+    jen.save_shop("shop-key-3", with(none, json!({ "shop": first, "drawer": true })))
+        .await;
+    let drawer: Option<Uuid> = db::query!("SELECT drawer_place_id FROM shops WHERE id = {first}")
+        .scalar()
+        .await?;
+    assert_eq!(drawer, Some(jen.place("10102").await?));
     Ok(())
 }
 

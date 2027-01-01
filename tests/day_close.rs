@@ -1315,53 +1315,73 @@ async fn undo_of_the_morning_ice_waits_for_the_day(app: Application) -> laravel:
 /// Rule B in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
 #[laravel::test]
 async fn a_day_without_a_count_locks_nothing_in_the_drawer(app: Application) -> laravel::Result<()> {
-    let jen = Business::without_vat(&app, "carinderia").await?;
-    let id = jen.id;
-    db::query!(
-        "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
-         SELECT gen_random_uuid(), {id}::uuid, a.id, 'Cash on Hand', 'cash', 'PHP'
-         FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = {DRAWER}"
-    )
-    .insert()
-    .await?;
-    let without_a_drawer = json!({ "drawer": false, "stays_in_drawer": "" });
-    let shop_id = jen
-        .save_shop("shop-key-1", with(shop::shop("The Carinderia"), without_a_drawer))
-        .await;
-    let ice = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-05" }));
-    let ice = jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
-    for day in 5..=10 {
-        let day = format!("2027-01-{day:02}");
-        let evening = json!({ "shop": shop_id, "day": day, "wallet_in": jen.places(&[(GCASH, "100")]).await? });
-        jen.done("day.close", &format!("day-key-{day}"), evening, json!({}))
-            .await?;
-    }
-    jen.save_shop(
-        "shop-key-2",
-        with(shop::shop("The Carinderia"), json!({ "shop": shop_id })),
-    )
-    .await;
-    let drawer: Option<Uuid> = db::query!("SELECT drawer_place_id FROM shops WHERE id = {shop_id}")
-        .scalar()
+    const OWN_DRAWER: &str = "10101";
+    for (slug, paid_ice, wallet, amount, balances) in [
+        ("ice", true, GCASH, "100", [0, 700, 600, -800, 0]),
+        ("cash", false, DRAWER, "500", [3_000, 700, 0, -3_200, 0]),
+    ] {
+        let jen = Business::without_vat(&app, slug).await?;
+        let id = jen.id;
+        db::query!(
+            "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+             SELECT gen_random_uuid(), {id}::uuid, a.id, 'Cash on Hand', 'cash', 'PHP'
+             FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = {DRAWER}"
+        )
+        .insert()
         .await?;
-    assert_eq!(drawer, Some(jen.place(DRAWER).await?));
+        let without_a_drawer = json!({ "drawer": false, "stays_in_drawer": "" });
+        let shop_id = jen
+            .save_shop("shop-key-1", with(shop::shop("The Carinderia"), without_a_drawer))
+            .await;
+        let mut costs = Vec::new();
+        if paid_ice {
+            let ice = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-05" }));
+            costs.push(jen.done("cost.save", "ice-key-1", ice, json!({})).await?);
+        }
+        for day in 5..=10 {
+            let day = format!("2027-01-{day:02}");
+            let evening = json!({ "shop": shop_id, "day": day, "wallet_in": jen.places(&[(wallet, amount)]).await? });
+            jen.done("day.close", &format!("day-key-{day}"), evening, json!({}))
+                .await?;
+        }
+        let with_a_drawer = with(shop::shop("The Carinderia"), json!({ "shop": shop_id }));
+        jen.save_shop("shop-key-2", with_a_drawer.clone()).await;
+        let drawer = async || -> laravel::Result<Option<Uuid>> {
+            db::query!("SELECT drawer_place_id FROM shops WHERE id = {shop_id}")
+                .scalar()
+                .await
+        };
+        let own = jen.place(OWN_DRAWER).await?;
+        assert_eq!(drawer().await?, Some(own), "{slug}");
 
-    let gas = json!({ "what": "Gas", "day": "2027-01-06" });
-    let gas = with(jen.ice(shop_id).await?, gas);
-    let gas = jen.done("cost.save", "gas-key-1", gas, json!({})).await?;
-    for cost in [&gas, &ice] {
-        let undone = jen.undo(cost, json!({})).await?;
-        assert_eq!(undone["answer"], "done", "{undone}");
-        jen.assert_the_evenings_fit().await?;
+        // Those days did not count the drawer.
+        let from_the_drawer = json!({ "day": "2027-01-06", "paid_from": own });
+        let from_the_drawer = with(jen.ice(shop_id).await?, from_the_drawer);
+        costs.push(
+            jen.done("cost.save", "ice-key-2", from_the_drawer.clone(), json!({}))
+                .await?,
+        );
+        for cost in &costs {
+            let undone = jen.undo(cost, json!({})).await?;
+            assert_eq!(undone["answer"], "done", "{slug}: {undone}");
+            jen.assert_the_evenings_fit().await?;
+        }
+        let evening = json!({ "shop": shop_id, "day": "2027-01-11", "drawer_start": "500", "drawer_now": "700" });
+        jen.done("day.close", "day-key-11", evening, json!({})).await?;
+        assert_eq!(
+            jen.balances([DRAWER, OWN_DRAWER, GCASH, SOLD, COSTS]).await?,
+            balances,
+            "{slug}"
+        );
+
+        // January 11 counted the drawer, so it locks the days before it too.
+        let refused = jen.press("cost.save", "ice-key-3", from_the_drawer, json!({})).await?;
+        assert_eq!(said(&refused), "A later day is saved. Take the days back first.");
+        // The shop keeps its drawer, whatever moved there.
+        jen.save_shop("shop-key-3", with(with_a_drawer, json!({ "closes_at": "21:00" })))
+            .await;
+        assert_eq!(drawer().await?, Some(own), "{slug}");
     }
-    let evening = json!({ "shop": shop_id, "day": "2027-01-11", "drawer_start": "500", "drawer_now": "700" });
-    jen.done("day.close", "day-key-11", evening, json!({})).await?;
-    assert_eq!(jen.balances([DRAWER, GCASH, SOLD, COSTS]).await?, [700, 600, -800, 0]);
-
-    // January 11 counted the drawer, so it locks the days before it too.
-    let late = with(jen.ice(shop_id).await?, json!({ "day": "2027-01-06" }));
-    let refused = jen.press("cost.save", "ice-key-2", late, json!({})).await?;
-    assert_eq!(said(&refused), "A later day is saved. Take the days back first.");
     Ok(())
 }
 
