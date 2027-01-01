@@ -92,7 +92,6 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnsw
     const { t, locale } = useTexts();
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
     const card = useCard('cost.save', emptyCost(newest), {
-        follows: { day: today },
         choices: (blanks) => ({
             shop: shops.map(({ id }) => id),
             paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],

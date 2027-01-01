@@ -218,7 +218,8 @@ describe('the table of the answers', () => {
             const requests = sent.length;
             card.change({ amount: '95' });
             card.load({ blanks: EMPTY, filledFrom: '' });
-            card.follow({ follows: { what: 'Water' }, choices: () => ({ what: [] }) });
+            card.follow({ choices: () => ({ what: [] }) });
+            card.renew(NEXT);
             await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
             expect(sent).toHaveLength(requests);
             expect(card.view).toMatchObject({ blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } });
@@ -277,11 +278,30 @@ describe('the table of the answers', () => {
         assertOneCard(act);
     });
 
+    it.each<[string, Answer, 'ends' | 'stays']>([
+        ['another one?', ANOTHER_ONE, 'ends'],
+        ['a closed month', CLOSED_MONTH, 'stays'],
+        ['look again', LOOK_AGAIN, 'stays'],
+    ])('No, and what becomes of the card: %s', async (_name, question, card) => {
+        const act = await openWithIce();
+        await press(act, question);
+        act.no(NEXT);
+        expect(act.view).toMatchObject({ blanks: card === 'ends' ? EMPTY : TYPED, says: null });
+        if (card === 'stays') return assertOneCard(act);
+        expect(phone.size).toBe(0);
+        expect(act.isUntouched).toBe(true);
+        act.close();
+        expect(open().view.blanks).toEqual(EMPTY);
+        await press(act, READY);
+        expect(sent.at(-1)?.repeat_key).not.toBe(sent[0].repeat_key);
+    });
+
     it('No to a question keeps the numbers, and a new number forgets the answer', async () => {
         const act = await openWithIce();
         await press(act, CLOSED_MONTH);
-        act.no();
+        act.no(NEXT);
         expect(act.view).toMatchObject({ blanks: TYPED, says: null });
+        assertOneCard(act);
 
         await press(act, CLOSED_MONTH);
         replies.push(READY);
@@ -328,13 +348,6 @@ it('a kept card keeps what is on the card now', async () => {
     act.change({ amount: '90' });
     const again = await reload(act, READY);
     expect(again.view).toMatchObject({ blanks: TYPED, isLocked: false });
-    assertOneCard(again);
-
-    // The same for a blank that the page changes.
-    again.follow({ follows: { place: 'drawer' } });
-    replies.push(READY);
-    await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
-    expect(again.view.blanks).toEqual({ ...TYPED, place: 'drawer' });
     assertOneCard(again);
 });
 
@@ -483,43 +496,45 @@ describe('what the page has now', () => {
     const people = (...ids: string[]) => ({ choices: () => ({ who_got_it: ids }) });
     const look = () => vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
 
-    it('a day that nobody touched follows the day of the business', async () => {
-        const act = open({ blanks: { ...EMPTY, day: MONDAY } });
-        act.follow({ follows: { day: MONDAY } });
-        replies.push(READY, READY);
+    it('only an untouched card follows the day, and the next one is untouched again', async () => {
+        const fresh = (day: string): Filling => ({ blanks: { ...EMPTY, day }, filledFrom: '' });
+        const act = open(fresh(MONDAY));
+        act.renew(fresh(TUESDAY));
+        expect(act.view.blanks.day).toBe(TUESDAY);
+        act.renew(fresh(MONDAY));
+        replies.push(READY);
         act.change(TYPED);
         await look();
-        act.follow({ follows: { day: TUESDAY } });
+        act.renew(fresh(TUESDAY));
         expect(act.view).toMatchObject({ blanks: { ...TYPED, day: MONDAY }, shown: { seen_hash: 'hash-1' } });
-        act.change(TYPED);
-        expect(act.view).toMatchObject({ blanks: { ...TYPED, day: TUESDAY }, shown: null });
-        await look();
-        expect(sent.at(-1)?.blanks.day).toBe(TUESDAY);
         await press(act, DONE);
         assertOneCard(act);
-        act.next({ blanks: { ...EMPTY, day: MONDAY }, filledFrom: '' });
-        expect(act.view.blanks.day).toBe(TUESDAY);
-    });
-
-    it('a card that nobody touched follows the day, until a press', async () => {
-        const act = open({ blanks: { ...EMPTY, day: MONDAY } });
-        act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
-        expect(act.view.blanks.day).toBe(TUESDAY);
+        act.next(fresh(MONDAY));
+        act.renew(fresh(TUESDAY));
+        expect(act.view.blanks).toEqual({ ...EMPTY, day: TUESDAY });
         await press(act, READY);
-        act.renew({ blanks: { ...EMPTY, day: MONDAY }, filledFrom: '' });
-        act.follow({ follows: { day: MONDAY } });
+        act.renew(fresh(MONDAY));
         expect(act.view.blanks.day).toBe(TUESDAY);
     });
 
-    it('a day that the person picked stays', async () => {
+    it('a card that the phone kept stays on its day', async () => {
         const act = open({ blanks: { ...EMPTY, day: MONDAY } });
-        act.change({ day: '2027-01-16' });
-        act.follow({ follows: { day: TUESDAY } });
-        expect(act.view.blanks.day).toBe('2027-01-16');
-        await press(act, 'lost');
+        replies.push(READY);
+        act.change(TYPED);
+        await look();
+        await press(act, { status: 401, body: {} });
+        expect(act.view.says).toEqual({ kind: 'signed_out' });
+
         const again = await reload(act, READY);
-        again.follow({ follows: { day: TUESDAY } });
-        expect(again.view.blanks.day).toBe('2027-01-16');
+        again.follow(people());
+        again.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
+        expect(again.view.blanks).toEqual({ ...TYPED, day: MONDAY });
+        replies.push(READY);
+        again.change({ amount: '95' });
+        await look();
+        await press(again, DONE);
+        expect(sent.at(-1)).toMatchObject({ save: true, blanks: { amount: '95', day: MONDAY } });
+        assertOneCard(again);
     });
 
     it('a save before midnight whose answer comes after it is one cost', async () => {
@@ -528,7 +543,7 @@ describe('what the page has now', () => {
         act.change(TYPED);
         await look();
         await press(act, 'lost');
-        act.follow({ follows: { day: TUESDAY }, ...people() });
+        act.follow(people());
         expect(act.view.blanks).toEqual(typed);
         await press(act, ALREADY_DONE);
         expect(sent.at(-1)).toEqual(sent[1]);
@@ -551,16 +566,19 @@ describe('what the page has now', () => {
             ['needs a blank', NEEDS_BLANK, which === 'Save again' ? 'no_answer' : 'needs_blank'],
         ])('%s', async (_name, answer, says) => {
             const act = open({ blanks: { ...typed, ...EMPTY } });
-            act.follow({ follows: { day: MONDAY }, ...people('dodong') });
+            act.follow(people('dodong'));
             replies.push(READY);
             act.change(TYPED);
             await look();
             if (which === 'Save again') await press(act, 'lost');
             // The day is over, and the person is not in the business any more.
-            const now = { follows: { day: TUESDAY }, ...people('nena') };
-            act.follow(now);
+            const arrives = () => {
+                act.follow(people('nena'));
+                act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
+            };
+            arrives();
             await press(act, answer);
-            act.follow(now);
+            arrives();
             await look();
             expect(act.view.says?.kind).toBe(says);
             expect(act.view.blanks).toEqual(typed);
@@ -570,21 +588,24 @@ describe('what the page has now', () => {
             if (says !== 'question' && says !== 'refused') return;
             replies.push(READY);
             act.change({ amount: '95' });
-            expect(act.view.blanks).toEqual({ ...typed, amount: '95', day: TUESDAY, who_got_it: '' });
+            expect(act.view.blanks).toEqual({ ...typed, amount: '95', who_got_it: '' });
             await look();
         });
     });
 
-    it('a kept choice that is gone is empty, and the card can be saved', async () => {
+    it('a kept choice that is gone stays until the person changes a blank', async () => {
+        const gone: Answer = { answer: 'refused', why: 'The person who got it is not in this business.' };
         const act = open({ blanks: typed });
         await press(act, 'lost');
-        act.close();
-        replies.push({ answer: 'refused', why: 'The person who got it is not in this business.' }, READY);
-        const again = open();
+        const again = await reload(act, gone);
         again.follow(people('nena'));
+        expect(again.view.blanks).toEqual(typed);
+        await press(again, gone);
+        expect(again.view.says).toMatchObject({ kind: 'refused' });
+        replies.push(READY);
+        again.change(TYPED);
         await look();
-        expect(again.view).toMatchObject({ blanks: { ...typed, who_got_it: '' }, says: null });
-        expect(again.view.shown?.seen_hash).toBe('hash-1');
+        expect(again.view.blanks).toEqual({ ...typed, who_got_it: '' });
         await press(again, DONE);
         assertOneCard(again);
     });

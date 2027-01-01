@@ -122,6 +122,7 @@ export default function WorkspaceSettings({
     const { auth, workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
     const { t } = useTexts();
+    const nothingGoesOut = <PracticeNote words={t('This business is only for practice. Nothing goes out.')} />;
     const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -1180,7 +1181,8 @@ export default function WorkspaceSettings({
                                     Receive signed HTTP notifications when journals, reconciliations, or periods change.
                                 </p>
                             </div>
-                            {canManage && (
+                            {canManage && workspace?.is_practice && nothingGoesOut}
+                            {canManage && !workspace?.is_practice && (
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -1549,14 +1551,18 @@ export default function WorkspaceSettings({
                                         <code className="font-mono">tax:read</code>). Owner &amp; Admin only.
                                     </p>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={() => setTokenModalOpen(true)}
-                                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-[#23867a]"
-                                >
-                                    <Plus className="h-3.5 w-3.5" />
-                                    New API Token
-                                </button>
+                                {workspace?.is_practice ? (
+                                    nothingGoesOut
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTokenModalOpen(true)}
+                                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-[#23867a]"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                        New API Token
+                                    </button>
+                                )}
                             </div>
 
                             {tokenList.length === 0 ? (

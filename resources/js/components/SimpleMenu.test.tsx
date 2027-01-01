@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
+import { mount } from '@/components/reconciliations/testMount';
 import { SimpleMenu } from './SimpleMenu';
 
 const page = vi.hoisted(() => {
@@ -10,9 +11,18 @@ const page = vi.hoisted(() => {
     return {
         all: workspaces,
         url: '/account',
-        props: { locale: 'en', workspace: null as object | null, workspaces, last_workspace_id: null as string | null },
+        props: {
+            auth: { user: { id: '7' } },
+            locale: 'en',
+            workspace: null as object | null,
+            workspaces,
+            last_workspace_id: null as string | null,
+        },
     };
 });
+
+const signOut = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/signOut', () => ({ signOut }));
 
 const device = vi.hoisted(() => ({ isTouch: true }));
 
@@ -87,6 +97,11 @@ it('has the line for the phone only on a phone or tablet', () => {
     expect(links()).toContain('/account#phone');
     device.isTouch = false;
     expect(links()).toEqual(['/w/carinderia/today', '/account#language', '/w/carinderia']);
+});
+
+it('signs out the person of the page', () => {
+    mount(<SimpleMenu />).click('Sign out');
+    expect(signOut).toHaveBeenCalledWith('7');
 });
 
 it('speaks the language of the person', () => {

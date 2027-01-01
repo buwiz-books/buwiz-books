@@ -116,7 +116,14 @@ export function UndoButton({
                     {t('Taken back')}
                 </p>
             ) : says?.kind === 'question' ? (
-                <QuestionCard card={card} question={says.question} onNo={focusBack.close} />
+                <QuestionCard
+                    card={card}
+                    question={says.question}
+                    onNo={() => {
+                        focusBack.close();
+                        card.act.no({ blanks: card.view.blanks, filledFrom: '' });
+                    }}
+                />
             ) : (
                 <button
                     ref={focusBack.button}

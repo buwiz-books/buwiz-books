@@ -29,10 +29,8 @@ export interface Filling {
     filledFrom: string;
 }
 
-/** What the page has now. A card that is open longer than that takes it over. */
+/** What the page has now. */
 export interface Offered {
-    /** The value of a blank until the person changes it. */
-    follows?: Blanks;
     /** The IDs that a choice offers, for the blanks as they are. */
     choices?: (blanks: Blanks) => Record<string, string[]>;
 }
@@ -40,7 +38,6 @@ export interface Offered {
 interface Kept extends Filling {
     key: string;
     answers: Answers;
-    picked: string[];
     /** Of a save without an answer: the card comes back locked, with what the same request needs. */
     isLocked: boolean;
     shown: Shown | null;
@@ -76,11 +73,9 @@ export class Act {
     private key: string;
     private answers: Answers = {};
     private filledFrom: string;
-    /** The blanks that the person changed. */
-    private picked: string[] = [];
     private offered: Offered = {};
-    /** Nobody changed or pressed anything yet. */
-    private isStarting = true;
+    /** Somebody typed or pressed on it, or the phone kept it. */
+    private isTouched = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
     private timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,7 +95,7 @@ export class Act {
 
     /** Whether nobody typed, pressed or kept anything on this card, so that a newer one may take its place. */
     get isUntouched(): boolean {
-        return this.isStarting && !this.view.says && this.picked.length === 0 && !this.isKept;
+        return !this.isTouched && !this.view.says;
     }
 
     /** Brings back what was kept, and looks what became of it. */
@@ -121,27 +116,21 @@ export class Act {
 
     change(blanks: Blanks) {
         if (this.view.busy || this.view.isLocked) return;
-        this.picked = [...new Set([...this.picked, ...Object.keys(blanks)])];
-        const all = { ...this.view.blanks, ...blanks };
+        const all = withoutGone({ ...this.view.blanks, ...blanks }, this.offered);
         if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
         else this.refill({ blanks: all });
-        this.isStarting = false;
+        this.isTouched = true;
+    }
+
+    /** What the next change of a blank checks its choices against. */
+    follow(offered: Offered) {
+        this.offered = offered;
     }
 
     /**
-     * Decided: a card takes over what the page has now only when it starts and when the person changes a blank, because an
-     * answer belongs to exactly the card that was sent. The price is that a card keeps a day that is over until then.
+     * Decided: only an untouched card follows the business, and is always the card that a fresh page would show. A card
+     * that was typed on or kept belongs to its own day. The price is that a person who means another day changes it.
      */
-    follow(offered: Offered) {
-        this.offered = offered;
-        const { blanks, says } = this.view;
-        // An untouched card is made again with `renew`.
-        if (!this.isStarting || says || this.isUntouched) return;
-        const now = asOffered(blanks, offered, this.picked);
-        if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill({ blanks: now });
-    }
-
-    /** An untouched card is always the card that a fresh page would show. Every other card stays. */
     renew({ blanks, filledFrom }: Filling) {
         const now = this.view.blanks;
         const isSame =
@@ -153,7 +142,7 @@ export class Act {
     load({ blanks, filledFrom }: Filling) {
         if (this.view.busy || this.view.isLocked) return;
         if (!this.kept()?.isLocked) this.forget();
-        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, picked: [] });
+        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom });
     }
 
     /**
@@ -164,7 +153,7 @@ export class Act {
         const kind = this.view.says?.kind;
         if (this.view.busy || kind === 'saved' || kind === 'changed') return;
         clearTimeout(this.timer);
-        this.isStarting = false;
+        this.isTouched = true;
         // Another tab has the same card, and waits for the answer to its save.
         const kept = this.kept();
         if (kept?.isLocked && !this.view.isLocked) return this.bringBack(kept);
@@ -191,8 +180,24 @@ export class Act {
         await this.press();
     }
 
-    no() {
-        this.set({ says: null });
+    /**
+     * Decided: No to "another one?" ends the card, because the person says that this cost is there already. The price is
+     * that a slip of the thumb types it again.
+     */
+    no(empty: Filling) {
+        const says = this.view.says;
+        if (says?.kind !== 'question') return;
+        switch (says.question.question) {
+            case 'another_one':
+                // The lock of another tab stays.
+                if (!this.kept()?.isLocked) this.forget();
+                this.replace({ ...empty, key: `card-${randomKey()}` });
+                return;
+            case 'closed_month':
+            case 'look_again':
+                this.set({ says: null });
+                return;
+        }
     }
 
     /**
@@ -203,8 +208,10 @@ export class Act {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
         const key = `card-${randomKey()}`;
-        if (isSaveOfTheCard(says)) this.replace({ ...empty, key, picked: [] });
-        else this.refill({ key, blanks: { ...this.view.blanks, ...saved.blanks }, filledFrom: saved.filledFrom });
+        if (isSaveOfTheCard(says)) return this.replace({ ...empty, key });
+        const typed = withoutGone({ ...this.view.blanks, ...saved.blanks }, this.offered);
+        this.refill({ key, blanks: typed, filledFrom: saved.filledFrom });
+        this.isTouched = true;
     }
 
     /**
@@ -215,7 +222,7 @@ export class Act {
     leave(empty: Filling) {
         if (this.view.busy || !this.view.canLeave) return;
         this.forget();
-        this.replace({ ...empty, key: `card-${randomKey()}`, picked: [] });
+        this.replace({ ...empty, key: `card-${randomKey()}` });
     }
 
     /**
@@ -228,10 +235,8 @@ export class Act {
         this.key = card.key ?? this.key;
         this.answers = card.answers ?? {};
         this.filledFrom = card.filledFrom ?? this.filledFrom;
-        this.picked = card.picked ?? this.picked;
-        const { isLocked = false, shown = null, says = null } = card;
-        this.isStarting = !isLocked;
-        const blanks = isLocked ? card.blanks : asOffered(card.blanks, this.offered, this.picked);
+        this.isTouched = false;
+        const { blanks, isLocked = false, shown = null, says = null } = card;
         this.set({ blanks, isLocked, canLeave: false, shown, says });
         // Once the phone keeps a card, it keeps what is on the card now. The lock of another tab stays.
         if (this.kept()?.isLocked === false) this.keep(false);
@@ -336,6 +341,7 @@ export class Act {
 
     private bringBack(kept: Kept) {
         this.replace({ ...kept, says: kept.isLocked ? { kind: 'no_answer' } : undefined });
+        this.isTouched = true;
     }
 
     private set(changes: Partial<ActView>) {
@@ -346,9 +352,9 @@ export class Act {
     private keep(isLocked: boolean) {
         const { keepAs } = this.options;
         if (!keepAs) return;
-        const { key, answers, filledFrom, picked } = this;
+        const { key, answers, filledFrom } = this;
         const { blanks, shown } = this.view;
-        const kept: Kept = { key, blanks, answers, filledFrom, picked, isLocked, shown: isLocked ? shown : null };
+        const kept: Kept = { key, blanks, answers, filledFrom, isLocked, shown: isLocked ? shown : null };
         if (!this.keys().includes(key)) phoneStorage.set(keepAs, [...this.keys(), key]);
         // A card that is not in the index would stay on the phone for good.
         if (this.keys().includes(key)) phoneStorage.set(`${keepAs}:${key}`, kept);
@@ -375,10 +381,9 @@ export class Act {
     }
 }
 
-/** The blanks with what the page has now: a blank that the person left alone, and no choice that is gone. */
-function asOffered(blanks: Blanks, { follows = {}, choices }: Offered, picked: string[]): Blanks {
+/** The blanks without a choice that the page does not offer any more. */
+function withoutGone(blanks: Blanks, { choices }: Offered): Blanks {
     const now = { ...blanks };
-    for (const name of Object.keys(follows)) if (!picked.includes(name)) now[name] = follows[name];
     for (const [name, ids] of Object.entries(choices?.(now) ?? {})) {
         if (!ids.includes(String(now[name]))) now[name] = '';
     }
@@ -453,6 +458,11 @@ export interface Card {
     act: Act;
 }
 
+/** How the names of everything start that the phone keeps of the cards of a person. */
+export function cardsOf(userId: string | undefined): string {
+    return `books.act.1:${userId}:`;
+}
+
 /** The card of an action. The phone keeps it for this person in this business. */
 export function useCard(action: string, { blanks, filledFrom }: Filling, offered: Offered): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
@@ -462,9 +472,9 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
         action,
         blanks,
         filledFrom,
-        keepAs: `books.act.1:${auth.user?.id}:${slug}:${action}`,
+        keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}`,
     });
-    // After each drawing, because the page can have something new. It changes the card only when something is.
+    // After each drawing, because the page can have something new.
     useEffect(() => card.act.follow(offered));
     return card;
 }

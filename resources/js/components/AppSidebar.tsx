@@ -1,6 +1,6 @@
 import { useContext, useState } from 'react';
 import type { ComponentType } from 'react';
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import {
     BookOpen,
     ClipboardCheck,
@@ -34,6 +34,7 @@ import { useSidebar } from '@/components/SidebarContext';
 import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
 import { isPhilippineWorkspace } from '@/lib/country';
+import { signOut } from '@/lib/signOut';
 import { canDraftJournals, workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -172,7 +173,7 @@ export function AppSidebar() {
     };
 
     const handleLogout = () => {
-        router.post('/logout');
+        signOut(auth.user?.id);
     };
 
     const ThemeIcon = mode === 'dark' ? Moon : mode === 'system' ? Monitor : Sun;

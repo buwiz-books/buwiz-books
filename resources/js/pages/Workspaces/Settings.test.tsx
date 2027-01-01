@@ -149,6 +149,20 @@ it.each([true, false])('a practice business says why no AI connection can be add
     expect(text.includes('Add connection')).toBe(!isPractice);
 });
 
+it.each([
+    ['webhooks', 'Add Endpoint', true],
+    ['webhooks', 'Add Endpoint', false],
+    ['tokens', 'New API Token', true],
+    ['tokens', 'New API Token', false],
+] as const)('a practice business says why it has no button: %s, %s, %s', (tab, button, isPractice) => {
+    fetch.mockResolvedValueOnce(Response.json({ api_tokens: [] }));
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab={tab} countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('This business is only for practice. Nothing goes out.')).toBe(isPractice);
+    expect(text.includes(button)).toBe(!isPractice);
+});
+
 it.each([true, false])('a practice business says why nobody can be invited: %s', (isPractice) => {
     business.is_practice = isPractice;
     const text = mount(<WorkspaceSettings initialTab="members" countryCodes={[]} />).text();

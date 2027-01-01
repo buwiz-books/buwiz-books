@@ -122,6 +122,8 @@ export function Group({
 /** One of many options, or none. */
 export function PickBlank({ card, name, label, options, none }: BlankProps & { options: Option[]; none: string }) {
     const why = whyOf(card, name);
+    const value = String(card.view.blanks[name]);
+    const isGone = value !== '' && !options.some(({ id }) => id === value);
     return (
         <div>
             <label htmlFor={name} className={LABEL}>
@@ -129,12 +131,14 @@ export function PickBlank({ card, name, label, options, none }: BlankProps & { o
             </label>
             <select
                 id={name}
-                value={String(card.view.blanks[name])}
+                value={value}
                 onChange={(event) => card.act.change({ [name]: event.target.value })}
                 aria-invalid={Boolean(why)}
                 aria-describedby={why ? `${name}-why` : undefined}
                 className={`${BOX} text-base ${why ? EDGE_WRONG : EDGE}`}
             >
+                {/* A kept card shows that it holds something that is not offered any more. */}
+                {isGone && <option value={value}>—</option>}
                 <option value="">{none}</option>
                 {options.map((option) => (
                     <option key={option.id} value={option.id}>

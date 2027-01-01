@@ -96,8 +96,6 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<Page
         const answer = await ask();
         if (answer.kind !== 'values') return answer.kind;
         const now = answer.values;
-        // The card needs the new people first, or the person who closes now would not be one of them.
-        card.act.follow(offeredOf(now.people));
         onLoaded(fillingOf(now.shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
         return 'loaded';
     };

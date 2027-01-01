@@ -60,14 +60,7 @@ export function QuestionCard({ card, question, onNo }: { card: Card; question: Q
             <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
                 {yes()}
             </button>
-            <button
-                type="button"
-                onClick={() => {
-                    onNo();
-                    card.act.no();
-                }}
-                className={QUIET_BUTTON}
-            >
+            <button type="button" onClick={onNo} className={QUIET_BUTTON}>
                 {t('No')}
             </button>
         </Asked>

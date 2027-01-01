@@ -82,7 +82,14 @@ export function SaveCard({
                 <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} />
             )}
             {view.says?.kind === 'question' ? (
-                <QuestionCard card={card} question={view.says.question} onNo={focusBack.close} />
+                <QuestionCard
+                    card={card}
+                    question={view.says.question}
+                    onNo={() => {
+                        focusBack.close();
+                        act.no(empty);
+                    }}
+                />
             ) : view.says?.kind === 'changed' ? (
                 <button type="button" aria-disabled={isLoading} onClick={() => void start()} className={BIG_BUTTON}>
                     {t('Load again')}

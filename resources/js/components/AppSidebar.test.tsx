@@ -5,13 +5,16 @@ import { AppSidebar } from './AppSidebar';
 const page = vi.hoisted(() => ({
     url: '/w/acme',
     props: {
-        auth: { user: null },
+        auth: { user: null as object | null },
         workspace: { slug: 'acme', name: 'Acme', role: 'owner' },
         workspaces: [],
         can_open_migration: false,
     },
 }));
 
+const signOut = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/signOut', () => ({ signOut }));
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
     ...(await import('@/components/reconciliations/testMount')).testHooks,
@@ -26,6 +29,14 @@ vi.mock('@/hooks/useBreakpoint', () => ({ useIsCompactNav: () => false }));
 
 afterEach(() => {
     page.props.can_open_migration = false;
+    page.props.auth.user = null;
+});
+
+it('signs out the person of the page', () => {
+    page.props.auth.user = { id: '7', name: 'Jen', email: 'jen@example.com' };
+    const button = mount(<AppSidebar />).find((props) => props['aria-label'] === 'Sign out' && !!props.onClick);
+    (button.onClick as () => void)();
+    expect(signOut).toHaveBeenCalledWith('7');
 });
 
 it('lists the migration page only for a workspace that can open it', () => {

@@ -1,7 +1,8 @@
 import type { ComponentType } from 'react';
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import { BookOpen, CalendarDays, Languages, LogOut, Smartphone } from 'lucide-react';
 import { useIsTouch } from '@/hooks/useBreakpoint';
+import { signOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
 
@@ -54,7 +55,7 @@ export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
                     </li>
                 ))}
                 <li>
-                    <button type="button" onClick={() => router.post('/logout')} className={LINE}>
+                    <button type="button" onClick={() => signOut(props.auth.user?.id)} className={LINE}>
                         <LogOut className="h-5 w-5 shrink-0" />
                         {t('Sign out')}
                     </button>

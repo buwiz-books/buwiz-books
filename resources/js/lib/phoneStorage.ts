@@ -17,6 +17,14 @@ export const phoneStorage = {
             // The page goes on without it.
         }
     },
+    /** Removes everything whose name starts with this. */
+    removeAll(start: string) {
+        try {
+            for (const name of Object.keys(localStorage)) if (name.startsWith(start)) localStorage.removeItem(name);
+        } catch {
+            // The page goes on without it.
+        }
+    },
     remove(name: string) {
         try {
             localStorage.removeItem(name);
