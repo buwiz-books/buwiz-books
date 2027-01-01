@@ -17,8 +17,11 @@ const mine = {
 const others = {
     'books.act.1:12:carinderia:cost.save': '["card-d"]',
     'books.act.1:12:carinderia:cost.save:card-d': locked,
+    'books.signed_out.1:12': '{"at":1}',
     theme: '"dark"',
 };
+const NOW = Date.parse('2027-01-18T12:00:00Z');
+const left = { ...others, 'books.signed_out.1:1': `{"at":${NOW}}` };
 
 let phone: Record<string, string>;
 
@@ -26,10 +29,15 @@ beforeEach(() => {
     post.mockReset();
     phone = { ...mine, ...others };
     Object.defineProperty(phone, 'removeItem', { value: (name: string) => delete phone[name] });
+    Object.defineProperty(phone, 'setItem', { value: (name: string, value: string) => (phone[name] = value) });
+    vi.useFakeTimers({ now: NOW });
     vi.stubGlobal('localStorage', phone);
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 
 /** What Inertia calls at the end of the request. */
 function finish(how?: (calls: VisitOptions) => unknown) {
@@ -45,10 +53,10 @@ it.each<[string, ((calls: VisitOptions) => unknown)?]>([
     ['it is cancelled', (calls) => calls.onCancel?.()],
 ])('the press takes the cards of this person off the phone for good: %s', (_name, how) => {
     signOut('1');
-    expect({ ...phone }).toEqual(others);
+    expect({ ...phone }).toEqual(left);
     expect(post.mock.lastCall?.[0]).toBe('/logout');
     finish(how);
-    expect({ ...phone }).toEqual(others);
+    expect({ ...phone }).toEqual(left);
 });
 
 it('a second tap does nothing while a sign-out is running', () => {

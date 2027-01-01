@@ -3,11 +3,17 @@ import { mount } from '@/components/reconciliations/testMount';
 import { UndoButton } from '@/components/act/SavedCard';
 import { LOOK_AFTER_MS } from '@/lib/act';
 import { DAY_AGAIN_MS } from '@/lib/askPage';
+import { watchWhoIsShown } from '@/lib/mayKeep';
+import { signOut } from '@/lib/signOut';
 import type { Blanks } from '@/types/act';
 import TodayShop, { type LoadedShop } from './Shop';
 import TodayShow, { type TodayShowProps } from './Show';
 
-const page = vi.hoisted(() => ({ reload: vi.fn<() => void>() }));
+const page = vi.hoisted(() => ({
+    reload: vi.fn<() => void>(),
+    post: vi.fn<(url: string, data: undefined, options: { onFinish: () => void }) => void>(),
+    listeners: new Map<string, (event: { detail: object }) => void>(),
+}));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -15,13 +21,35 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: () => null,
-    router: { reload: page.reload },
+    router: {
+        reload: page.reload,
+        post: page.post,
+        on: (name: string, listener: (event: { detail: object }) => void) => {
+            page.listeners.set(name, listener);
+            return () => page.listeners.delete(name);
+        },
+    },
     usePage: () => ({
         url: '/w/carinderia/today',
-        props: { auth: { user: { id: 1 } }, workspace: { slug: 'carinderia', functional_currency: 'PHP' } },
+        props: { auth: { user: { id: '1' } }, workspace: { slug: 'carinderia', functional_currency: 'PHP' } },
     }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
+
+/** A storage whose names are its own keys, as in a browser. */
+function storageOf(kept: Map<string, string>) {
+    return new Proxy(
+        {
+            getItem: (name: string) => kept.get(name) ?? null,
+            setItem: (name: string, value: string) => kept.set(name, value),
+            removeItem: (name: string) => kept.delete(name),
+        },
+        {
+            ownKeys: () => [...kept.keys()],
+            getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
+        },
+    );
+}
 
 interface Sent {
     repeat_key: string;
@@ -690,6 +718,93 @@ it.each<[string, () => Response]>([
     mounted.click('Add a cost');
     await vi.advanceTimersByTimeAsync(0);
     expect(valueOf(mounted, 'amount')).toBe('');
+});
+
+it('a card is kept only in a tab that the server showed the person after the last Sign out', async () => {
+    vi.stubGlobal('localStorage', storageOf(phone));
+    const stop = watchWhoIsShown();
+    const jenIsShown = () => {
+        vi.advanceTimersByTime(1);
+        const visit = { id: 'visit', only: [], except: [] };
+        page.listeners.get('start')?.({ detail: { visit } });
+        page.listeners.get('success')?.({
+            detail: { page: { props: { auth: { user: { id: '1' } } } }, visitId: 'visit' },
+        });
+    };
+    const others = [
+        ['books.act.1:2:carinderia:cost.save', '["card-b"]'],
+        ['books.act.1:2:carinderia:cost.save:card-b', '{}'],
+        ['books.signed_out.1:2', '{"at":1}'],
+    ];
+    for (const [name, value] of others) phone.set(name, value);
+    jenIsShown();
+
+    const typed = mount(<TodayShow {...TODAY} />);
+    const olderTab = mount(<TodayShow {...TODAY} />);
+    for (const card of [typed, olderTab]) {
+        card.change('amount', '90');
+        await look(READY);
+    }
+    signOut('1');
+    const signedOut = [...others, ['books.signed_out.1:1', expect.any(String)]];
+    await save(typed, 'lost');
+    expect([...phone]).toEqual(signedOut);
+    await save(olderTab, 'signed out');
+    expect([...phone]).toEqual(signedOut);
+    expect(olderTab.text()).toContain(SIGNED_OUT);
+    expect(olderTab.text()).not.toContain(KEPT);
+    page.post.mock.lastCall?.[2].onFinish();
+
+    jenIsShown();
+    const again = mount(<TodayShow {...TODAY} />);
+    again.change('amount', '95');
+    await look(READY);
+    await save(again, 'signed out');
+    expect(again.text()).toContain(`${SIGNED_OUT} ${KEPT}`);
+    expect([...phone.keys()].filter((name) => name.startsWith('books.act.1:1:'))).toHaveLength(2);
+    stop();
+});
+
+it('a person who is not offered any more stands on the kept card, and can be cleared', async () => {
+    const first = mount(<TodayShow {...TODAY} />);
+    first.change('who_got_it', 'dodong');
+    first.change('amount', '90');
+    await look(READY);
+    await save(first, { answer: 'refused', why: 'Not now.' });
+    replies.push({ answer: 'refused', why: 'Not in this business.' });
+    const again = mount(<TodayShow {...TODAY} people={[]} />);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.text()).toContain('Who got it?—');
+    again.change('who_got_it', '');
+    expect(again.text()).not.toContain('Who got it?');
+    await look(READY);
+    await save(again, { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', day: '2027-01-18' } } });
+    expect(sent.at(-1)).toMatchObject({ save: true, blanks: { amount: '90', who_got_it: '' } });
+    expect(again.text()).toContain('Saved');
+});
+
+it.each([
+    ['the place', { shops: [{ ...TODAY.shops[0], drawer_id: null, places: [] }] }, 'Paid from—'],
+    ['the shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }, 'Which shop?—The CarinderiaPaid from—'],
+])('a blank of a kept cost that holds a value has its field: %s', async (_name, now, words) => {
+    const first = mount(<TodayShow {...TODAY} />);
+    first.change('amount', '90');
+    await look(READY);
+    await save(first, { answer: 'refused', why: 'Not now.' });
+    replies.push({ answer: 'refused', why: 'Not in this business.' });
+    const again = mount(<TodayShow {...TODAY} {...now} />);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.text()).toContain(words);
+});
+
+it('a blank of a kept shop that holds a value has its field', async () => {
+    const first = mount(shopPage({ ...CARWASH, drawer: false, stays_in_drawer: '500' }));
+    await save(first, { answer: 'refused', why: 'Not now.' });
+    replies.push({ answer: 'refused', why: 'Not in this business.' });
+    const again = mount(shopPage());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.text()).toContain('Which shop?—New shop');
+    expect(valueOf(again, 'stays_in_drawer')).toBe('500');
 });
 
 it.each([

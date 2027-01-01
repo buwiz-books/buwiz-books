@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Link, usePage } from '@inertiajs/react';
-import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip } from '@/components/act/Blank';
+import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip, GoneChip } from '@/components/act/Blank';
 import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
@@ -129,8 +129,9 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<Page
             empty={fillingOf(NEW_SHOP)}
             onLoadAgain={() => loadAgain(blanks.shop, (now) => card.act.load(now))}
         >
-            {shops.length > 0 && (
+            {(shops.length > 0 || blanks.shop !== '') && (
                 <Group name="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
+                    <GoneChip card={card} name="shop" options={shops.map(({ shop, name }) => ({ id: shop, name }))} />
                     {[...shops, NEW_SHOP].map((shop) => (
                         <label key={shop.shop} className={`${CHIP} border-slate-300 dark:border-slate-700`}>
                             <input
@@ -154,7 +155,7 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<Page
                 <YesNoChip card={card} name="box_at_home" label={t('Box at home')} />
                 <YesNoChip card={card} name="gcash" label="GCash" />
             </Group>
-            {blanks.drawer === true && (
+            {(blanks.drawer === true || blanks.stays_in_drawer !== '') && (
                 <TextBlank
                     card={card}
                     name="stays_in_drawer"

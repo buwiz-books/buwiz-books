@@ -122,6 +122,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnsw
     }
 
     const places = placesOf(shops, blanks.shop);
+    // A blank that holds a value always has its field, or nobody could clear it.
     return (
         <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
@@ -135,10 +136,12 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnsw
                     alsoChange={(id) => ({ paid_from: shops.find((shop) => shop.id === id)?.drawer_id ?? '' })}
                 />
             )}
-            {places && <ChipsBlank card={card} name="paid_from" label={t('Paid from')} options={places} />}
+            {(places || blanks.paid_from !== '') && (
+                <ChipsBlank card={card} name="paid_from" label={t('Paid from')} options={places ?? []} />
+            )}
             <div className="grid gap-5 sm:grid-cols-2">
                 <TextBlank card={card} name="day" label={t('Day')} kind="day" />
-                {people.length > 0 && (
+                {(people.length > 0 || blanks.who_got_it !== '') && (
                     <PickBlank
                         card={card}
                         name="who_got_it"

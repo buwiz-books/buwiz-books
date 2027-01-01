@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { isSignedOut } from '@/lib/askPage';
 import { getJsonHeaders } from '@/lib/csrf';
+import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
 import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Says, Shown } from '@/types/act';
@@ -48,6 +49,8 @@ export interface ActOptions {
     filledFrom?: string;
     /** The name of this kind of card on the phone. An action with a key of its own keeps nothing. */
     keepAs?: string;
+    /** The person of the page, whose Sign out ends the keeping. */
+    userId?: string;
     /** The only key that the action takes: an Undo has the ID of its receipt. */
     ownKey?: string;
 }
@@ -343,8 +346,8 @@ export class Act {
     }
 
     private keep(isLocked: boolean) {
-        const { keepAs } = this.options;
-        if (!keepAs) return;
+        const { keepAs, userId } = this.options;
+        if (!keepAs || !mayKeep(userId, shownAt(userId))) return;
         const { key, answers, filledFrom } = this;
         const { blanks, shown } = this.view;
         const kept: Kept = { key, blanks, answers, filledFrom, isLocked, shown: isLocked ? shown : null };
@@ -464,6 +467,7 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
         blanks,
         filledFrom,
         keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}`,
+        userId: auth.user?.id,
     });
     // After each drawing, because the page can have something new.
     useEffect(() => card.act.follow(offered));

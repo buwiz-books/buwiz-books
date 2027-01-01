@@ -7,11 +7,13 @@ import { SidebarProvider } from '@/components/SidebarContext';
 import { ThemeProvider } from '@/components/ThemeContext';
 import { ToastProvider } from '@/components/ui/Toast';
 import { FlashToasts } from '@/layouts/FlashToasts';
+import { watchWhoIsShown } from '@/lib/mayKeep';
 import { initWorkspaceEcho } from '@/lib/realtime';
 import { registerServiceWorker } from '@/lib/serviceWorker';
 
 initWorkspaceEcho();
 registerServiceWorker();
+if (typeof document !== 'undefined') watchWhoIsShown();
 
 void createInertiaApp({
     layout: () => [FlashToasts, AssistantLayout],

@@ -73,10 +73,22 @@ interface OptionsProps extends BlankProps {
     alsoChange?: (id: string) => Record<string, string | boolean>;
 }
 
+/** A kept card shows that it holds something that is not offered any more. */
+export function GoneChip({ card, name, options }: Pick<OptionsProps, 'card' | 'name' | 'options'>) {
+    const value = card.view.blanks[name];
+    if (value === '' || options.some(({ id }) => id === value)) return null;
+    return (
+        <label className={`${CHIP} ${EDGE}`}>
+            <input id={`${name}-gone`} type="radio" name={name} checked readOnly className={CHIP_INPUT} />—
+        </label>
+    );
+}
+
 export function ChipsBlank({ card, name, label, options, alsoChange }: OptionsProps) {
     const why = whyOf(card, name);
     return (
         <Group name={name} label={label} why={why}>
+            <GoneChip card={card} name={name} options={options} />
             {options.map((option) => (
                 <label key={option.id} className={`${CHIP} ${why ? EDGE_WRONG : EDGE}`}>
                     <input

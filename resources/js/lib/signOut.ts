@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { cardsOf } from '@/lib/act';
+import { markSignOut } from '@/lib/mayKeep';
 import { phoneStorage } from '@/lib/phoneStorage';
 
 let isRunning = false;
@@ -13,5 +14,6 @@ export function signOut(userId: string | undefined) {
     if (isRunning) return;
     isRunning = true;
     phoneStorage.removeAll(cardsOf(userId));
+    markSignOut(userId);
     router.post('/logout', undefined, { onFinish: () => (isRunning = false) });
 }
