@@ -78,6 +78,14 @@ it('a tab keeps cards again only after the server showed it the person after the
     expect(may()).toBe(true);
 });
 
+it('a Sign out in the future, from before the clock was set back, is ignored', () => {
+    open();
+    markSignOut('1');
+    expect(may()).toBe(false);
+    vi.setSystemTime(Date.now() - 1);
+    expect(may()).toBe(true);
+});
+
 it('the Sign out of one person is not the one of another', () => {
     open();
     markSignOut('1');

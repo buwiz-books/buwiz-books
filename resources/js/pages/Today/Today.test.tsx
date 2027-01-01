@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { UndoButton } from '@/components/act/SavedCard';
 import { LOOK_AFTER_MS } from '@/lib/act';
-import { DAY_AGAIN_MS } from '@/lib/askPage';
+import { DAY_AGAIN_MS, PAGE_WAIT_MS, WAIT_MS } from '@/lib/askPage';
 import { watchWhoIsShown } from '@/lib/mayKeep';
 import { signOut } from '@/lib/signOut';
 import { storageOf } from '@/lib/testStorage';
@@ -637,6 +637,23 @@ it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken ba
     await vi.advanceTimersByTimeAsync(0);
     expect(mounted.text()).toBe('Taken back');
     expect(onUndone).toHaveBeenCalledTimes(1);
+});
+
+it('a button waits as long as a save, and a page that asks by itself waits shortly', async () => {
+    const waits = vi.spyOn(AbortSignal, 'timeout');
+    loadsNext(CARWASH);
+    const mounted = mount(shopPage(CARWASH));
+    await vi.advanceTimersByTimeAsync(0);
+    getsFocus();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(waits.mock.calls).toEqual([[PAGE_WAIT_MS], [PAGE_WAIT_MS]]);
+
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: '2027-01-18T12:05:00Z' } });
+    waits.mockClear();
+    await load(mounted, 'Load again');
+    expect(waits.mock.calls).toEqual([[WAIT_MS]]);
+    waits.mockRestore();
 });
 
 it('a shop that is being loaded again holds back the chips', async () => {

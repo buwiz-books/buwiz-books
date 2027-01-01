@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
-import { isSignedOut } from '@/lib/askPage';
+import { isSignedOut, WAIT_MS } from '@/lib/askPage';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
@@ -8,8 +8,6 @@ import { randomKey } from '@/lib/randomKey';
 import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
-/** How long the phone waits. A later answer counts as none, and the next press asks with the same key. */
-export const WAIT_MS = 30_000;
 /** How long a person stops typing before the card looks. */
 export const LOOK_AFTER_MS = 400;
 

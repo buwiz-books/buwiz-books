@@ -122,7 +122,7 @@ function Card({
     children,
 }: {
     title: string;
-    description: ReactNode;
+    description?: ReactNode;
     action?: ReactNode;
     children: ReactNode;
 }) {
@@ -131,7 +131,7 @@ function Card({
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-slate-800">
                 <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{title}</h2>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</p>
+                    {description && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</p>}
                 </div>
                 {action}
             </div>
@@ -589,9 +589,15 @@ export function AiSettingsTab({ slug, noNewConnection }: AiSettingsTabProps) {
 
             <Card
                 title="Models"
-                description="Tick what each model can do. Only ticked models are offered for that job; verify runs a small paid check call."
+                description={
+                    noNewConnection
+                        ? undefined
+                        : 'Tick what each model can do. Only ticked models are offered for that job; verify runs a small paid check call.'
+                }
             >
-                {settings.models.length === 0 ? (
+                {settings.models.length === 0 && noNewConnection ? (
+                    <div className="px-6 py-4">{noNewConnection}</div>
+                ) : settings.models.length === 0 ? (
                     <p className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                         Test a connection to pick from its models, or add a model ID by hand.
                     </p>

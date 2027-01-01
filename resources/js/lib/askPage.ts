@@ -3,6 +3,9 @@ import { usePage } from '@inertiajs/react';
 import { getPersonHeader } from '@/lib/csrf';
 import { workspacePath, type SharedProps } from '@/types/books';
 
+/** How long a person who pressed a button waits. A later answer counts as none. */
+export const WAIT_MS = 30_000;
+/** How long the page waits when it asks by itself. */
 export const PAGE_WAIT_MS = 5_000;
 
 export type PageAnswer<Values = Record<string, unknown>> =
@@ -17,14 +20,14 @@ export type PageAnswer<Values = Record<string, unknown>> =
  * Decided: it is a plain request, because a visit to a page without a session would leave the card. The price is that
  * the values stay the old ones until the server answers.
  */
-export async function askPage(url: string, userId: string | undefined): Promise<PageAnswer> {
+export async function askPage(url: string, userId: string | undefined, waitMs: number): Promise<PageAnswer> {
     try {
         const response = await fetch(url, {
             headers: { Accept: 'application/json', ...getPersonHeader(userId) },
             // The browser would show a kept answer as the page.
             cache: 'no-store',
             redirect: 'error',
-            signal: AbortSignal.timeout(PAGE_WAIT_MS),
+            signal: AbortSignal.timeout(waitMs),
         });
         if (isSignedOut(response)) return { kind: 'signed_out' };
         const values = (await response.json()) as Record<string, unknown> | null;
@@ -68,10 +71,10 @@ export function useNewest<Values extends object>(
     const isOpen = useRef(false);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-    const ask = async (): Promise<PageAnswer<Values>> => {
+    const send = async (waitMs: number): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
         isAsking.current = true;
-        const answer = await askPage(workspacePath(workspace?.slug ?? '', path), userId);
+        const answer = await askPage(workspacePath(workspace?.slug ?? '', path), userId, waitMs);
         if (mine === asked.current) isAsking.current = false;
         const { day_ends_in: dayEndsIn, ...rest } = answer.kind === 'values' ? answer.values : {};
         const hasDay = typeof dayEndsIn === 'number' && isWhole(rest as Partial<Values>);
@@ -89,14 +92,15 @@ export function useNewest<Values extends object>(
         return answer.kind === 'signed_out' ? answer : { kind: 'none' };
     };
 
-    /** Not for a button: its person waits for an answer of its own. */
+    /** For a button: its person waits for an answer of its own. */
+    const ask = () => send(WAIT_MS);
     const askByItself = () => {
-        if (!isAsking.current) void ask();
+        if (!isAsking.current) void send(PAGE_WAIT_MS);
     };
 
     useEffect(() => {
         isOpen.current = true;
-        void ask();
+        void send(PAGE_WAIT_MS);
         const askWhenSeen = () => {
             if (document.visibilityState === 'visible') askByItself();
         };

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActView, Answer, Blanks, Receipt } from '@/types/act';
 import { storageOf } from './testStorage';
-import { Act, LOOK_AFTER_MS, WAIT_MS, type ActOptions, type Filling } from './act';
+import { Act, LOOK_AFTER_MS, type ActOptions, type Filling } from './act';
+import { WAIT_MS } from './askPage';
 
 const KEEP_AS = 'books.act.1:1:carinderia:cost.save';
 const TYPED: Blanks = { what: 'Ice', amount: '90' };

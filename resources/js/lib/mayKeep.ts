@@ -21,7 +21,9 @@ export function shownAt(userId: string | undefined): number {
  */
 export function mayKeep(userId: string | undefined, shownAt: number): boolean {
     const signOut = phoneStorage.get<{ at: number }>(signOutOf(userId));
-    return !signOut || shownAt > signOut.at;
+    // The clock of the phone was set back since then, and the time of that Sign out says nothing any more.
+    const isLater = signOut !== null && signOut.at > Date.now();
+    return !signOut || isLater || shownAt > signOut.at;
 }
 
 /** The time is the one of the request: an answer that was on its way during the Sign out is older than it. */
