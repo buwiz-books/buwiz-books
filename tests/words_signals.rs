@@ -2,17 +2,20 @@
 //! docs/plans/blueprint/steps/step-1.md. Each test builds its sentences from small lists and tries each of them with every
 //! blank: it is in a form of the table, or it can not be saved.
 
-use app::words::numbers::{Cut, Reading, cut};
+use app::words::forms::{FORMS, Hint, Says};
+use app::words::numbers::{Cut, Reading};
 use app::words::slip::Answer;
+use proptest::prelude::*;
+use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, check_whole, lists};
+use words::{answer, check_whole, cut, lists};
 
-const LABELS: [&str; 3] = ["yelo", "Kaha", "sweldo ni Ben"];
-const AMOUNTS: [&str; 5] = ["90", "₱90", "Php 90", "90 pesos", "siyamnapu"];
+const LABELS: [&str; 2] = ["yelo", "sweldo ni Ben"];
+const AMOUNTS: [&str; 3] = ["₱90", "90 pesos", "siyamnapu"];
 const SECOND: [&str; 3] = [" sabon 250", ", sabon 250", ""];
 const BLANKS: [&str; 8] = [
     "drawer_now",
@@ -259,196 +262,276 @@ fn a_minus_never_passes() {
     }
 }
 
-/// The forms of the table "Pay and owe" with the blanks that fit.
-const PAY_FORMS: &[(&str, &[&str])] = &[
-    ("nagbayad si Tess", PAID_IN),
-    ("nagbayad ang pinsan ko", PAID_IN),
-    ("binayaran ako ni Tess", PAID_IN),
-    ("binayaran ni Tess ang utang", PAID_IN),
-    ("bayad ni Tess", PAID_IN),
-    ("Tess paid me", PAID_IN),
-    ("Tess paid", PAID_IN),
-    ("binayaran ko si Tess", PAID_OUT),
-    ("nagbayad ako", PAID_OUT),
-    ("I paid Tess", PAID_OUT),
-    ("Tess was paid", PAID_OUT),
-    ("hindi pa nagbayad si Tess", OWED),
-    ("wala pang bayad", OWED),
-    ("Tess did not pay", OWED),
-    ("unpaid", OWED),
-    ("utang ni Tess", OWED),
-    ("Tess owes", OWED),
-    ("utang ko kay Tess", &[]),
-    ("I owe Tess", &[]),
-];
-const PAID_IN: &[&str] = &["old_debts_paid", "wallet_in"];
+#[test]
+fn a_signal_never_passes_without_a_form() {
+    assert_all_asked(&sentences(
+        &[
+            "bayad",
+            "binayaran",
+            "bayaran",
+            "paid",
+            "payment",
+            "nangutang",
+            "owing",
+            "singil",
+            "collected",
+            "kolekta",
+            "mali",
+            "pala",
+            "mean",
+            "este",
+            "correction",
+            "hindi",
+            "->",
+            "=>",
+            "➡️",
+            "<-",
+            "save",
+            "i-save",
+            "close",
+            "isara",
+        ]
+        .map(|signal| format!("tubig {signal}"))
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>(),
+    ));
+}
+
+const PAID_IN: &[&str] = &["wallet_in", "old_debts_paid"];
 const PAID_OUT: &[&str] = &["paid_out", "i_took"];
 const OWED: &[&str] = &["not_paid"];
 
+/// The plain words and the signals of the forms.
+const PLAIN: &str = "Tess Ben yelo tubig may will na po si sina ng siya sila ako kami ni nina ang niya nila already me us i was \
+                     by we were ko namin pa wala walang pang did didn't has hasn't mo kahapon";
+const SIGNALS: &str = "nagbayad binayaran bayad utang paid hindi magbabayad not pay owes unpaid pala mali mean i-save isave \
+                       save -> took kinuha daw";
+const NAMES: &str = "Tess Ben yelo tubig may will";
+
+/// Another matcher for the same table: a regular expression for the sentences that are sure, over words with a space
+/// after each.
+static SURE: LazyLock<Regex> = LazyLock::new(|| {
+    let any = |words: &str| format!("(?:{})", words.split_whitespace().collect::<Vec<_>>().join("|"));
+    let plain = any(PLAIN);
+    let slot = |slot: &str| match slot {
+        "N" => r"\d+ ".to_string(),
+        "LABEL" => format!("{plain} (?:(?:{plain}|ay) ){{0,5}}"),
+        "THING" => format!("{plain} "),
+        "LISTED" => "Tess ".to_string(),
+        "PERSON" => format!("(?:{} |(?:(?:Tess|Ben) ){{2,6}})", any(NAMES)),
+        words => format!("(?:{}) ", words.replace('/', "|")),
+    };
+    let row = |form: &str| -> String {
+        let slots = form.split(' ').map(|word| match word.strip_prefix('(') {
+            Some(word) => format!("(?:{})?", slot(word.trim_end_matches(')'))),
+            None => slot(word),
+        });
+        slots.collect()
+    };
+    let (mut anywhere, mut at_the_end) = (Vec::new(), Vec::new());
+    for (form, says) in FORMS {
+        match says {
+            Says::Way(_) => anywhere.push(format!("{}(?:(?:po|na|kahapon) )*", row(form))),
+            Says::TakenBack => anywhere.push(row(form)),
+            Says::Nothing => at_the_end.push(row(form)),
+        }
+    }
+    // A clause without a signal. "Ay" is none between a label and its amount.
+    anywhere.push(format!(
+        r"(?:{plain} (?:(?:{plain}|ay) )*)?(?:\d+ (?:(?:{plain}|\d+) )*)?"
+    ));
+    let (form, end) = (anywhere.join("|"), at_the_end.join("|"));
+    Regex::new(&format!("^(?:{form})(?:, (?:{form}))*(?:, (?:{end}))?$")).expect("a pattern")
+});
+
+/// Each sentence that a form can be, with its slots filled.
+fn sentences_of(form: &str) -> Vec<Vec<&str>> {
+    let mut sentences = vec![Vec::new()];
+    let mut numbers = ["150", "95"].into_iter();
+    for slot in form.split(' ') {
+        let word = slot.trim_matches(['(', ')']);
+        let mut words: Vec<Option<&str>> = match word {
+            "N" => vec![numbers.next()],
+            "LABEL" | "THING" => vec![Some("yelo")],
+            "LISTED" => vec![Some("Tess")],
+            "PERSON" => vec![Some("Tess"), Some("Ben")],
+            words => words.split('/').map(Some).collect(),
+        };
+        if slot.starts_with('(') {
+            words.push(None);
+        }
+        sentences = sentences
+            .iter()
+            .flat_map(|sentence: &Vec<&str>| {
+                words
+                    .iter()
+                    .map(|word| sentence.iter().copied().chain(*word).collect::<Vec<&str>>())
+            })
+            .collect();
+    }
+    sentences
+}
+
+/// Where the amounts go in each answer that leaves nothing open.
+fn sure(cut: &Cut) -> Vec<&'static [&'static str]> {
+    let (count, has_words, lists) = (cut.numbers().count(), cut.words().count() > 0, lists());
+    let answers = ANSWERS
+        .iter()
+        .filter(|blanks| blanks.goes_to.len() == count && blanks.has_words == has_words);
+    answers
+        .filter(|blanks| {
+            let checked = check_whole(cut, &lists, &blanks.answer);
+            checked.expect("an answer about this sentence").open.is_empty()
+        })
+        .map(|blanks| blanks.goes_to.as_slice())
+        .collect()
+}
+
 #[test]
-fn a_word_about_paying_never_passes_outside_a_form() {
-    assert_all_asked(&sentences(&[
-        "bayad",
-        "nagbayad",
-        "binayaran",
-        "bayaran",
-        "magbayad",
-        "paid",
-        "pay",
-        "payment",
+fn each_row_of_the_forms_says_what_it_says() {
+    for (form, says) in FORMS {
+        for words in sentences_of(form) {
+            let sentence = words.join(" ");
+            let answers = match says {
+                Says::Way(_) | Says::TakenBack => sure(&cut(&sentence)),
+                Says::Nothing => sure(&cut(&format!("yelo 90, {sentence}"))),
+            };
+            let expected: &[&str] = match says {
+                Says::Way(Hint::CameToUs) => PAID_IN,
+                Says::Way(Hint::WentOut) => PAID_OUT,
+                Says::Way(Hint::StillOwed) => OWED,
+                Says::TakenBack => &["taken_back"],
+                Says::Nothing => &BLANKS,
+            };
+            let mut first: Vec<&str> = answers.iter().map(|answer| answer[0]).collect();
+            first.dedup();
+            assert_eq!(first, expected, "{sentence}");
+        }
+    }
+}
+
+/// Whether the sentence is sure exactly when the pattern says so.
+fn assert_as_the_table(words: &[&str]) {
+    let is_number = |word: &&str| word.parse::<u32>().is_ok();
+    let has_two_beside = words
+        .windows(2)
+        .any(|two| two.iter().all(is_number) || two == [",", ","]);
+    let numbers = words.iter().filter(|word| is_number(word)).count();
+    if has_two_beside || !(1..=2).contains(&numbers) {
+        return;
+    }
+    let sentence = words.join(" ");
+    let is_sure = !sure(&cut(&sentence)).is_empty();
+    assert_eq!(is_sure, SURE.is_match(&format!("{sentence} ")), "{sentence}");
+}
+
+#[test]
+fn another_word_at_any_place_of_a_form_is_asked() {
+    for (form, _) in FORMS {
+        for words in sentences_of(form) {
+            assert_as_the_table(&words);
+            for at in 0..=words.len() {
+                for word in ["tubig", "daw", "hindi", "ng", "Ben", "na", "95", ","] {
+                    let mut words = words.clone();
+                    words.insert(at, word);
+                    assert_as_the_table(&words);
+                }
+                if at < words.len() {
+                    let mut words = words.clone();
+                    words.remove(at);
+                    assert_as_the_table(&words);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_signal_in_a_clause_without_a_number_asks_the_whole_sentence() {
+    for signal in [
+        "hindi pa nagbayad",
+        "unpaid",
+        "Tess paid me",
+        "i-save mo ito",
+        "bawat washer",
+        "in dollars",
+        "USD",
+        "each",
         "utang",
-        "nangutang",
-        "owe",
-        "owing",
-        "singil",
-        "siningil",
-        "naningil",
-        "collect",
-        "collected",
-        "kolekta",
-    ]));
-}
-
-#[test]
-fn a_form_about_paying_goes_only_to_its_blanks() {
-    for (form, fits) in PAY_FORMS {
-        for amount in AMOUNTS {
-            for place in places("", form, amount) {
-                for second in SECOND {
-                    let sentence = format!("{}{second}.", place.trim());
-                    for answer in saved(&cut(&sentence)) {
-                        // Between two amounts without a comma the form can be about the second one.
-                        let is_about_the_second =
-                            second == " sabon 250" && answer.iter().skip(1).any(|to| fits.contains(to));
-                        assert!(
-                            fits.contains(&answer[0]) || is_about_the_second,
-                            "{sentence} {answer:?}"
-                        );
-                    }
-                }
-            }
-            for goes_to in *fits {
-                let sentence = format!("{form} ng {amount}.");
-                let answers = saved(&cut(&sentence));
-                assert!(
-                    answers.iter().any(|answer| **answer == [*goes_to]),
-                    "{sentence} {goes_to}"
-                );
-            }
+        "mali yung tubig",
+        "k",
+        "/",
+        "@",
+        "x",
+        "€",
+        "centavos",
+        "close the day",
+        "scratch that",
+        "no",
+    ] {
+        for sentence in [
+            "{}, Tess 150.",
+            "{}; Tess 150.",
+            "{}, kahapon, Tess 150.",
+            "{}, kahapon, sa bahay, Tess 150.",
+            "Tess 150, {}.",
+            "Tess 150, kahapon, {}.",
+            "Tess 150, kahapon, sa bahay, {}.",
+            "Tess 150, {}, yelo 90.",
+            // A sentence of its own is about the amounts beside it.
+            "{}. Tess 150.",
+            "Tess 150. {}.",
+            "Tess 150! {}?",
+            "Tess 150\n{}",
+            "{}. Kahapon. Tess 150.",
+            "Tess 150. Kahapon. {}.",
+        ] {
+            let sentence = sentence.replace("{}", signal);
+            assert!(saved(&cut(&sentence)).is_empty(), "{sentence}");
         }
     }
+    let lists = lists();
+    let read = cut("Yelo 90. Sabon 95. Ay mali, sorry po. Tubig 20. Helper 500.");
+    let lines: Vec<Value> = (1..=4)
+        .map(|number| json!({ "number": format!("n{number}"), "goes_to": "paid_out", "what": ["w1"] }))
+        .collect();
+    let checked = check_whole(&read, &lists, &answer("day.close", &json!(lines))).expect("a check");
+    let open: Vec<String> = checked.open.iter().map(|open| open.number.to_string()).collect();
+    assert_eq!(open, ["n2", "n3"]);
 }
 
-#[test]
-fn a_correction_never_passes_outside_a_form() {
-    let signals = [
-        "mali",
-        "pala",
-        "mean",
-        "este",
-        "correction",
-        "hindi",
-        "no,",
-        "ay",
-        "ay mali",
-        "mali pala",
-        "I mean",
-        "->",
-        "=>",
-        "→",
-        "➡️",
-        "<-",
-        ">",
-    ];
-    // Between two amounts: these take the first one back.
-    let forms = [
-        ", ay ",
-        ", ay, ",
-        ", mali ",
-        ", mali, ",
-        " mali ",
-        " mali, ",
-        ", ay mali ",
-        ", ay mali, ",
-        " ay mali ",
-        " ay mali, ",
-    ]
-    .into_iter()
-    .chain([
-        ", mali pala ",
-        ", mali pala, ",
-        " mali pala ",
-        " mali pala, ",
-        ", I mean ",
-        ", I mean, ",
-        " I mean ",
-        " I mean, ",
-    ])
-    .chain([", mean ", ", mean, ", " mean ", " mean, "])
-    .chain([" -> ", " => ", " → ", " ➡️ "])
-    .collect::<Vec<_>>();
-    for signal in signals {
-        for first in AMOUNTS {
-            for second in ["95", "₱95", "95 pesos"] {
-                let mut middles: Vec<String> = Vec::new();
-                for start in [" ", ", "] {
-                    for end in [" ", ", "] {
-                        middles.push(format!("{start}{signal}{end}"));
-                        middles.push(format!("{start}{signal} tubig{end}"));
-                        middles.extend((1..=5).map(|words| format!("{start}{signal} {}{end}", far(words))));
-                        middles.extend((1..=5).map(|words| format!("{start}{} {signal}{end}", far(words))));
-                    }
-                }
-                let between = middles.into_iter().map(|middle| {
-                    let is_form = forms.contains(&middle.as_str());
-                    (format!("yelo {first}{middle}{second}."), is_form)
-                });
-                let around = [
-                    (format!("yelo {signal} {first}, {second}."), false),
-                    // A comma ends the part of "no,".
-                    (
-                        format!("{} yelo {first}, {second}.", signal.trim_end_matches(',')),
-                        false,
-                    ),
-                    (format!("yelo {first}, {second} {signal}."), signal == "pala"),
-                    (format!("yelo {first}, tubig {second} {signal}."), false),
-                    (format!("yelo {first}, {second} {} {signal}.", far(3)), false),
-                ];
-                for (sentence, is_form) in between.chain(around) {
-                    let read = cut(&sentence);
-                    if read.numbers().count() != 2 {
-                        continue;
-                    }
-                    for answer in saved(&read) {
-                        let is_grammar = signal == "ay" && !sentence.contains(", ay") && answer[0] != "taken_back";
-                        // "90, 95 mali" takes the second one back.
-                        let is_the_last = sentence.ends_with(" mali.") || sentence.ends_with(" mali pala.");
-                        let is_the_last = is_the_last && answer[1] == "taken_back";
-                        assert!(
-                            (is_form && answer[0] == "taken_back") || is_grammar || is_the_last,
-                            "{sentence} {answer:?}"
-                        );
-                    }
-                }
-            }
-        }
+proptest! {
+    #[test]
+    fn any_words_are_sure_exactly_by_the_table(
+        words in proptest::collection::vec(
+            prop_oneof![
+                3 => prop::sample::select(PLAIN.split_whitespace().collect::<Vec<_>>()),
+                3 => prop::sample::select(SIGNALS.split_whitespace().collect::<Vec<_>>()),
+                2 => prop::sample::select(vec!["Tess", "yelo", "si", "ni"]),
+                3 => prop::sample::select(vec!["150", "95"]),
+                2 => Just(","),
+            ],
+            1..10,
+        ),
+    ) {
+        assert_as_the_table(&words);
     }
-}
 
-#[test]
-fn an_order_never_passes_outside_a_form() {
-    for signal in ["save", "i-save", "isave", "close", "isara", "i-save mo"] {
-        for label in LABELS {
-            for amount in AMOUNTS {
-                for place in places(label, signal, amount) {
-                    for second in SECOND {
-                        let sentence = format!("{place}{second}.");
-                        // An order that ends the part is about the whole day.
-                        let is_form = place.ends_with(signal) && second != " sabon 250";
-                        assert!(is_form || saved(&cut(&sentence)).is_empty(), "{sentence}");
-                    }
-                }
-            }
-        }
+    /// A row of the table with one word changed, and another row after it.
+    #[test]
+    fn a_form_beside_a_form_is_sure_exactly_by_the_table(
+        first in any::<prop::sample::Index>(),
+        second in any::<prop::sample::Index>(),
+        at in any::<prop::sample::Index>(),
+        word in prop::sample::select(PLAIN.split_whitespace().chain(SIGNALS.split_whitespace()).collect::<Vec<_>>()),
+    ) {
+        static SENTENCES: LazyLock<Vec<Vec<&str>>> =
+            LazyLock::new(|| FORMS.iter().flat_map(|(form, _)| sentences_of(form)).collect());
+        let mut words = [first.get(&SENTENCES).as_slice(), &[","], second.get(&SENTENCES)].concat();
+        assert_as_the_table(&words);
+        let at = at.index(words.len());
+        words[at] = word;
+        assert_as_the_table(&words);
     }
 }

@@ -114,21 +114,63 @@ pub(super) fn changes_the_number(key: &str) -> bool {
     )
 }
 
-/// The families of "bayad", "pay", "utang", "owe", "singil" and "collect".
+/// The families of "bayad", "pay", "utang", "owe", "singil" and "collect", and of money that is taken or given back.
 pub(super) fn is_about_paying(key: &str) -> bool {
     const PARTS: [&str; 8] = ["bayad", "bayar", "nayar", "utang", "ingil", "collect", "olekt", "paid"];
     // An umbrella, calm, thin, and two places for money.
     const OTHERS: [&str; 5] = ["payong", "payapa", "payat", "paymaya", "paypal"];
     let is_pay = (key.starts_with("pay") && !OTHERS.contains(&key))
-        || matches!(key, "repay" | "prepay" | "overpay" | "underpay" | "iou");
-    is_pay || key.starts_with("owe") || key.starts_with("owing") || PARTS.iter().any(|part| key.contains(part))
+        || matches!(key, "repay" | "prepay" | "overpay" | "underpay" | "iou" | "due");
+    let is_taken = matches!(
+        key,
+        "took"
+            | "take"
+            | "taken"
+            | "kinuha"
+            | "kumuha"
+            | "kunin"
+            | "nakuha"
+            | "kukunin"
+            | "binalik"
+            | "ibinalik"
+            | "ibalik"
+            | "nagbalik"
+            | "isinauli"
+            | "sinauli"
+            | "returned"
+            | "refund"
+            | "refunded"
+    );
+    is_pay
+        || is_taken
+        || key.starts_with("owe")
+        || key.starts_with("owing")
+        || PARTS.iter().any(|part| key.contains(part))
 }
 
 /// A word that takes back what was said. "Ay" and the words for "no" need more than the word.
 pub(super) fn is_correcting(key: &str) -> bool {
     matches!(
         key,
-        "mali" | "nagkamali" | "pala" | "mean" | "meant" | "este" | "correction" | "wrong" | "oops" | "scratch"
+        "mali"
+            | "nagkamali"
+            | "pala"
+            | "mean"
+            | "meant"
+            | "este"
+            | "correction"
+            | "wrong"
+            | "oops"
+            | "scratch"
+            | "undo"
+            | "cancel"
+            | "cancelled"
+            | "canceled"
+            | "kansela"
+            | "instead"
+            | "imbes"
+            | "naging"
+            | "or"
     )
 }
 
@@ -147,6 +189,33 @@ pub(super) fn is_arrow_to_the_right(sign: char) -> bool {
 
 pub(super) fn is_no(key: &str) -> bool {
     matches!(key, "hindi" | "di" | "no" | "not")
+}
+
+/// Words that say that it did not happen, or that nobody is sure.
+pub(super) fn is_doubt(key: &str) -> bool {
+    matches!(
+        key,
+        "kung"
+            | "pag"
+            | "kapag"
+            | "if"
+            | "when"
+            | "dapat"
+            | "sana"
+            | "should"
+            | "baka"
+            | "maybe"
+            | "siguro"
+            | "parang"
+            | "yata"
+            | "ata"
+            | "daw"
+            | "raw"
+            | "nobody"
+            | "never"
+            | "ayaw"
+            | "huwag"
+    )
 }
 
 /// An order to the app.

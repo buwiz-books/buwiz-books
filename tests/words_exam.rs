@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use app::words::numbers::{Ask, Cut, NumberName, Reading, cut};
+use app::words::numbers::{Ask, Cut, NumberName, Reading};
 use app::words::slip::{Answer, Blank, Checked, GoesTo, Line, Lists, Person, Question, Refused, SlipAction};
 use laravel::numeric::Decimal;
 use serde::Deserialize;
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{check_whole, evening, number};
+use words::{check_whole, cut, evening, number};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -264,9 +264,12 @@ fn our_code_multiplies_for_three_washers() {
     let cut = cut(&sentence.sentence);
     let offered = cut.numbers().find_map(|number| match &number.reading {
         Reading::Ask(Ask::Times { count, each, total }) => Some((*count, each.value().clone(), total.value().clone())),
-        Reading::Ask(Ask::Amount) | Reading::One(_) | Reading::Choose(_) | Reading::NotMoney(_) | Reading::Weak(_) => {
-            None
-        }
+        Reading::Ask(Ask::Amount)
+        | Reading::One(_)
+        | Reading::Choose(_)
+        | Reading::Apart { .. }
+        | Reading::NotMoney(_)
+        | Reading::Weak(_) => None,
     });
     assert_eq!(offered, Some((3, Decimal::from(400), Decimal::from(1_200))));
 }

@@ -1,12 +1,13 @@
 //! The numbers of a text, by the table "How a number is read" in docs/plans/blueprint/steps/step-1.md.
 
-use app::words::numbers::{Cut, PieceKind, cut};
+use app::words::numbers::{Cut, PieceKind, TooLong};
 use laravel::numeric::Decimal;
 use proptest::prelude::*;
+use std::time::{Duration, Instant};
 
 #[path = "support/words.rs"]
 mod words;
-use words::readings;
+use words::{cut, readings};
 
 fn amount(text: &str) -> Decimal {
     text.parse().expect("an amount")
@@ -57,8 +58,6 @@ fn digits_in_every_common_form() {
     assert_read(&[
         ("3,270", &["3270"]),
         ("3270", &["3270"]),
-        ("3 270", &["3270"]),
-        ("3\u{A0}270", &["3270"]),
         ("₱3,270", &["3270"]),
         ("₱ 3,270", &["3270"]),
         ("P3,270", &["3270"]),
@@ -145,6 +144,10 @@ fn unclear_numbers_are_asked() {
         ("3,27", &["327 or 3.27"]),
         ("3.270", &["3270 or 3.27"]),
         ("3.2", &["3200 or 3.2"]),
+        ("3 270", &["3270 or 3 and 270"]),
+        ("3\u{A0}270", &["3270 or 3 and 270"]),
+        ("Kaha 8 500", &["8500 or 8 and 500"]),
+        ("Kaha 8  500", &["ask"]),
         ("1k5", &["1500 or 1005"]),
         ("seven eighty", &["780 or 7.8"]),
         ("seven eighty five", &["785 or 7.85"]),
@@ -159,6 +162,11 @@ fn unclear_numbers_are_asked() {
         ("tatlong washer, tig-apat na raan", &["count", "3 x 400 = 1200"]),
         ("3 washers, 400 each", &["count", "3 x 400 = 1200"]),
         ("3 x ₱30", &["3 x 30 = 90"]),
+        ("3x₱500", &["3 x 500 = 1500"]),
+        ("3x P500", &["3 x 500 = 1500"]),
+        ("3x Php 500", &["3 x 500 = 1500"]),
+        ("3X ₱500", &["3 x 500 = 1500"]),
+        ("3×₱500", &["3 x 500 = 1500"]),
         ("3 x Php 30", &["3 x 30 = 90"]),
         ("20 sasakyan. Sweldo tig-400", &["count", "ask"]),
         ("tig-400", &["ask"]),
@@ -303,7 +311,38 @@ fn a_money_mark_makes_it_money() {
         ("daang piso", &["ask"]),
         ("₱ yelo", &["ask"]),
         ("singkwentapesos", &["ask"]),
-        ("#5 500", &["ask"]),
+        ("Php. 500", &["500"]),
+        ("Php.500", &["500"]),
+        ("PHP. 1,500", &["1500"]),
+        ("P.500", &["500"]),
+        ("P. 500", &["500"]),
+        ("Yelo P.90, sabon 250", &["ask", "250"]),
+    ]);
+}
+
+#[test]
+fn the_word_before_says_what_the_first_of_two_numbers_is() {
+    assert_read(&[
+        ("alas 8 500 yelo", &["time", "500"]),
+        ("ika 8 500 yelo", &["date", "500"]),
+        ("Enero 8 500 yelo", &["date", "500"]),
+        ("Jan. 8 500 yelo", &["ask", "500"]),
+        ("#5 500", &["label", "500"]),
+        ("no. 5 500", &["label", "500"]),
+        ("table 5 500", &["label", "500"]),
+        ("mesa 12 500", &["label", "500"]),
+    ]);
+}
+
+#[test]
+fn a_small_number_word_before_another_word_is_not_added() {
+    assert_read(&[
+        ("limang daan at dalawang galon ng tubig", &["ask"]),
+        ("one thousand and two boxes of soap 90", &["ask", "90"]),
+        ("isang libo at limang daan na yelo", &["1500"]),
+        ("limang daan at dalawampu", &["520"]),
+        ("limang daan at dalawampung piso", &["520"]),
+        ("limang daan at dalawampu, yelo 90", &["520", "90"]),
     ]);
 }
 
@@ -314,6 +353,11 @@ fn a_count_is_sure_or_asked() {
         ("50 helper, 1,500 palengke", &["ask", "1500"]),
         // A person or an order can name a cost, so only a linker makes a count.
         ("50 helper", &["ask"]),
+        // A word after the thing makes another thing of it.
+        ("90 motor oil", &["ask"]),
+        ("90 car wash soap", &["ask"]),
+        ("5 kilo ng baboy, 1,400", &["ask", "1400"]),
+        ("Baboy, 5 kilo, 1,400", &["count", "1400"]),
         ("Yelo 90 and 50 helper", &["90", "ask"]),
         ("Yelo 90 at 50 helper", &["90", "ask"]),
         ("5 orders", &["ask"]),
@@ -376,7 +420,7 @@ fn an_amount_for_each_is_asked_with_its_count() {
         ("bawat isa ₱400", &["weak 1", "ask"]),
         ("Tig-isa sila 500", &["weak 1", "ask"]),
         ("tiglilimang piso, tig-lilima 90", &["ask", "ask"]),
-        ("Sweldo bawat isang helper sa umaga 400", &["count", "ask"]),
+        ("Sweldo bawat isang helper sa umaga 400", &["weak 1", "ask"]),
         // No price is for a gram, and a price for another unit says nothing about this count.
         ("500g @ 250/kilo", &["count", "ask"]),
         ("5 balde, 250/kilo", &["count", "ask"]),
@@ -406,7 +450,8 @@ fn times_and_dates_in_every_common_form() {
         ("8 p.m.", &["time"]),
         ("8 a.m. yelo 90", &["time", "90"]),
         ("January 18, 2027", &["date", "date"]),
-        ("January 18 2027", &["date"]),
+        ("January 18 2027", &["date", "date"]),
+        ("January 18 2030 kaha", &["date", "ask"]),
         ("January 18, 2027. Kaha 3,270", &["date", "date", "3270"]),
         ("18 January 2027", &["date", "date"]),
         ("June 18, 2027", &["date", "date"]),
@@ -445,7 +490,7 @@ fn number_words_with_a_linker_or_a_short_joint() {
         ("5 grand lang, yelo 90", &["5000", "90"]),
         // Only the last word of a part is a thousand.
         ("Grand total 5,000", &["ask"]),
-        ("Sweldo 500 grand total 5,000", &["ask", "5000"]),
+        ("Sweldo 500 grand total 5,000", &["ask", "ask"]),
         ("fifties 3", &["ask"]),
         ("twenties", &["ask"]),
         ("five thousands", &["ask"]),
@@ -539,11 +584,51 @@ fn very_long_or_odd_text_is_safe() {
     for part in parts {
         let text: String = part.chars().cycle().take(4_000).collect();
         assert_whole(&text, &cut(&text));
+        assert_eq!(app::words::numbers::cut(&(text + "a")), Err(TooLong));
     }
     assert!(cut("").pieces.is_empty());
     let peña = cut("Utang ni Pen\u{303}a 90");
     assert_eq!(peña.words().last().expect("a word").text, "Pen\u{303}a");
     assert_eq!(peña.numbers().count(), 1);
+}
+
+/// Four times the text takes about four times the work, where a walk back over the whole run would take sixteen times.
+#[test]
+fn the_work_grows_with_the_length_and_not_faster() {
+    for (start, part) in [
+        ("", "₱"),
+        ("500 ", "po "),
+        ("", "p"),
+        ("", "p "),
+        ("", "na "),
+        ("3", " ₱"),
+        ("", "1 "),
+        ("", "isang "),
+        ("", "USD "),
+        ("", ","),
+        ("", "3 kilo "),
+        ("bawat ", "po "),
+        ("3 kilo ", "@ "),
+        ("", "a."),
+        ("", "at "),
+        ("", "1,"),
+        ("", "a-"),
+    ] {
+        let time_of = |length: usize| {
+            let text: String = start.chars().chain(part.chars().cycle()).take(length).collect();
+            let times = (0..3).map(|_| {
+                let begin = Instant::now();
+                cut(&text);
+                begin.elapsed()
+            });
+            times.min().expect("three times")
+        };
+        let (short, long) = (time_of(1_000), time_of(4_000));
+        assert!(
+            long < short * 10 + Duration::from_millis(20),
+            "{part:?}: {short:?} and {long:?}"
+        );
+    }
 }
 
 /// Text that looks like an evening: numbers, number words and signs in any order.

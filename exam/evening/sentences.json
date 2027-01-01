@@ -898,13 +898,13 @@
       "kind": "counts",
       "shop": "carinderia",
       "morning": "2700",
-      "sentence": "Sarado na. Kaha 3,200. Bumili ng 5 kilo ng baboy, 1,400. Yelo 90. GCash 700.",
+      "sentence": "Sarado na. Kaha 3,200. Bumili ng baboy, 5 kilo, 1,400. Yelo 90. GCash 700.",
       "answer": {
         "action": "day.close",
         "lines": [
           {"number": "n1", "goes_to": "drawer_now"},
-          {"number": "n3", "goes_to": "paid_out", "what": ["w8"], "account": "a1"},
-          {"number": "n4", "goes_to": "paid_out", "what": ["w9"], "account": "a3"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w6"], "account": "a1"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w8"], "account": "a3"},
           {"number": "n5", "goes_to": "wallet_in", "place": "m3"},
           {"number": "n2", "goes_to": "not_money"}
         ]

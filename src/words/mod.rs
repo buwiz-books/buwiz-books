@@ -1,6 +1,7 @@
 //! Reads a sentence about an evening. Pure code: text goes in, and numbers with names and a checked answer come out.
 //! This file holds the words of languages, not of countries.
 
+pub mod forms;
 pub mod numbers;
 mod said;
 mod signals;

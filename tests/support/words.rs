@@ -3,10 +3,14 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use app::actions::day_sum::{DRAWER, Drawer, Evening, NotPaid, OldDebt, PaidOut, Said};
-use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, Reading, cut};
+use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, Reading};
 use app::words::slip::{Answer, Blank, Checked, Lists, Person, Refused, check};
 use laravel::numeric::Decimal;
 use serde_json::{Value, json};
+
+pub fn cut(text: &str) -> Cut {
+    app::words::numbers::cut(text).expect("a text of a usual length")
+}
 
 pub fn lists() -> Lists {
     let list = |names: &[&str]| names.iter().map(ToString::to_string).collect();
@@ -107,12 +111,19 @@ fn in_short(reading: &Reading) -> String {
     match reading {
         Reading::One(amount) => text(amount),
         Reading::Choose([first, second]) => format!("{} or {}", text(first), text(second)),
+        Reading::Apart {
+            joined,
+            apart: [first, second],
+        } => {
+            format!("{} or {} and {}", text(joined), text(first), text(second))
+        }
         Reading::Ask(Ask::Times { count, each, total }) => format!("{count} x {} = {}", text(each), text(total)),
         Reading::Ask(Ask::Amount) => "ask".into(),
         Reading::NotMoney(NotMoney::Time) => "time".into(),
         Reading::NotMoney(NotMoney::Date) => "date".into(),
         Reading::NotMoney(NotMoney::Percent) => "percent".into(),
         Reading::NotMoney(NotMoney::Count) => "count".into(),
+        Reading::NotMoney(NotMoney::Label) => "label".into(),
         Reading::Weak(amount) => format!("weak {}", text(amount)),
     }
 }

@@ -99,6 +99,11 @@ pub enum Reading {
     One(Amount),
     /// Two amounts that it can mean. The person picks.
     Choose([Amount; 2]),
+    /// "3 270": one amount, or two numbers beside each other.
+    Apart {
+        joined: Amount,
+        apart: [Amount; 2],
+    },
     Ask(Ask),
     NotMoney(NotMoney),
     /// The word for one. It is mostly an article, as in "one more".
@@ -119,6 +124,8 @@ pub enum NotMoney {
     Date,
     Percent,
     Count,
+    /// The number of a table or of a paper.
+    Label,
 }
 
 const UNCLEAR: Reading = Reading::Ask(Ask::Amount);
@@ -151,7 +158,7 @@ impl Reading {
             (Self::One(each) | Self::Weak(each), Some(count)) => Self::times(count, &each),
             (Self::Weak(one), None) => Self::Weak(one),
             (Self::NotMoney(why), _) => Self::NotMoney(why),
-            (Self::One(_), None) | (Self::Choose(_) | Self::Ask(_), _) => UNCLEAR,
+            (Self::One(_), None) | (Self::Choose(_) | Self::Apart { .. } | Self::Ask(_), _) => UNCLEAR,
         }
     }
 }
@@ -190,7 +197,23 @@ pub struct Piece {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cut {
     pub pieces: Vec<Piece>,
+    /// What ends at each piece.
+    pub(super) ends: Vec<End>,
 }
+
+/// A sentence ends at a point, "!", "?" and a line end, and a clause also at a comma and a semicolon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum End {
+    No,
+    Clause,
+    Sentence,
+}
+
+/// A text that is longer than any sentence about a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLong;
+
+const LONGEST_TEXT: usize = 4_000;
 
 impl Cut {
     pub fn numbers(&self) -> impl Iterator<Item = &Number> {
@@ -208,20 +231,30 @@ impl Cut {
     }
 }
 
-/// Cuts a text of any length. The work grows with the length and not faster.
-pub fn cut(text: &str) -> Cut {
+/// Cuts a text of at most 4,000 letters and signs. The work grows with the length and not faster.
+pub fn cut(text: &str) -> Result<Cut, TooLong> {
+    if text.chars().nth(LONGEST_TEXT).is_some() {
+        return Err(TooLong);
+    }
     let tokens = tokens(text);
+    let ends = ends(&tokens);
     let is_turned = text
         .chars()
         .any(|sign| matches!(sign, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
-    let mut runs = read_runs(text, &tokens);
-    ask_about_signals(text, &tokens, &mut runs);
+    let mut runs = read_runs(text, &tokens, &ends);
+    ask_about_signals(text, &tokens, &ends, &mut runs);
     if is_turned {
         runs.iter_mut().for_each(|run| run.reading = UNCLEAR);
     }
-    Cut {
-        pieces: pieces(text, &tokens, runs),
-    }
+    Ok(pieces(text, &tokens, &ends, runs))
+}
+
+/// How many tokens without a meaning of their own can stand between two that belong together. More is no sentence, and a
+/// bound keeps the work small.
+const FAR: usize = 4;
+
+fn first_with_a_meaning<'a>(mut tokens: impl Iterator<Item = &'a Token>) -> Option<&'a Token> {
+    tokens.by_ref().take(FAR).find(|token| !token.is_passed_over())
 }
 
 /// A number with the tokens that it stands for.
@@ -244,22 +277,23 @@ struct Quantity {
 impl ReadRun {
     fn is_money(&self) -> bool {
         match self.reading {
-            Reading::One(_) | Reading::Choose(_) | Reading::Ask(_) => true,
+            Reading::One(_) | Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => true,
             Reading::NotMoney(_) | Reading::Weak(_) => false,
         }
     }
 }
 
-fn read_runs(text: &str, tokens: &[Token]) -> Vec<ReadRun> {
-    let has_amounts_first = has_amounts_first(text, tokens);
+fn read_runs(text: &str, tokens: &[Token], ends: &[End]) -> Vec<ReadRun> {
+    let has_amounts_first = has_amounts_first(text, tokens, ends);
     let mut runs = Vec::new();
     let mut start = 0;
     while start < tokens.len() {
-        let end = end_of_number(tokens, start);
+        let end = end_of_number(tokens, ends, start);
         if end > start {
             let run = Run {
                 text,
                 tokens,
+                ends,
                 start,
                 end,
                 has_amounts_first,
@@ -278,9 +312,12 @@ fn read_runs(text: &str, tokens: &[Token]) -> Vec<ReadRun> {
     runs
 }
 
-fn pieces(text: &str, tokens: &[Token], runs: Vec<ReadRun>) -> Vec<Piece> {
+fn pieces(text: &str, tokens: &[Token], ends: &[End], runs: Vec<ReadRun>) -> Cut {
     let mut runs = runs.into_iter().peekable();
-    let mut pieces = Vec::new();
+    let mut cut = Cut {
+        pieces: Vec::new(),
+        ends: Vec::new(),
+    };
     let (mut numbers, mut words, mut start) = (0, 0, 0);
     while let Some(token) = tokens.get(start) {
         let (at, kind, end) = if let Some(run) = runs.next_if(|run| run.start == start) {
@@ -303,238 +340,157 @@ fn pieces(text: &str, tokens: &[Token], runs: Vec<ReadRun>) -> Vec<Piece> {
             };
             (token.at.clone(), PieceKind::Word(word), start + 1)
         };
-        pieces.push(Piece { at, kind });
+        cut.pieces.push(Piece { at, kind });
+        cut.ends.push(ends[end - 1]);
         start = end;
     }
-    pieces
+    cut
 }
 
-/// How a number is told to be an amount for each of several.
+/// What the price is for, when the words say it.
 struct ForEach {
-    /// In a form of the table, so that a count before it can multiply it.
-    is_in_form: bool,
-    /// What the price is for, when the words say it.
     unit: Option<String>,
 }
 
 impl ForEach {
-    /// Two signals at one number, as in "@ 250/kilo".
-    fn and(self, other: Option<Self>) -> Self {
-        let Some(other) = other else { return self };
-        let is_same = self.unit.is_none() || other.unit.is_none() || self.unit == other.unit;
-        Self {
-            is_in_form: self.is_in_form && other.is_in_form && is_same,
-            unit: self.unit.or(other.unit),
-        }
-    }
-
     fn fits(&self, quantity: &Quantity) -> bool {
         let is_same = self.unit.as_ref().is_none_or(|unit| *unit == quantity.unit);
-        self.is_in_form && is_same && !is_a_small_unit(&quantity.unit)
+        is_same && !is_a_small_unit(&quantity.unit)
     }
 }
 
-/// Asks about every amount that has a signal in its part: an amount for each, another money or another scale. A signal
-/// right beside one amount belongs to that one, and any other signal to the amounts on both sides.
-fn ask_about_signals(text: &str, tokens: &[Token], runs: &mut [ReadRun]) {
-    let mut is_changed = vec![false; runs.len()];
-    let mut for_each: Vec<Option<ForEach>> = Vec::new();
-    for run in runs.iter() {
-        for_each.push(run.is_for_each.then_some(ForEach {
-            is_in_form: true,
-            unit: None,
-        }));
-    }
-    for (position, sides) in amounts_beside(tokens, runs).into_iter().enumerate() {
-        let near = Near {
-            tokens,
-            runs,
-            position,
-            sides,
-        };
-        if let Some(each) = tokens[position].each() {
-            for (run, found) in near.for_each(each) {
-                for_each[run] = Some(found.and(for_each[run].take()));
-            }
-        }
-        if changes_numbers(text, tokens, position, &near) {
-            near.owners().into_iter().for_each(|run| is_changed[run] = true);
-        }
-    }
+/// Asks about every amount of a clause with a signal for an amount for each, another money or another scale. A count
+/// before an amount for each multiplies it, when the signal is right beside the amount.
+fn ask_about_signals(text: &str, tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
     let mut counted: Option<usize> = None;
-    for (position, for_each) in for_each.into_iter().enumerate() {
-        let before = position.checked_sub(1).map_or(0, |before| runs[before].end);
-        if (before..runs[position].start).any(|token| ends_a_sentence(tokens, token)) {
-            counted = None;
-        }
-        if runs[position].is_money() {
-            if is_changed[position] {
+    let (mut start, mut next) = (0, 0);
+    while start < tokens.len() {
+        let end = (start..tokens.len())
+            .find(|at| ends[*at] != End::No)
+            .unwrap_or(tokens.len());
+        let first = next;
+        next += runs[first..].iter().take_while(|run| run.start < end).count();
+        let (is_changed, is_for_each) = signals_in(text, tokens, start..end, &runs[first..next]);
+        for position in first..next {
+            if runs[position].is_money() && is_changed {
                 runs[position].reading = UNCLEAR;
                 runs[position].quantity = None;
-            } else if let Some(for_each) = for_each {
-                let fits = |run: &usize| {
-                    runs[*run]
-                        .quantity
-                        .as_ref()
-                        .is_some_and(|quantity| for_each.fits(quantity))
-                };
-                let counting = counted.filter(fits);
-                let count = counting.and_then(|run| runs[run].quantity.as_ref()?.count);
-                if let Some(run) = counting {
-                    runs[run].reading = Reading::NotMoney(NotMoney::Count);
-                }
-                let reading = std::mem::replace(&mut runs[position].reading, UNCLEAR);
-                runs[position].reading = reading.for_each(count);
+            } else if runs[position].is_money() && is_for_each {
+                multiply(tokens, runs, position, counted);
+            }
+            if !matches!(runs[position].reading, Reading::Weak(_)) {
+                counted = runs[position].quantity.is_some().then_some(position);
             }
         }
-        if !matches!(runs[position].reading, Reading::Weak(_)) {
-            counted = runs[position].quantity.is_some().then_some(position);
+        if ends.get(end) == Some(&End::Sentence) {
+            counted = None;
         }
+        start = end + 1;
     }
 }
 
-/// For each token outside the amounts, the amounts before and after it in its part of the sentence.
-fn amounts_beside(tokens: &[Token], runs: &[ReadRun]) -> Vec<[Option<usize>; 2]> {
-    let mut beside = vec![[None, None]; tokens.len()];
-    let mut run_at = vec![None; tokens.len()];
-    for (position, run) in runs.iter().enumerate() {
-        run_at[run.start..run.end].fill(Some(position));
-    }
-    let mut look = |side: usize, positions: &mut dyn Iterator<Item = usize>| {
-        let mut amount = None;
-        for position in positions {
-            match run_at[position] {
-                Some(run) if runs[run].is_money() => amount = Some(run),
-                None if ends_a_part_at(tokens, position) => amount = None,
-                // Also in "tig-isa", which is no amount itself.
-                Some(_) | None => beside[position][side] = amount,
-            }
+/// Whether the clause speaks of another money or scale, and whether it speaks of an amount for each.
+fn signals_in(text: &str, tokens: &[Token], clause: Range<usize>, runs: &[ReadRun]) -> (bool, bool) {
+    let mut is_changed = false;
+    let mut is_for_each = runs.iter().any(|run| run.is_for_each);
+    let mut runs = runs.iter().peekable();
+    for position in clause {
+        while runs.next_if(|run| run.end <= position).is_some() {}
+        if runs.peek().is_none_or(|run| position < run.start) {
+            is_changed |= changes_numbers(text, tokens, position);
+            is_for_each |= tokens[position].each().is_some();
         }
+    }
+    (is_changed, is_for_each)
+}
+
+fn multiply(tokens: &[Token], runs: &mut [ReadRun], position: usize, counted: Option<usize>) {
+    let for_each = for_each(tokens, &runs[position]);
+    let fits = |run: &usize| {
+        let quantity = runs[*run].quantity.as_ref();
+        quantity.is_some_and(|quantity| for_each.as_ref().is_some_and(|each| each.fits(quantity)))
     };
-    look(0, &mut (0..tokens.len()));
-    look(1, &mut (0..tokens.len()).rev());
-    beside
+    let counting = counted.filter(fits);
+    let count = counting.and_then(|run| runs[run].quantity.as_ref()?.count);
+    if let Some(run) = counting {
+        runs[run].reading = Reading::NotMoney(NotMoney::Count);
+    }
+    let reading = std::mem::replace(&mut runs[position].reading, UNCLEAR);
+    runs[position].reading = reading.for_each(count);
 }
 
-/// A token that is in no amount, with the amounts on both sides of it.
-struct Near<'a> {
-    tokens: &'a [Token],
-    runs: &'a [ReadRun],
-    position: usize,
-    sides: [Option<usize>; 2],
+/// What the amount is for, when a signal stands right beside it: "@ 250", "250/kilo", "bawat washer 400" or "tig-400".
+fn for_each(tokens: &[Token], run: &ReadRun) -> Option<ForEach> {
+    let before: Vec<&Token> = tokens[..run.start]
+        .iter()
+        .rev()
+        .take(FAR)
+        .filter(|token| !token.is_passed_over())
+        .collect();
+    let mut after = tokens[run.end..]
+        .iter()
+        .take(FAR)
+        .filter(|token| !token.is_passed_over());
+    let mut units = Vec::new();
+    match before.as_slice() {
+        [each, ..] if each.each() == Some(Each::AmountAfter) => units.push(None),
+        [each, ..] if each.each() == Some(Each::EitherSide) => units.push(None),
+        [thing, each, ..] if each.each() == Some(Each::EitherSide) => units.push(thing.as_unit()),
+        _ => {}
+    }
+    match after.next() {
+        // "400 each" says no unit.
+        Some(each) if each.is_word(|word| each_word(word) == Some(Each::AmountBefore)) => units.push(None),
+        Some(each) if each.each().is_some_and(|each| each != Each::AmountAfter) => {
+            units.push(after.next().and_then(Token::as_unit));
+        }
+        Some(_) | None => {}
+    }
+    let is_said = run.is_for_each || !units.is_empty();
+    let mut units = units.into_iter().flatten();
+    let unit = units.next();
+    let is_one = units.all(|other| Some(&other) == unit.as_ref());
+    (is_said && is_one).then_some(ForEach { unit })
 }
 
-impl Near<'_> {
-    /// The tokens up to the amount before, without those that have no meaning of their own.
-    fn up_to_before(&self, run: usize) -> impl Iterator<Item = &Token> {
-        let between = &self.tokens[self.runs[run].end..self.position];
-        between.iter().rev().filter(|token| !token.is_passed_over())
-    }
-
-    fn up_to_after(&self, run: usize) -> impl Iterator<Item = &Token> {
-        let between = &self.tokens[self.position + 1..self.runs[run].start];
-        between.iter().filter(|token| !token.is_passed_over())
-    }
-
-    fn is_right_after(&self) -> bool {
-        self.sides[0].is_some_and(|run| self.up_to_before(run).next().is_none())
-    }
-
-    fn is_right_before(&self) -> bool {
-        self.sides[1].is_some_and(|run| self.up_to_after(run).next().is_none())
-    }
-
-    /// The amounts that the signal is about.
-    fn owners(&self) -> Vec<usize> {
-        let sides = match (self.is_right_after(), self.is_right_before()) {
-            (true, false) => [self.sides[0], None],
-            (false, true) => [None, self.sides[1]],
-            (true, true) | (false, false) => self.sides,
-        };
-        sides.into_iter().flatten().collect()
-    }
-
-    fn for_each(&self, each: Each) -> Vec<(usize, ForEach)> {
-        let in_form = |unit: Option<String>| ForEach { is_in_form: true, unit };
-        let [before, after] = self.sides;
-        match (each, before, after) {
-            (Each::AmountAfter, _, Some(after)) if self.is_right_before() => return vec![(after, in_form(None))],
-            (Each::AmountBefore, Some(before), _) if self.is_right_after() => {
-                let unit = if self.tokens[self.position].key.is_empty() {
-                    self.unit_after()
-                } else {
-                    None
-                };
-                return vec![(before, in_form(unit))];
-            }
-            (Each::AmountAfter | Each::AmountBefore | Each::EitherSide, _, _) => {}
-        }
-        let is_either = each == Each::EitherSide;
-        let mut found = Vec::new();
-        if let Some(before) = before {
-            found.push((
-                before,
-                ForEach {
-                    is_in_form: is_either && self.is_right_after(),
-                    unit: self.unit_after(),
-                },
-            ));
-        }
-        if let Some(after) = after {
-            found.push((
-                after,
-                ForEach {
-                    is_in_form: is_either && self.up_to_after(after).take(2).count() <= 1,
-                    unit: self.unit_after(),
-                },
-            ));
-        }
-        found
-    }
-
-    /// The thing that the price is for, and nothing for "isa" and "one".
-    fn unit_after(&self) -> Option<String> {
-        let mut after = self.tokens[self.position + 1..].iter();
-        let thing = after.find(|token| !token.is_word(is_filler))?;
-        (thing.sort == Sort::Word && !thing.is_number()).then(|| unit(&thing.key).to_string())
-    }
-}
-
-/// Whether this token makes another amount of the numbers beside it.
-fn changes_numbers(text: &str, tokens: &[Token], position: usize, near: &Near) -> bool {
+/// Whether this token makes another amount of the numbers in its clause.
+fn changes_numbers(text: &str, tokens: &[Token], position: usize) -> bool {
     let token = &tokens[position];
     match token.sort {
         Sort::Mark(sign) => is_other_money_sign(sign),
         Sort::Word => {
-            let is_in_a_time = matches!(&tokens[..position], [.., half, point]
-                if token.key == "m" && matches!(half.key.as_str(), "a" | "p") && point.sort == Sort::Mark('.'));
-            let is_code = || is_other_money_code(&text[token.at.clone()]);
-            is_other_money(&token.key)
+            let is_in_a_time = token.key == "m" && is_point_in_a_time(tokens, position.saturating_sub(1));
+            is_other_money_code(&text[token.at.clone()])
+                || is_other_money(&token.key)
                 || (changes_the_number(&token.key) && !is_in_a_time)
-                || ((near.is_right_after() || near.is_right_before()) && is_code())
         }
         Sort::Digits => false,
     }
 }
 
-/// Whether a part of the sentence ends here. The word for "and" does not end it.
-fn ends_a_part_at(tokens: &[Token], position: usize) -> bool {
-    match tokens[position].sort {
-        Sort::Mark('.') => !is_point_of_a_word(tokens, position),
-        Sort::Mark(sign) => matches!(sign, ',' | ';' | '!' | '?' | '\n'),
-        Sort::Digits | Sort::Word => false,
-    }
+fn ends(tokens: &[Token]) -> Vec<End> {
+    let end_at = |position: usize| match tokens[position].sort {
+        Sort::Mark('.') if is_point_of_a_word(tokens, position) => End::No,
+        Sort::Mark('.' | '!' | '?' | '\n') => End::Sentence,
+        Sort::Mark(',' | ';') => End::Clause,
+        Sort::Mark(_) | Sort::Digits | Sort::Word => End::No,
+    };
+    (0..tokens.len()).map(end_at).collect()
 }
 
-fn ends_a_sentence(tokens: &[Token], position: usize) -> bool {
-    ends_a_part_at(tokens, position) && tokens[position].sort != Sort::Mark(',')
-}
-
-/// The point in "Mr. Cruz".
+/// The point in "Mr. Cruz" and in "p.m".
 fn is_point_of_a_word(tokens: &[Token], position: usize) -> bool {
-    position
+    let is_after_a_short_word = position
         .checked_sub(1)
-        .is_some_and(|before| tokens[before].takes_a_point && tokens[before].at.end == tokens[position].at.start)
+        .is_some_and(|before| tokens[before].takes_a_point && tokens[before].at.end == tokens[position].at.start);
+    is_after_a_short_word || is_point_in_a_time(tokens, position)
+}
+
+fn is_point_in_a_time(tokens: &[Token], position: usize) -> bool {
+    let half = position.checked_sub(1).map(|before| tokens[before].key.as_str());
+    tokens[position].sort == Sort::Mark('.')
+        && matches!(half, Some("a" | "p"))
+        && tokens.get(position + 1).is_some_and(|m| m.key == "m")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -608,6 +564,11 @@ impl Token {
         self.is_money_mark() || self.is_word(is_filler)
     }
 
+    /// The thing that a price is for, and nothing for "isa" and "one".
+    fn as_unit(&self) -> Option<String> {
+        (self.sort == Sort::Word && !self.is_number()).then(|| unit(&self.key).to_string())
+    }
+
     /// A count, a time or a date by its own form, such as "5kg" and "8:30".
     fn is_no_money(&self) -> bool {
         self.sort == Sort::Digits && matches!(read_digits(&self.key).0, Reading::NotMoney(_))
@@ -641,6 +602,7 @@ fn tokens(text: &str) -> Vec<Token> {
     let end_at = |position: usize| signs.get(position).map_or(text.len(), |(at, _)| *at);
     let mut tokens = Vec::new();
     let mut start = 0;
+    let mut end_of_the_last_mark = None;
     while let Some(&(at, sign)) = signs.get(start) {
         let is_line_end = matches!(sign, '\n' | '\r' | '\t');
         if (sign.is_whitespace() && !is_line_end) || is_unseen(sign) {
@@ -648,7 +610,7 @@ fn tokens(text: &str) -> Vec<Token> {
             continue;
         }
         let end = if is_letter_or_digit(sign) {
-            end_of_token(&signs, start)
+            without_a_times_sign(&signs, start, end_of_token(&signs, start))
         } else {
             start + 1
         };
@@ -668,6 +630,11 @@ fn tokens(text: &str) -> Vec<Token> {
         };
         let is_plain_word = sort == Sort::Word && parts_for_each.is_none();
         let typed_text = &text[at..end_at(end)];
+        // The point in "Php. 500" is a part of the money mark.
+        let comes_after_a_point = end_of_the_last_mark == Some(start);
+        let has_a_point = matches!(key.as_str(), "php" | "p") && is_point_before_a_number(&signs, end);
+        let end = end + usize::from(has_a_point);
+        end_of_the_last_mark = has_a_point.then_some(end);
         tokens.push(Token {
             takes_a_point: sort == Sort::Word && takes_a_point(typed_text),
             has_a_dash_before: signs[..start]
@@ -685,11 +652,28 @@ fn tokens(text: &str) -> Vec<Token> {
             at: at..end_at(end),
             key,
             sort,
-            has_a_sign_before: has_a_sign_before(&signs[..start]),
+            has_a_sign_before: !comes_after_a_point && has_a_sign_before(&signs[..start]),
         });
         start = end;
     }
     tokens
+}
+
+/// "3x ₱500" is 3, a sign for "times" and 500.
+fn without_a_times_sign(signs: &[(usize, char)], start: usize, end: usize) -> usize {
+    let is_count = signs[start..end - 1].iter().all(|(_, sign)| sign.is_ascii_digit());
+    let has_it = end > start + 1 && is_count && matches!(signs[end - 1].1, 'x' | 'X');
+    end - usize::from(has_it)
+}
+
+/// A point right after the word for money, with a number after it. "P.50" can be fifty centavos, so there it is a point of
+/// the number.
+fn is_point_before_a_number(signs: &[(usize, char)], end: usize) -> bool {
+    let is_digit = |position: usize| signs.get(position).is_some_and(|(_, sign)| sign.is_ascii_digit());
+    let has_a_space = signs.get(end + 1).is_some_and(|(_, sign)| *sign == ' ');
+    let digits = end + 1 + usize::from(has_a_space);
+    let is_whole = has_a_space || is_digit(digits + 2) || signs.get(digits + 1).is_some_and(|(_, sign)| *sign == ',');
+    signs.get(end).is_some_and(|(_, sign)| *sign == '.') && is_digit(digits) && is_whole
 }
 
 /// Where the token that begins at `start` ends. A sign stays in it when it stands between two digits, and a dash or an
@@ -759,21 +743,46 @@ fn has_a_sign_before(before: &[(usize, char)]) -> bool {
 ///
 /// Decided: numbers with only a space between them are one number, which is asked, because "7 80" can be 780 or two
 /// numbers. The price is a question for a list without commas.
-fn end_of_number(tokens: &[Token], start: usize) -> usize {
+fn end_of_number(tokens: &[Token], ends: &[End], start: usize) -> usize {
     if is_money_without_a_number(tokens, start) {
         return start + 1;
     }
-    if !begins_a_number(tokens, start) {
+    if !begins_a_number(tokens, ends, start) {
         return start;
     }
     let mut end = start + 1;
-    if is_one_of_each(tokens, start) {
+    if is_one_of_each(tokens, start) || is_named_by_the_word_before(tokens, start) {
         return end;
     }
-    while let Some(length) = length_of_next_part(tokens, end) {
+    while let Some(length) = length_of_next_part(tokens, ends, end) {
         end += length;
     }
     end
+}
+
+/// "Alas 8 500", "Enero 8 500" and "table 5 500": the word before says what the first number is, so the second one
+/// stands alone.
+fn is_named_by_the_word_before(tokens: &[Token], start: usize) -> bool {
+    let is_small = bare(&tokens[start].key).is_some_and(|number| number < 100);
+    let is_day = bare(&tokens[start].key).is_some_and(|day| day <= 31);
+    let names_a_day = |word: &str| matches!(word, "alas" | "ika") || is_month(word) || is_month_or_another_word(word);
+    let has_digits_after = tokens.get(start + 1).is_some_and(|next| next.sort == Sort::Digits);
+    let is_named = is_a_label(tokens, start)
+        || match &tokens[..start] {
+            [.., month, point] if point.sort == Sort::Mark('.') => is_day && month.is_word(names_a_day),
+            [.., word] => is_day && word.is_word(names_a_day),
+            [] => false,
+        };
+    is_small && has_digits_after && is_named
+}
+
+/// "#5", "no. 5", "table 5" and "mesa 5".
+fn is_a_label(tokens: &[Token], start: usize) -> bool {
+    match &tokens[..start] {
+        [.., no, point] if point.sort == Sort::Mark('.') => no.key == "no",
+        [.., word] => word.sort == Sort::Mark('#') || matches!(word.key.as_str(), "table" | "mesa" | "no"),
+        [] => false,
+    }
 }
 
 /// The word for one in "bawat isa 400" is no part of the amount after it.
@@ -791,10 +800,10 @@ fn is_one_of_each(tokens: &[Token], start: usize) -> bool {
 ///
 /// Decided: a word that only looks like a number joins number words and never digits, because "500 kwarto 300" is two
 /// amounts.
-fn is_part(tokens: &[Token], position: usize) -> bool {
+fn is_part(tokens: &[Token], ends: &[End], position: usize) -> bool {
     let token = &tokens[position];
     if token.key == "grand" {
-        return is_last_word_of_its_part(tokens, position);
+        return is_last_word_of_its_clause(tokens, ends, position);
     }
     let comes_after_a_word = position
         .checked_sub(1)
@@ -802,19 +811,20 @@ fn is_part(tokens: &[Token], position: usize) -> bool {
     token.is_number() || (token.is_like_a_number && comes_after_a_word)
 }
 
-fn is_last_word_of_its_part(tokens: &[Token], position: usize) -> bool {
-    let after = (position + 1..tokens.len()).find(|after| !tokens[*after].is_word(is_filler));
-    after.is_none_or(|after| ends_a_part_at(tokens, after))
+fn is_last_word_of_its_clause(tokens: &[Token], ends: &[End], position: usize) -> bool {
+    let mut after = position + 1..tokens.len().min(position + 1 + FAR);
+    let next = after.find(|after| !tokens[*after].is_word(is_filler));
+    next.map_or(tokens.len() <= position + 1 + FAR, |next| ends[next] != End::No)
 }
 
-fn begins_a_number(tokens: &[Token], start: usize) -> bool {
+fn begins_a_number(tokens: &[Token], ends: &[End], start: usize) -> bool {
     let token = &tokens[start];
     let next = tokens.get(start + 1);
     match token.key.as_str() {
         // "Daan" alone is a road.
         "daan" | "raan" | "daang" | "raang" => next.is_some_and(|next| next.is_word(is_money_word)),
         "grand" => false,
-        "a" | "an" => next.is_some_and(Token::is_scale) && is_part(tokens, start + 1),
+        "a" | "an" => next.is_some_and(Token::is_scale) && is_part(tokens, ends, start + 1),
         _ if token.is_like_a_number => {
             let joint = usize::from(next.is_some_and(|next| matches!(next.key.as_str(), "at" | "and" | "y")));
             let number = tokens.get(start + 1 + joint);
@@ -840,10 +850,10 @@ fn is_money_without_a_number(tokens: &[Token], position: usize) -> bool {
 }
 
 /// How many tokens from `end` on still belong to the number before them.
-fn length_of_next_part(tokens: &[Token], end: usize) -> Option<usize> {
+fn length_of_next_part(tokens: &[Token], ends: &[End], end: usize) -> Option<usize> {
     let next = tokens.get(end)?;
     let before = &tokens[end - 1];
-    if is_part(tokens, end) {
+    if is_part(tokens, ends, end) {
         let has_its_own_sign = next.sort == Sort::Digits && next.key.starts_with('p');
         let is_apart = has_its_own_sign || before.is_no_money() || next.is_no_money();
         return (!is_apart).then_some(1);
@@ -862,8 +872,8 @@ fn length_of_next_part(tokens: &[Token], end: usize) -> Option<usize> {
         return None;
     }
     let goes_on = match next.key.as_str() {
-        "at" | "and" | "y" => is_part(tokens, end + 1),
-        "na" => after.is_scale() && is_part(tokens, end + 1),
+        "at" | "and" | "y" => is_part(tokens, ends, end + 1),
+        "na" => after.is_scale() && is_part(tokens, ends, end + 1),
         _ => false,
     };
     if goes_on {
@@ -886,13 +896,14 @@ fn is_unfinished(token: &Token) -> bool {
 
 /// Whether the text writes an amount before its name somewhere, as in "1,500 palengke, 50 helper". Then a number before a
 /// thing can be an amount too.
-fn has_amounts_first(text: &str, tokens: &[Token]) -> bool {
+fn has_amounts_first(text: &str, tokens: &[Token], ends: &[End]) -> bool {
     let mut start = 0;
     while start < tokens.len() {
-        let end = end_of_number(tokens, start);
+        let end = end_of_number(tokens, ends, start);
         let run = Run {
             text,
             tokens,
+            ends,
             start,
             end,
             has_amounts_first: false,
@@ -914,6 +925,7 @@ fn ends_a_part(sign: char) -> bool {
 struct Run<'a> {
     text: &'a str,
     tokens: &'a [Token],
+    ends: &'a [End],
     start: usize,
     end: usize,
     has_amounts_first: bool,
@@ -947,6 +959,9 @@ impl Run<'_> {
 
     /// How the number is read without the signals around it, and whether it says by itself that it is for each.
     fn read(&self) -> (Reading, bool) {
+        if is_a_label(self.tokens, self.start) && is_named_by_the_word_before(self.tokens, self.start) {
+            return (Reading::NotMoney(NotMoney::Label), false);
+        }
         let (reading, is_for_each) = self.form();
         let is_money = self.has_a_money_mark();
         if matches!(reading, Reading::NotMoney(_)) {
@@ -965,14 +980,44 @@ impl Run<'_> {
         if is_for_each {
             return (reading, true);
         }
+        if !is_money && self.adds_a_small_number() && self.has_a_word_after(0) {
+            return (UNCLEAR, false);
+        }
         if is_money {
             let reading = match reading {
                 Reading::Weak(amount) => Reading::One(amount),
-                Reading::One(_) | Reading::Choose(_) | Reading::Ask(_) | Reading::NotMoney(_) => reading,
+                Reading::One(_)
+                | Reading::Choose(_)
+                | Reading::Apart { .. }
+                | Reading::Ask(_)
+                | Reading::NotMoney(_) => reading,
             };
             return (reading, false);
         }
         (self.as_a_count().or_else(|| self.as_a_date()).unwrap_or(reading), false)
+    }
+
+    /// "Limang daan at dalawang", where the last part can also count what comes next.
+    fn adds_a_small_number(&self) -> bool {
+        let parts = self
+            .own()
+            .iter()
+            .flat_map(|token| match (token.key.as_str(), &token.parts) {
+                ("at" | "and" | "y", _) => vec![Part::At],
+                (_, Some(parts)) => parts.iter().map(|word| word.part).collect(),
+                (_, None) => Vec::new(),
+            });
+        let parts: Vec<Part> = parts.collect();
+        let joint = parts.iter().rposition(|part| matches!(part, Part::At | Part::And));
+        let is_small = |part: &Part| matches!(part, Part::Unit(_) | Part::Teen(_) | Part::Tens(_));
+        joint.is_some_and(|joint| parts[joint + 1..].iter().all(is_small))
+    }
+
+    /// Whether the clause goes on with a word at this distance after the number.
+    fn has_a_word_after(&self, distance: usize) -> bool {
+        let after = self.tokens.iter().skip(self.end + distance);
+        first_with_a_meaning(after)
+            .is_some_and(|next| next.sort == Sort::Word && !next.is_number() && next.each().is_none())
     }
 
     fn is_an_amount_first(&self) -> bool {
@@ -1022,15 +1067,6 @@ impl Run<'_> {
             [number, scale] if number.sort == Sort::Digits && scale.sort == Sort::Word => {
                 (read_scaled(number, scale), false)
             }
-            [day, year] if is_year(year) && is_month(self.before(1)) && bare(&day.key).is_some_and(|day| day <= 31) => {
-                let is_date = self.after(1).is_empty();
-                let reading = if is_date {
-                    Reading::NotMoney(NotMoney::Date)
-                } else {
-                    UNCLEAR
-                };
-                (reading, false)
-            }
             [first, second] if first.sort == Sort::Digits && second.sort == Sort::Digits => {
                 (self.read_thousands(first, second), false)
             }
@@ -1038,8 +1074,10 @@ impl Run<'_> {
         }
     }
 
-    /// "3 270". Decided: only one digit before one group of three is read alone, because "12 500" can be 12 and 500. The
-    /// price is a question for it.
+    /// "3 270" is asked as 3,270 or as 3 and 270.
+    ///
+    /// Decided: it is never read alone, because an hour, a day, a table or a count before an amount looks the same. The
+    /// price is a question for who writes thousands with a space.
     fn read_thousands(&self, first: &Token, second: &Token) -> Reading {
         let has_one_space = self.text[first.at.end..second.at.start].chars().count() == 1;
         let is_first = first.key.len() == 1 && first.key != "0" && first.key.bytes().all(|byte| byte.is_ascii_digit());
@@ -1048,10 +1086,13 @@ impl Run<'_> {
             .split_once('.')
             .map_or(second.key.as_str(), |(group, _)| group);
         let is_group = group.len() == 3 && group.bytes().all(|byte| byte.is_ascii_digit());
-        if has_one_space && is_first && is_group {
-            read_plain(&format!("{},{}", first.key, second.key))
-        } else {
-            UNCLEAR
+        let joined = Amount::of(&format!("{},{}", first.key, second.key));
+        match (joined, Amount::of(&first.key), Amount::of(&second.key)) {
+            (Some(joined), Some(first), Some(second)) if has_one_space && is_first && is_group => Reading::Apart {
+                joined,
+                apart: [first, second],
+            },
+            _ => UNCLEAR,
         }
     }
 
@@ -1063,7 +1104,7 @@ impl Run<'_> {
                     || token.is_word(is_other_money)
             })
         };
-        let before = self.tokens[..self.start].iter().rev();
+        let before = self.tokens[..self.start].iter().rev().take(FAR);
         let marks = before.clone().take_while(|token| token.is_money_mark());
         // "Market-Php 500" is one word up to the number.
         let ends_with_a_mark = |token: &Token| {
@@ -1091,8 +1132,7 @@ impl Run<'_> {
 
     /// Whether a price for one thing follows the number: "250/kilo", "400 each".
     fn is_followed_by_each(&self) -> bool {
-        let after = self.tokens[self.end..].iter().find(|token| !token.is_passed_over());
-        after
+        first_with_a_meaning(self.tokens[self.end..].iter())
             .and_then(Token::each)
             .is_some_and(|each| each != Each::AmountAfter)
     }
@@ -1180,11 +1220,14 @@ impl Run<'_> {
     ///
     /// Decided: a linker, as in "tatlong washer" and "3 na washer", binds the number to the thing, so there a label
     /// before it does not matter. The price is that "tatlong washer" is never three pesos for the washer. Without one a
-    /// person or an order is asked, because "50 helper" is also the pay of a helper.
+    /// person or an order is asked, because "50 helper" is also the pay of a helper. A word after the thing makes another
+    /// thing of it, as in "90 motor oil".
     fn as_a_count(&self) -> Option<Reading> {
         let (thing, distance, is_bound) = self.counted_thing()?;
         let has_no_amount = self.begins_a_part() && !self.has_amounts_first && !self.is_a_number_after(distance);
-        let is_sure = if is_bound {
+        let is_sure = if self.has_a_word_after(distance) {
+            false
+        } else if is_bound {
             is_counted(thing) || has_no_amount
         } else {
             let is_free = is_counted(thing) && has_no_amount;
@@ -1214,7 +1257,7 @@ impl Run<'_> {
                 let is_money = self.has_a_money_mark() || self.can_be_another_number();
                 (
                     thing,
-                    can_name_a_cost(thing) && self.is_a_quantity() && can_count && !is_money,
+                    is_counted(thing) && self.is_a_quantity() && can_count && !is_money,
                 )
             }
             _ => return None,
@@ -1247,15 +1290,14 @@ impl Run<'_> {
             return false;
         };
         if next.is_times() {
-            let amount = self.tokens[self.end + distance + 1..]
-                .iter()
-                .find(|token| !token.is_passed_over());
+            let amount = first_with_a_meaning(self.tokens[self.end + distance + 1..].iter());
             return amount.is_some_and(Token::is_number);
         }
         let start = self.end + distance;
         let amount = Run {
             text: self.text,
             tokens: self.tokens,
+            ends: self.ends,
             start,
             end: start + 1,
             has_amounts_first: false,

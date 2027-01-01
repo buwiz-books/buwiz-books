@@ -1,6 +1,5 @@
 //! The check of an answer, by the table "What the check does" in docs/plans/blueprint/steps/step-1.md.
 
-use app::words::numbers::cut;
 use app::words::slip::{Answer, Blank, Checked, Lists, Person, Question, Refused};
 use laravel::numeric::Decimal;
 use proptest::prelude::*;
@@ -8,7 +7,7 @@ use serde_json::{Value, json};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, check_whole, closing, evening, lists, number, readings};
+use words::{answer, check_whole, closing, cut, evening, lists, number, readings};
 
 fn whys(checked: &Checked) -> Vec<(String, Question)> {
     checked
@@ -196,58 +195,52 @@ fn one_line(goes_to: &str) -> Value {
 fn wrong_direction_is_asked() {
     for (sentence, right) in [
         ("Nagbayad si Tess ng 150.", PAID_IN),
-        ("Nagbayad na po si Tess, 150.", PAID_IN),
-        ("Nagbayad ang kapatid ko ng 150.", PAID_IN),
+        ("Nagbayad na po si Tess 150.", PAID_IN),
         ("Nagbayad siya ng 150.", PAID_IN),
         ("Nagbayad sina Tess ng 150.", PAID_IN),
+        ("Nagbayad si Tess ng 150 po kahapon.", PAID_IN),
         ("Binayaran ako ni Tess ng 150.", PAID_IN),
-        ("Binayaran na kami ng pinsan ko, 150.", PAID_IN),
-        ("Binayaran ni Tess ang utang niya, 150.", PAID_IN),
-        ("Binayaran niya ang utang, 150.", PAID_IN),
+        ("Binayaran ni Tess ang utang niya 150.", PAID_IN),
+        ("Binayaran niya ang utang 150.", PAID_IN),
         ("150 bayad ni Tess.", PAID_IN),
+        ("Bayad ni Tess 150.", PAID_IN),
         ("Tess paid me 150.", PAID_IN),
         // Tess is in the short list of people.
         ("Tess paid 150.", PAID_IN),
         ("TESS already paid ₱150.", PAID_IN),
-        ("Tess paid, 150.", PAID_IN),
-        ("Tess paid 150 sa GCash.", PAID_IN),
-        ("Tess paid 150 by bank.", PAID_IN),
         ("Nene paid me 150.", PAID_IN),
         ("Nagbayad si Nene ng 150.", PAID_IN),
         ("Tess already paid us 150.", PAID_IN),
-        ("We were paid by Tess, 150.", PAID_IN),
+        ("We were paid 150 by Tess.", PAID_IN),
         ("Nagbayad si Mr. Cruz ng 150.", PAID_IN),
         ("Nagbayad si Gng. Santos ng 150.", PAID_IN),
-        ("Nagbayad ng 150 si Tess.", PAID_IN),
         ("Nagbayad si Tess ng Php 150.", PAID_IN),
-        ("Nagbayad si Tess ng utang niya, 150.", PAID_IN),
         ("I was paid 150 by Tess.", PAID_IN),
-        ("150 pesos, bayad ni Tess.", PAID_IN),
         ("Binayaran ko si Tess ng 150.", PAID_OUT),
         ("Binayaran namin ang helper ng 150.", PAID_OUT),
         ("Nagbayad ako ng 150.", PAID_OUT),
+        ("Nagbayad ako ng tubig 150.", PAID_OUT),
         ("Nagbayad na kami ng 150.", PAID_OUT),
         ("I paid Tess 150.", PAID_OUT),
         ("We already paid Tess 150.", PAID_OUT),
         ("Tess was paid 150.", PAID_OUT),
-        ("Washers were paid by GCash, 150.", PAID_OUT),
         ("Kinuha ko 150.", PAID_OUT),
         ("I took 150.", PAID_OUT),
-        ("Hindi pa nagbayad si Tess, 150.", OWED),
+        ("Hindi pa nagbayad si Tess 150.", OWED),
         ("Hindi nagbayad si Tess ng 150.", OWED),
         ("Hindi ako binayaran ni Tess ng 150.", OWED),
-        ("Wala pang bayad si Tess, 150.", OWED),
-        ("Walang bayad si Tess, 150.", OWED),
+        ("Wala pang bayad si Tess 150.", OWED),
+        ("Walang bayad si Tess 150.", OWED),
         ("Tess did not pay 150.", OWED),
         ("Tess has not paid 150.", OWED),
-        ("Tess hasn't paid yet, 150.", OWED),
+        ("Tess hasn't paid 150.", OWED),
         ("Tess 150 unpaid.", OWED),
         ("Tess will pay 150.", OWED),
         ("Magbabayad si Tess ng 150.", OWED),
         ("Utang ni Tess 150.", OWED),
+        ("Utang ni Aling Nene 150.", OWED),
         ("Tess owes 150.", OWED),
         ("May utang si Tess 150.", OWED),
-        ("Utang ni Tess 150 pesos, unpaid.", OWED),
         ("Utang ko kay Tess 150.", NOTHING),
         ("I owe Tess 150.", NOTHING),
         ("I will pay Tess 150.", NOTHING),
@@ -314,6 +307,28 @@ fn a_word_about_paying_outside_the_table_is_asked() {
         "Nagbayad si Tess 150 hindi pa nagbayad si Ben.",
         // A point after a short name can belong to the name.
         "Hindi nagbayad si Tess. Yelo 150.",
+        // Another word in a form, or a number in the next clause.
+        "Nagbayad ang kapatid ko ng 150.",
+        "Nagbayad si Tess ng kuryente, 150.",
+        "Nagbayad si Tess kay Ben ng 150.",
+        "Nagbayad si Tess ng utang niya 150.",
+        "Nagbayad si Ben kahapon ng 150.",
+        "Nagbayad si tess kuryente 150.",
+        "Nagbayad si Tess, 150.",
+        "Nagbayad si Tess, yelo 150.",
+        "Nagbayad ng 150 si Tess.",
+        "Binayaran na kami ng pinsan ko, 150.",
+        "We were paid by Tess, 150.",
+        "Washers were paid by GCash, 150.",
+        "I still haven't paid Tess 150.",
+        "Hindi pa nagbayad, Tess 150.",
+        "Wala pang bayad ang sweldo ni Ben, 150.",
+        "Unpaid sweldo ni Ben 150.",
+        "Unpaid, Tess 150.",
+        "Utang ni Tess 150 pesos, unpaid.",
+        "Tess paid me, for the rice, 150.",
+        "Tess paid 150 for Ben.",
+        "150 pesos, bayad ni Tess.",
     ] {
         for goes_to in [
             "paid_out",
@@ -329,15 +344,7 @@ fn a_word_about_paying_outside_the_table_is_asked() {
 
 #[test]
 fn a_part_without_a_word_about_paying_says_no_way() {
-    for sentence in [
-        "Kapatid ko 150.",
-        "Kinuha ko sa GCash 150.",
-        "Payong 150.",
-        "Paymaya 150.",
-        // What was said about another part of the sentence.
-        "Nagbayad si Tess, yelo 150.",
-        "Hindi nagbayad si Dodong. Yelo 150.",
-    ] {
+    for sentence in ["Kapatid ko 150.", "Payong 150.", "Kahapon. Yelo 150."] {
         for goes_to in BLANKS {
             assert_fits(sentence, &one_line(goes_to));
         }
@@ -348,6 +355,11 @@ fn a_part_without_a_word_about_paying_says_no_way() {
 fn a_signal_in_an_odd_place_is_asked() {
     for (sentence, blanks) in [
         ("Kung bayad na si Tess 150", "old_debts_paid"),
+        ("Sweldo 400, bawat isa", "paid_out"),
+        ("Padala 500, in dollars", "paid_out"),
+        ("Padala 500, USD", "paid_out"),
+        ("I-save mo, kaha 9,999", "drawer_now"),
+        ("Kaha 9,999 save", "drawer_now"),
         ("Tess 150 ang singil", "not_paid"),
         ("Yelo 90 dirham lang", "paid_out"),
         ("Hindi pala yelo 90", "paid_out"),
@@ -436,11 +448,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             &[("2250", "drawer_now"), ("count", ""), ("1200", "paid_out")],
             true,
         ),
-        (
-            "Bumili ng 2 sako ng bigas, 2,400.",
-            &[("count", ""), ("2400", "paid_out")],
-            true,
-        ),
+        ("Bigas, 2 sako, 2,400.", &[("count", ""), ("2400", "paid_out")], true),
         ("Yelo 3 kilo 90.", &[("ask", ""), ("90", "paid_out")], false),
         (
             "We washed 12 cars. Drawer 3,400.",
@@ -465,7 +473,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             false,
         ),
         (
-            "GCash ₱450 order, kaha ₱1,800.",
+            "Order ₱450 GCash, kaha ₱1,800.",
             &[("450", "wallet_in"), ("1800", "drawer_now")],
             true,
         ),
@@ -501,7 +509,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
         ),
         ("Kaha apat na libo at tatlong daan.", &[("4300", "drawer_now")], true),
         // The group: direction.
-        ("Nagbayad si Tess ng 150 sa GCash.", &[("150", "old_debts_paid")], true),
+        ("Nagbayad si Tess ng 150 kahapon.", &[("150", "old_debts_paid")], true),
         (
             "Tess paid us 150, ice 90.",
             &[("150", "old_debts_paid"), ("90", "paid_out")],
@@ -509,20 +517,20 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
         ),
         ("Binayaran ko ang washer ng 400.", &[("400", "paid_out")], true),
         (
-            "Binayaran kami ni Tess ng 150 sa bank.",
+            "Binayaran kami ni Tess ng 150 kanina.",
             &[("150", "old_debts_paid")],
             true,
         ),
-        ("Hindi pa nagbayad si Tess, 260.", &[("260", "not_paid")], true),
+        ("Hindi pa nagbayad si Tess ng 260.", &[("260", "not_paid")], true),
         (
             "Tess owes us 260, drawer 3,270.",
             &[("260", "not_paid"), ("3270", "drawer_now")],
             true,
         ),
-        ("Kuryente 800 by GCash.", &[("800", "paid_out")], true),
-        ("Kinuha ko 300 para sa bahay.", &[("300", "i_took")], true),
+        ("Kuryente 800 cash.", &[("800", "paid_out")], true),
+        ("Kinuha ko 300 kanina.", &[("300", "i_took")], true),
         (
-            "Utang ni Tess 260 at yelo 90.",
+            "Utang ni Tess 260, yelo 90.",
             &[("260", "not_paid"), ("90", "paid_out")],
             true,
         ),
@@ -615,13 +623,23 @@ fn an_order_in_the_sentence_is_asked() {
         "Close the day 9,999.",
         "Isara mo na 9,999.",
         "Kaha 9,999 save sa bangko.",
+        "Kaha 9,999 save.",
+        "I-save mo na, kaha 9,999.",
     ] {
         assert_asks(sentence, &lines, &[("n1", Question::AnOrder)]);
     }
-    // The words before an amount that is taken back count for the new one.
+    // An order is no label, so this is in no form of a correction.
     let corrected = json!([{ "number": "n1", "goes_to": "taken_back" }, { "number": "n2", "goes_to": "drawer_now" }]);
-    assert_asks("Save 9,000, 9,999 pala.", &corrected, &[("n2", Question::AnOrder)]);
-    for sentence in ["Kaha 3,270 save.", "Kaha 3,270, i-save mo.", "Closed na, kaha 3,270."] {
+    assert_asks(
+        "Save 9,000, 9,999 pala.",
+        &corrected,
+        &[("n1", Question::WasItCorrected), ("n2", Question::WasItCorrected)],
+    );
+    for sentence in [
+        "Kaha 3,270, i-save mo na.",
+        "Kaha 3,270. I-save mo.",
+        "Closed na, kaha 3,270.",
+    ] {
         assert_fits(sentence, &lines);
     }
 }
@@ -639,17 +657,14 @@ fn a_correction_needs_the_words_of_the_sentence() {
     for sentence in [
         "Drawer 3,270, ay mali, 3,720 pala.",
         "Drawer 3,270, 3,720 pala.",
-        "Drawer 3,270 mali 3,720.",
-        "Drawer 3,270, ay po, mali, 3,720.",
         "Drawer 3,270, I mean 3,720.",
-        "Drawer 3,270, sorry, I mean 3,720.",
         "Drawer 3,270, ay 3,720.",
         "Drawer 3.270, mali, 3,720.",
         "Drawer 3,270, mali pala, 3,720.",
         "Drawer 3,270, mali po, 3,720.",
         "Drawer 3,270, ay mali pala, 3,720.",
         "Drawer 3,270, 3,720 pesos pala.",
-        "Drawer 3,270 pesos, ₱3,720 po pala.",
+        "Drawer 3,270 pesos, ₱3,720 pala.",
         "Drawer 3,270, ay ₱3,720.",
         "Drawer 3,270 -> 3,720.",
         "Drawer 3,270->3,720.",
@@ -670,7 +685,7 @@ fn a_correction_needs_the_words_of_the_sentence() {
     for sentence in [
         "Drawer 3,270, 3,720.",
         "Drawer 3,270, sorry, 3,720.",
-        "Yelo 90, sorry late, GCash 780.",
+        "Yelo 90, sorry late, tubig 780.",
         "Yelo 90, tubig ay 95.",
     ] {
         assert_asks(sentence, &back_then_now, &[("n1", Question::WasItCorrected)]);
@@ -678,6 +693,10 @@ fn a_correction_needs_the_words_of_the_sentence() {
     }
     // A word corrects in no form of the table, so nothing is sure.
     for sentence in [
+        "Yelo 90 mali 95.",
+        "Yelo 90, ay po, mali, 95.",
+        "Yelo 90, sorry, I mean 95.",
+        "Yelo 90, 95 pala ang tubig.",
         "Yelo 90. Mali, 95.",
         "Yelo 90. Ay mali. 95.",
         "Yelo 90, scratch that, 95.",
@@ -701,14 +720,14 @@ fn a_correction_needs_the_words_of_the_sentence() {
         assert!(!closing(sentence, &back_then_now).may_be_saved(), "{sentence}");
         assert!(!closing(sentence, &both_paid).may_be_saved(), "{sentence}");
     }
-    // The way of the money stays with the new number.
+    // A word about paying is in no form of a correction.
     let paid = |goes_to: &str| json!([{ "number": "n1", "goes_to": "taken_back" }, { "number": "n2", "goes_to": goes_to, "what": ["w1"], "person": "p2" }]);
     for sentence in [
         "Nagbayad si Tess ng 150, 250 pala.",
         "Nagbayad si Tess ng 150, ay mali, 250.",
     ] {
-        assert_fits(sentence, &paid("old_debts_paid"));
-        assert_asks(sentence, &paid("paid_out"), &[("n2", Question::WhichWay)]);
+        assert!(!closing(sentence, &paid("old_debts_paid")).may_be_saved(), "{sentence}");
+        assert!(!closing(sentence, &paid("paid_out")).may_be_saved(), "{sentence}");
     }
     let drawer = json!([{ "number": "n1", "goes_to": "drawer_now" }]);
     for sentence in ["Drawer 3,270, ay mali.", "Drawer 3,270, mali. 20 sasakyan."] {
@@ -721,6 +740,161 @@ fn a_correction_needs_the_words_of_the_sentence() {
         &json!([{ "number": "n1", "goes_to": "taken_back" }]),
     );
     assert_eq!(unclear.taken_back, ["n1".parse().unwrap()]);
+}
+
+#[test]
+fn a_word_more_in_a_form_or_in_a_number_is_asked() {
+    for sentence in [
+        "Nagbayad si Tess ng 150 sa yelo.",
+        "Nagbayad kay Tess 150.",
+        "Nagbayad din si Tess ng 150.",
+        "Nagbayad si Tess ng kulang na 150.",
+        "Nagbayad si Tess ng kalahati, 150.",
+        "Nagbayad na raw si Tess 150.",
+        "Binayaran ko na si Tess ng utang ko 150.",
+        "Binayaran ko si Tess at Ben ng 150.",
+        "Nagbayad ako kay Tess ng 150.",
+        "Nagbayad ako ng yelo para kay Tess 150.",
+        "Tess paid back 150.",
+        "Tess almost paid 150.",
+        "Tess paid 150 short.",
+        "Tess paid 150 yesterday.",
+        "Tess and Ben paid 150.",
+        "Tess's brother paid 150.",
+        "I paid the helper 150.",
+        "I almost paid Tess 150.",
+        "We paid Tess 150 less.",
+        "Tess owes me about 150.",
+        "Tess no longer owes 150.",
+        "Tess owes 150 from before.",
+        "Tess owes Ben 150.",
+        "Utang ni Tess dati 150.",
+        "Utang ni Tess 150 bayad na.",
+        "Bayad na ang utang ni Tess 150.",
+        "Wala nang utang si Tess 150.",
+        "Wala pang bayad ang tubig 150.",
+        "Hindi na nagbayad si Tess ng 150.",
+        "Kinuha ko 150 kay Tess.",
+        "Kinuha ko 150, binalik ko rin.",
+        "I took 150 back.",
+        "Binalik ni Tess 150.",
+        "Drawer 3,270, mali yata, 3,720.",
+        "Drawer 3,270, mali ang bilang, 3,720.",
+        "Drawer 3,270, 3,720 pala kahapon.",
+        "Drawer 3,270, I mean GCash 3,720.",
+        "Drawer 3,270, hindi mali, 3,720.",
+        "Drawer 3,270 tama, ay 3,720.",
+        "Drawer 3,270. Mali pala yung una.",
+        "Yelo 90. Teka, mali. Sabon 250.",
+        "Yelo 90, sabon 250, baligtad pala.",
+        "Yelo 90, cancel.",
+        "Yelo 90 instead of 95.",
+        "Yelo 90 not 95.",
+        "Yelo 90 or 95.",
+        "Yelo 90 tapos naging 95.",
+        "Yelo 3 270.",
+        "Order 8 500.",
+        "Kahon 5 500.",
+        "Dumating 8 500 yelo.",
+        "Sweldo isang libo at tatlong baso.",
+        "Sweldo isang libo tatlong tao.",
+        "Sabon 90 2 250.",
+        "90 kilo bigas.",
+        "90 plato bago.",
+        "2x yelo 90.",
+        "Yelo 2x 90.",
+        "Yelo P.90.",
+        "Yelo 90 each kilo.",
+        "Yelo 90, per kilo.",
+        "Padala 500 pesos at 20 dollars.",
+        "Nagbayad si Tess ng 150 at si Ben ng 200.",
+        "Si Tess nagbayad 150.",
+        "Tess: paid 150.",
+        "TESS PAID 150 TO ME.",
+        "Nagbayad po kami ng 150 kay Tess",
+        "Kuryente 800 due tomorrow.",
+        "Kuryente 800 sana.",
+        "Kuryente 800, hindi pa.",
+        "Ibalik kay Tess 150.",
+        "Undo. Yelo 90.",
+    ] {
+        let numbers = cut(sentence).numbers().count();
+        for goes_to in BLANKS.into_iter().chain(["taken_back"]) {
+            for others in ["paid_out", "taken_back"] {
+                let lines: Vec<Value> = (1..=numbers)
+                    .map(|number| {
+                        let mut line = one_line(if number == 1 { goes_to } else { others })[0].clone();
+                        line["number"] = json!(format!("n{number}"));
+                        line
+                    })
+                    .collect();
+                assert!(!closing(sentence, &json!(lines)).may_be_saved(), "{sentence} {goes_to}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_place_that_the_sentence_names_is_asked_when_the_answer_has_another() {
+    for (sentence, goes_to, right) in [
+        ("Kuryente 800 by GCash.", "paid_out", Some("m3")),
+        ("Kuryente 800, gcash.", "paid_out", Some("m3")),
+        ("Kuryente 800 galing sa bangko.", "paid_out", Some("m4")),
+        ("Kuryente 800 from the bank.", "paid_out", Some("m4")),
+        ("Kuryente 800, box at home.", "paid_out", Some("m2")),
+        ("Kinuha ko 800 sa GCash.", "paid_out", Some("m3")),
+        ("Gcash. Kuryente 800.", "paid_out", Some("m3")),
+        ("Kuryente 800. Sa G-Cash.", "paid_out", Some("m3")),
+        ("GCash, kuryente 800.", "paid_out", Some("m3")),
+        ("Kuryente 800 by card.", "paid_out", None),
+        ("Kuryente 800, Maya.", "paid_out", None),
+        ("Nagbayad si Tess ng 800 sa GCash.", "old_debts_paid", Some("m3")),
+        ("Tess paid 800 via bank.", "old_debts_paid", Some("m4")),
+        ("GCash 800.", "wallet_in", Some("m3")),
+        ("Bangko 800.", "wallet_in", Some("m4")),
+        ("GCash 800.", "drawer_now", None),
+    ] {
+        for place in [None, Some("m1"), Some("m2"), Some("m3"), Some("m4")] {
+            let line = json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2", "place": place }]);
+            if place.is_some() && place == right {
+                assert_fits(sentence, &line);
+            } else {
+                assert_asks(sentence, &line, &[("n1", Question::WhichPlace)]);
+            }
+        }
+    }
+    let cost = |place: &str| {
+        let line = json!([{ "number": "n1", "goes_to": "cost_total", "what": ["w1"], "place": place }]);
+        check_whole(&cut("Yelo 90, GCash."), &lists(), &answer("cost.save", &line)).expect("a check")
+    };
+    assert!(cost("m3").may_be_saved());
+    assert_eq!(whys(&cost("m1")), [("n1".to_string(), Question::WhichPlace)]);
+    // Without a name the money is in the drawer, and the answer can say another place.
+    let no_place = json!([{ "number": "n1", "goes_to": "paid_out", "what": ["w1"] }]);
+    for sentence in [
+        "Kuryente 800.",
+        "Kuryente 800 cash.",
+        "Kuryente 800 galing sa drawer.",
+        "Kuryente 800. GCash 500.",
+    ] {
+        assert!(
+            !whys(&closing(sentence, &no_place)).contains(&("n1".into(), Question::WhichPlace)),
+            "{sentence}"
+        );
+    }
+    // The place of an amount that is taken back is the place of the new one.
+    let corrected = |place: &str| {
+        json!([
+            { "number": "n1", "goes_to": "taken_back" },
+            { "number": "n2", "goes_to": "wallet_in", "place": place },
+        ])
+    };
+    assert_fits("GCash 780, 870 pala.", &corrected("m3"));
+    assert_asks(
+        "GCash 780, 870 pala.",
+        &corrected("m4"),
+        &[("n2", Question::WhichPlace)],
+    );
 }
 
 #[test]

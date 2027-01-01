@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::forms::{Hint, common_place, words_of_a_name};
 use super::numbers::{Amount, Cut, Name, Number, NumberName, PieceKind, Reading, WordName};
-use super::said::{Correction, Hint, Said, Way, said};
+use super::said::{Said, said};
 use crate::actions::day_sum::DRAWER;
 use crate::actions::kinds::name_key;
 
@@ -232,10 +233,10 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
         lines.entry(line.number).or_default().push(pointed);
     }
     let mut found = Vec::new();
-    for (piece, said) in cut.pieces.iter().zip(said(cut, &lists.people)) {
+    for (piece, said) in cut.pieces.iter().zip(said(cut, lists)) {
         if let PieceKind::Number(number) = &piece.kind {
             let lines = lines.get(&number.name).map_or(&[][..], Vec::as_slice);
-            found.push((number.name, find(said, number, answer.action, lines)));
+            found.push((number.name, find(&said, number, answer.action, lines)));
         }
     }
     ask_about_two_for_one_blank(&mut found, &lines);
@@ -406,7 +407,7 @@ fn in_list<const LETTER: char>(list: &[String], name: Option<Name<LETTER>>) -> R
     }
 }
 
-fn find(said: Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> Found {
+fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> Found {
     let line = match lines {
         [] => None,
         [line] => Some(line),
@@ -415,16 +416,14 @@ fn find(said: Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> F
     match &number.reading {
         Reading::NotMoney(_) => no_amount(line, Found::NotMoney),
         Reading::Weak(_) => no_amount(line, Found::Weak),
-        Reading::Choose(_) | Reading::Ask(_) => match said.correction {
-            Correction::ByTheNext | Correction::WithoutANew
-                if line.is_some_and(|line| line.goes_to == GoesTo::TakenBack) =>
-            {
+        Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => {
+            let is_back = line.is_some_and(|line| line.goes_to == GoesTo::TakenBack);
+            if said.is_taken_back && is_back {
                 Found::TakenBack
-            }
-            Correction::ByTheNext | Correction::WithoutANew | Correction::None | Correction::Unclear => {
+            } else {
                 Found::Open(Question::WhichAmount)
             }
-        },
+        }
         Reading::One(amount) => line.map_or(Found::Open(Question::LeftOut), |line| {
             fill(said, amount, action, line).unwrap_or_else(Found::Open)
         }),
@@ -450,22 +449,21 @@ fn no_amount(line: Option<&Pointed>, found: Found) -> Found {
     }
 }
 
-fn fill(said: Said, amount: &Amount, action: SlipAction, line: &Pointed) -> Result<Found, Question> {
-    match (said.correction, line.goes_to == GoesTo::TakenBack) {
-        (Correction::ByTheNext | Correction::WithoutANew, true) => return Ok(Found::TakenBack),
-        (Correction::None, false) => {}
-        (Correction::ByTheNext | Correction::WithoutANew | Correction::Unclear, _) | (Correction::None, true) => {
-            return Err(Question::WasItCorrected);
-        }
+fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed) -> Result<Found, Question> {
+    match (said.is_taken_back, line.goes_to == GoesTo::TakenBack) {
+        (true, true) => return Ok(Found::TakenBack),
+        (false, false) => {}
+        (true, false) | (false, true) => return Err(Question::WasItCorrected),
     }
     let blank = line.blank(action)?;
-    if said.is_an_order {
-        return Err(Question::AnOrder);
+    if let Some(why) = said.asks {
+        return Err(why);
     }
-    match said.way {
-        Way::Said(hint) if disagrees(hint, line.goes_to) => return Err(Question::WhichWay),
-        Way::Unclear => return Err(Question::WhichWay),
-        Way::Said(_) | Way::NotSaid => {}
+    if said.way.is_some_and(|hint| disagrees(hint, line.goes_to)) {
+        return Err(Question::WhichWay);
+    }
+    if !is_at_the_named_place(said, line) {
+        return Err(Question::WhichPlace);
     }
     if amount.value().is_zero() && needs_more_than_zero(&blank) {
         return Err(Question::Zero);
@@ -539,6 +537,39 @@ fn ask_about_both_lists(found: &mut [(NumberName, Found)]) {
             if not_paid.contains(&key) && paid.contains(&key) {
                 *found = Found::Open(Question::InBothLists);
             }
+        }
+    }
+}
+
+/// Whether the money is where the sentence says. Without a place it is in the drawer.
+fn is_at_the_named_place(said: &Said, line: &Pointed) -> bool {
+    match line.goes_to {
+        GoesTo::NotPaid
+        | GoesTo::SaidTotal
+        | GoesTo::MoneyInNoSale
+        | GoesTo::NotMoney
+        | GoesTo::TakenBack
+        | GoesTo::NotSure => true,
+        GoesTo::PaidOut
+        | GoesTo::OldDebtsPaid
+        | GoesTo::WalletIn
+        | GoesTo::CostTotal
+        | GoesTo::DrawerNow
+        | GoesTo::ITook
+        | GoesTo::StaysForTomorrow => {
+            let place = line.place.as_deref().unwrap_or(DRAWER);
+            let mut words = words_of_a_name(place);
+            for word in &mut words {
+                if let Some(common) = common_place(word) {
+                    *word = common.into();
+                }
+            }
+            let is_it = |named: &Vec<String>| match named.as_slice() {
+                [cash] if cash == "cash" => place == DRAWER,
+                [word] => words.contains(word),
+                named => words == named,
+            };
+            said.places.iter().all(is_it)
         }
     }
 }
