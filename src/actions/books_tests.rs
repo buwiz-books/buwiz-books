@@ -121,6 +121,7 @@ impl Carinderia {
                 self.line(debit, sum, None).await?,
                 self.line(credit, &format!("-{sum}"), None).await?,
             ],
+            entry_day: None,
         })
     }
 
@@ -174,6 +175,7 @@ impl Carinderia {
                 self.line(COSTS, cost, shop).await?,
                 self.line(DRAWER, &format!("-{from_drawer}"), shop).await?,
             ],
+            entry_day: None,
         })
     }
 

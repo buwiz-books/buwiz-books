@@ -516,11 +516,7 @@ impl DebtDay {
     /// that day is in the closed books, its entry is on the day that is closed, so that it is never after its payment.
     /// The price is that this month shows an old debt, with the first day as its tax day.
     async fn of(workspace_id: Uuid, start: Option<&Start>, day: Date) -> laravel::Result<Self> {
-        Self::on(workspace_id, start.map_or(day, |start| start.first_day), day).await
-    }
-
-    /// A debt that begins on `first_day`, for an entry of `day`.
-    pub async fn on(workspace_id: Uuid, first_day: Date, day: Date) -> laravel::Result<Self> {
+        let first_day = start.map_or(day, |start| start.first_day);
         let closed = PeriodCloseService::closed_through(workspace_id).await?;
         let is_closed = closed.is_some_and(|closed| first_day <= closed);
         Ok(Self {
@@ -1192,14 +1188,16 @@ impl DayClose {
         let mut from_before = Vec::new();
         let mut no_debts = BTreeSet::new();
         for (person, paid) in paid {
-            // A payment that a fix does not change keeps the debt that it had.
-            if let Some(Again { saved, .. }) = again
-                && saved.paid_by(person.id) == paid
-            {
-                if saved.has_debt(person.id, &paid) {
+            // Decided: a debt from before that the day wrote follows its payment, and the debts of other days stay as they are,
+            // because the day said that this money pays the old debt. The price is that it never pays a newer one.
+            if let Some(Again { saved, .. }) = again {
+                if saved.debts.iter().any(|debt| debt.person_id == person.id) {
                     from_before.push((person, paid));
+                    continue;
                 }
-                continue;
+                if saved.paid_by(person.id) == paid {
+                    continue;
+                }
             }
             let without = again.map_or(Without::Nothing, |again| Without::Day(again.saved.row.id));
             let moves = debt_moves(workspace_id, person.id, without).await?;
@@ -1208,10 +1206,14 @@ impl DayClose {
                 continue;
             }
             if owed > Decimal::from(0) {
-                return Err(check_numbers(format!(
-                    "{} owes {owed} and can not pay {paid}. Write at most {owed}: the rest is a sale of today.",
-                    person.name
-                )));
+                let has_the_most = again.is_some_and(|again| again.saved.paid_by(person.id) == owed);
+                let (owed, paid) = (owed.normalized(), paid.normalized());
+                let too_much = format!("{} owes {owed} and can not pay {paid}.", person.name);
+                return Err(check_numbers(if has_the_most {
+                    format!("{too_much} The rest is a sale of today.")
+                } else {
+                    format!("{too_much} Write at most {owed}: the rest is a sale of today.")
+                }));
             }
             match self.owed_before.get(&person.key()) {
                 None => {
@@ -1808,6 +1810,7 @@ impl DayPlan {
             let part = Part {
                 name: OLD_DEBT.into(),
                 lines,
+                entry_day: None,
             };
             let record = Record {
                 entry_day: Some(self.debt_day.entry_day),

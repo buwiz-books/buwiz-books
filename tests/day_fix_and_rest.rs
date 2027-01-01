@@ -1847,3 +1847,233 @@ async fn the_page_of_an_earlier_cost_gives_the_receipt_that_stands(app: Applicat
     undone(&jen, &first).await?;
     page_gives(Some(&ice)).await
 }
+
+/// What each account holds by the entries of each month.
+async fn months(jen: &Business) -> laravel::Result<Vec<(String, String, Decimal)>> {
+    let id = jen.id;
+    db::query!(
+        "SELECT to_char(h.entry_date, 'YYYY-MM'), a.account_number, SUM(l.debit - l.credit) FROM journal_lines l
+         JOIN journal_headers h ON h.id = l.journal_header_id
+         JOIN accounts a ON a.id = l.account_id
+         WHERE l.workspace_id = {id}
+         GROUP BY 1, 2
+         HAVING SUM(l.debit - l.credit) <> 0
+         ORDER BY 1, 2"
+    )
+    .select_as()
+    .await
+}
+
+/// What a fix does to a part of December 31.
+#[derive(Clone, Copy, Debug)]
+enum FixOf {
+    ChangesWhatITook,
+    RemovesWhatITook,
+    AddsWhatITook,
+    RemovesAnEarlierCost,
+    RemovesAnOldDebt,
+    AddsAnOldDebt,
+}
+
+/// Every entry of an Undo is on the day on which the fix wrote that part. Only when that day is in closed books by now, it
+/// asks, and then the entries are on the day of the Undo.
+#[laravel::test]
+async fn an_undo_of_a_fix_writes_where_the_fix_wrote(app: Application) -> laravel::Result<()> {
+    use FixOf::{
+        AddsAnOldDebt, AddsWhatITook, ChangesWhatITook, RemovesAnEarlierCost, RemovesAnOldDebt, RemovesWhatITook,
+    };
+    const DAY: &str = "2026-12-31";
+    for fix_of in [
+        ChangesWhatITook,
+        RemovesWhatITook,
+        AddsWhatITook,
+        RemovesAnEarlierCost,
+        RemovesAnOldDebt,
+        AddsAnOldDebt,
+    ] {
+        // The books are closed until this day at the fix, and until this one at the Undo.
+        for (position, (at_the_fix, today, at_the_undo, written_on, asks)) in [
+            ("2026-11-30", "2027-01-25", "2026-11-30", DAY, false),
+            ("2026-11-30", "2027-02-03", "2026-11-30", DAY, false),
+            ("2026-11-30", "2027-02-03", "2027-01-31", "2027-02-03", true),
+            (DAY, "2027-01-25", DAY, MONDAY, false),
+            (DAY, "2027-02-03", DAY, MONDAY, false),
+            (DAY, "2027-02-03", "2027-01-31", "2027-02-03", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("{fix_of:?} {at_the_fix} {today} {at_the_undo}");
+            let slug = format!("{fix_of:?}-{position}").to_lowercase().leak();
+            let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+            jen.today_is(MONDAY)?;
+            let romy = json!([{ "person": "Romy", "amount": "150" }]);
+            let (old_debts, i_took) = match fix_of {
+                RemovesAnOldDebt => (romy.clone(), "500"),
+                AddsWhatITook => (json!([]), "0"),
+                ChangesWhatITook | RemovesWhatITook | RemovesAnEarlierCost | AddsAnOldDebt => (json!([]), "500"),
+            };
+            let ice = with(jen.ice(shop_id).await?, json!({ "day": DAY }));
+            jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+            let evening = with(
+                jen.evening_of_the_carinderia(shop_id).await?,
+                json!({
+                    "day": DAY, "drawer_start": "2,700", "paid_out": [{ "what": "Market", "amount": "1,500" }],
+                    "old_debts_paid": old_debts, "i_took": i_took,
+                }),
+            );
+            let owed = json!({ "owed_before": { "romy": true } });
+            jen.done("day.close", "day-key-1", evening, owed.clone()).await?;
+            jen.closed_until(at_the_fix).await?;
+
+            let shown = show(&jen, shop_id, DAY).await?;
+            let changes = match fix_of {
+                ChangesWhatITook => json!({ "i_took": "300" }),
+                RemovesWhatITook => json!({ "i_took": "0" }),
+                AddsWhatITook => json!({ "i_took": "500" }),
+                RemovesAnEarlierCost => {
+                    json!({ "paid_out": [{ "line": line(&shown, "costs", "Ice"), "amount": "0" }] })
+                }
+                RemovesAnOldDebt => {
+                    json!({ "old_debts_paid": [{ "line": line(&shown, "old_debts_paid", "Romy"), "amount": "0" }] })
+                }
+                AddsAnOldDebt => json!({ "old_debts_paid": romy }),
+            };
+            let (before, months_before) = (accounts(&jen).await?, months(&jen).await?);
+            let fix = with(json!({ "shop": shop_id, "day": DAY }), changes);
+            let answers = with(owed, json!({ "write_today": true }));
+            let fix = jen.done("day.fix", "fix-key-1", fix, answers).await?;
+            let months_of_the_fix = months(&jen).await?;
+
+            jen.today_is(today)?;
+            jen.closed_until(at_the_undo).await?;
+            let mut answer = jen.undo(&fix, json!({})).await?;
+            if asks {
+                assert_eq!(answer["answer"], "question", "{case}: {answer}");
+                assert!(
+                    said(&answer).contains("Write this today, 2027-02-03?"),
+                    "{case}: {answer}"
+                );
+                answer = jen.undo(&fix, json!({ "write_today": true })).await?;
+            }
+            assert_eq!(answer["answer"], "done", "{case}: {answer}");
+            jen.assert_the_evenings_fit().await?;
+            let receipt = answer["receipt"]["id"].as_str().expect("a receipt");
+            let days: Vec<(String, String)> = db::query!(
+                "SELECT DISTINCT h.entry_date::text, COALESCE(h.tax_day, h.entry_date)::text FROM entry_sources e
+                 JOIN journal_headers h ON h.id = e.journal_id
+                 WHERE e.receipt_id = {receipt}::text::uuid"
+            )
+            .select_as()
+            .await?;
+            assert_eq!(days, [(written_on.to_string(), DAY.to_string())], "{case}");
+
+            assert_eq!(accounts(&jen).await?, before, "{case}");
+            let mut months_now = months(&jen).await?;
+            if asks {
+                months_now.retain(|(month, ..)| month != "2027-02");
+                assert_eq!(months_now, months_of_the_fix, "{case}");
+            } else {
+                assert_eq!(months_now, months_before, "{case}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A debt from before that the day wrote follows its payment, and never touches a debt of another day.
+#[laravel::test]
+async fn a_debt_from_before_stays_in_step_with_its_payment(app: Application) -> laravel::Result<()> {
+    const TUESDAY: &str = "2027-01-19";
+    let too_much = "Romy owes 150 and can not pay 200. The rest is a sale of today.";
+    // What Romy owes after the payment of 150 becomes each of these, or why it does not.
+    for (position, (wrote_a_debt, owes_100_more, owed, after)) in [
+        (true, false, 0, [Ok(0), Ok(0), Ok(0), Ok(0)]),
+        (true, true, 100, [Ok(100), Ok(100), Ok(100), Ok(100)]),
+        (false, false, 0, [Ok(60), Ok(30), Ok(150), Err(too_much)]),
+        (false, true, 100, [Ok(160), Ok(130), Ok(250), Ok(50)]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug = format!("carinderia-{position}").leak();
+        let (jen, shop_id) = Business::carinderia_with_numbers(&app, slug).await?;
+        let mut monday = jen.evening_of_the_carinderia(shop_id).await?;
+        if !wrote_a_debt {
+            let lines = monday["not_paid"].as_array_mut().expect("lines");
+            lines.push(json!({ "person": "Romy", "amount": "150" }));
+        }
+        jen.done("day.close", "day-key-1", monday, json!({})).await?;
+        let tuesday = json!({
+            "shop": shop_id, "day": TUESDAY, "drawer_now": "4,000",
+            "old_debts_paid": [{ "person": "Romy", "amount": "150" }],
+        });
+        let owed_before = json!({ "owed_before": { "romy": true } });
+        let answers = if wrote_a_debt { owed_before } else { json!({}) };
+        jen.done("day.close", "day-key-2", tuesday, answers).await?;
+        if owes_100_more {
+            let more = json!({ "not_paid": [{ "person": "Romy", "amount": "100" }] });
+            jen.done("day.fix", "fix-key-0", of_monday(shop_id, more), json!({}))
+                .await?;
+        }
+        let romy = person_id(&jen, "Romy").await?;
+        let owes = async || -> laravel::Result<i64> {
+            let owed: Option<Decimal> = db::query!(
+                "SELECT SUM(l.debit - l.credit) FROM journal_lines l JOIN accounts a ON a.id = l.account_id
+                 WHERE l.party_id = {romy} AND a.account_number = {OWED_TO_US}"
+            )
+            .scalar()
+            .await?;
+            Ok(owed.expect("a balance").to_i64().expect("whole pesos"))
+        };
+        assert_eq!(owes().await?, owed);
+        let (shown, before) = (show(&jen, shop_id, TUESDAY).await?, accounts(&jen).await?);
+        let payment = line(&shown, "old_debts_paid", "Romy");
+        // The last one is a second payment of 50, which is also 200 together.
+        for (number, (changes, after)) in [
+            (json!({ "line": payment, "amount": "90" }), after[0]),
+            (json!({ "line": payment, "amount": "120" }), after[1]),
+            (json!({ "line": payment, "amount": "0" }), after[2]),
+            (json!({ "line": payment, "amount": "200" }), after[3]),
+            (json!({ "person": "Romy", "amount": "50" }), after[3]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("{wrote_a_debt} {owes_100_more} {changes}");
+            let fix = json!({ "shop": shop_id, "day": TUESDAY, "old_debts_paid": [changes] });
+            let key = format!("fix-key-{}", number + 1);
+            let answer = jen.press("day.fix", &key, fix, json!({})).await?;
+            match after {
+                Ok(after) => {
+                    assert_eq!(answer["answer"], "done", "{case}: {answer}");
+                    assert_eq!(owes().await?, after, "{case}");
+                    undone(&jen, answer["receipt"]["id"].as_str().expect("a receipt")).await?;
+                }
+                Err(why) => assert_eq!(said(&answer), why, "{case}: {answer}"),
+            }
+            assert_eq!(owes().await?, owed, "{case}");
+            assert_eq!(accounts(&jen).await?, before, "{case}");
+            assert_eq!(show(&jen, shop_id, TUESDAY).await?, shown, "{case}");
+        }
+        if !wrote_a_debt && !owes_100_more {
+            // What the answer says to write is taken.
+            let fix = |payment: &Value, amount: &str| {
+                let line = json!({ "line": payment, "amount": amount });
+                json!({ "shop": shop_id, "day": TUESDAY, "old_debts_paid": [line] })
+            };
+            jen.done("day.fix", "fix-key-8", fix(&payment, "90"), json!({})).await?;
+            let payment = line(&show(&jen, shop_id, TUESDAY).await?, "old_debts_paid", "Romy");
+            let refused = jen
+                .press("day.fix", "fix-key-9", fix(&payment, "200"), json!({}))
+                .await?;
+            assert_eq!(
+                said(&refused),
+                "Romy owes 150 and can not pay 200. Write at most 150: the rest is a sale of today."
+            );
+            jen.done("day.fix", "fix-key-9", fix(&payment, "150"), json!({}))
+                .await?;
+        }
+    }
+    Ok(())
+}

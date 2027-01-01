@@ -14,7 +14,7 @@ pub(crate) struct Record<'a> {
     pub kind: &'a str,
     pub id: Uuid,
     pub day: Date,
-    /// The date of a new entry, when that is not `day`. Then `day` is its tax day.
+    /// The date of a new entry, when that is not `day` and its part has none. Then `day` is its tax day.
     pub entry_day: Option<Date>,
     /// The description of its entries.
     pub words: String,
@@ -26,6 +26,8 @@ pub(crate) struct Record<'a> {
 pub(crate) struct Part {
     pub name: String,
     pub lines: Vec<DoorLine>,
+    /// The date of a new entry for a part that nothing stands for.
+    pub entry_day: Option<Date>,
 }
 
 /// A line of an entry that stands for a part: nothing took the entry back yet.
@@ -116,6 +118,7 @@ pub(crate) async fn show(
     for Change {
         name,
         wanted,
+        entry_day,
         mut standing,
     } in changed_parts(record, &standing, parts)
     {
@@ -137,7 +140,7 @@ pub(crate) async fn show(
         }
         let mut replacement = None;
         if !wanted.is_empty() {
-            let (entry_date, tax_day) = books.days(date_of_new_entry(record, &standing), record.day)?;
+            let (entry_date, tax_day) = books.days(date_of_new_entry(record, &standing, entry_day), record.day)?;
             assert_accounts_are_open(workspace_id, &kept_accounts, &wanted).await?;
             let input = DoorEntryInput {
                 entry_date,
@@ -189,6 +192,7 @@ pub(crate) async fn show(
 struct Change<'a> {
     name: String,
     wanted: Vec<DoorLine>,
+    entry_day: Option<Date>,
     standing: Vec<&'a StandingLine>,
 }
 
@@ -199,11 +203,13 @@ fn changed_parts<'a>(record: &Record<'_>, standing: &'a [StandingLine], mut part
             parts.push(Part {
                 name: line.part.clone(),
                 lines: Vec::new(),
+                entry_day: None,
             });
         }
     }
-    let changes = parts.into_iter().map(|Part { name, lines }| Change {
+    let changes = parts.into_iter().map(|Part { name, lines, entry_day }| Change {
         wanted: net(lines),
+        entry_day,
         standing: standing.iter().filter(|line| line.part == name).collect(),
         name,
     });
@@ -213,9 +219,11 @@ fn changed_parts<'a>(record: &Record<'_>, standing: &'a [StandingLine], mut part
 }
 
 /// On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
-fn date_of_new_entry(record: &Record<'_>, standing: &[&StandingLine]) -> Date {
+fn date_of_new_entry(record: &Record<'_>, standing: &[&StandingLine], entry_day: Option<Date>) -> Date {
     let same_day = standing.iter().find(|line| line.counts_on() == record.day);
-    same_day.map_or(record.entry_day.unwrap_or(record.day), |line| line.entry_date)
+    same_day.map_or(entry_day.or(record.entry_day).unwrap_or(record.day), |line| {
+        line.entry_date
+    })
 }
 
 /// Whether these lines of a part stand already and count on this day.
@@ -318,7 +326,7 @@ pub(crate) async fn planned_lines(
         if change.wanted.is_empty() {
             continue;
         }
-        let own_date = date_of_new_entry(record, &change.standing);
+        let own_date = date_of_new_entry(record, &change.standing, change.entry_day);
         let (entry_date, tax_day) = books.days(own_date, record.day)?;
         assert_accounts_are_open(workspace_id, &kept_accounts, &change.wanted).await?;
         if let Some(replaced) = change.standing.first() {
@@ -385,7 +393,7 @@ async fn assert_accounts_are_open(workspace_id: Uuid, kept: &[Uuid], lines: &[Do
 }
 
 /// What the books showed for the record before this receipt changed it. A part that the receipt did not change is as it
-/// stands.
+/// stands. A part that it took back has the date of that take-back, so that an Undo writes where the receipt wrote.
 pub(crate) async fn parts_before(
     workspace_id: Uuid,
     record: &Record<'_>,
@@ -399,6 +407,7 @@ pub(crate) async fn parts_before(
         tax_code_id: Option<Uuid>,
         location_id: Option<Uuid>,
         amount: Decimal,
+        taken_back_on: Date,
     }
     let (record_type, record_id) = (record.kind, record.id);
     let changed: Vec<String> = db::query!(
@@ -410,7 +419,7 @@ pub(crate) async fn parts_before(
     .await?;
     let old_lines: Vec<OldLine> = db::query!(
         "SELECT source.part, jl.account_id, jl.party_id, jl.tax_code_id, jl.location_dimension_id AS location_id,
-                jl.debit - jl.credit AS amount
+                jl.debit - jl.credit AS amount, jh.entry_date AS taken_back_on
          FROM entry_sources source
          INNER JOIN journal_headers jh ON jh.workspace_id = source.workspace_id AND jh.id = source.journal_id
          INNER JOIN journal_lines jl
@@ -421,6 +430,10 @@ pub(crate) async fn parts_before(
     )
     .select_as()
     .await?;
+    let taken_back: Vec<(String, Date)> = old_lines
+        .iter()
+        .map(|line| (line.part.clone(), line.taken_back_on))
+        .collect();
     let standing = read_standing_lines(workspace_id, record).await?;
     let unchanged = standing.iter().filter(|line| !changed.contains(&line.part));
     let lines = unchanged.map(|line| (line.part.clone(), line.line()));
@@ -432,6 +445,7 @@ pub(crate) async fn parts_before(
             tax_code_id,
             location_id,
             amount,
+            taken_back_on: _,
         } = line;
         let line = DoorLine {
             account_id,
@@ -442,7 +456,12 @@ pub(crate) async fn parts_before(
         };
         (part, line)
     }));
-    Ok(in_parts(lines))
+    let mut parts = in_parts(lines);
+    for part in &mut parts {
+        let date = taken_back.iter().find(|(name, _)| *name == part.name);
+        part.entry_day = date.map(|(_, date)| *date);
+    }
+    Ok(parts)
 }
 
 /// Puts the lines with the same part together, in the order in which the parts come.
@@ -454,6 +473,7 @@ pub(crate) fn in_parts(lines: impl IntoIterator<Item = (String, DoorLine)>) -> V
             None => parts.push(Part {
                 name,
                 lines: vec![line],
+                entry_day: None,
             }),
         }
     }

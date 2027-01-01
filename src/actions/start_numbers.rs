@@ -714,6 +714,7 @@ impl Plan for StartPlan {
             vec![Part {
                 name: "start".into(),
                 lines,
+                entry_day: None,
             }],
         )
         .await?;

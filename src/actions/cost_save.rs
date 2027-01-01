@@ -282,6 +282,7 @@ pub(super) fn part(
     Part {
         name: "cost".into(),
         lines: vec![line(account_id, amount.clone()), line(place_account_id, -amount)],
+        entry_day: None,
     }
 }
 

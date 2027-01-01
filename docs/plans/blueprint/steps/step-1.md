@@ -833,6 +833,8 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | A cost that the drawer paid before the closing gets another place | refused: take it out here, and save it again from the other place |
 | What a closing refuses or asks about the evening | the same answer. A gap and an old debt that did not change are not asked again |
 | The fix names a place or an account that the day does not have yet, and it is not active | refused, with its name, at the look already: "Cash in Bank is not active. Activate it first, or choose another place." |
+| An old debt that was paid gets another amount, and this day wrote the debt from before | done. The debt from before gets the new amount too, without a question. What the person owes from other days stays as it is |
+| The same, and this day wrote no debt from before | as in a closing: compared with what the person owes. When they paid all of it already, the answer is "Romy owes 150 and can not pay 200. The rest is a sale of today." |
 | Rule 2. Nothing is different | refused, without any question and also in closed books: "Nothing is different. The day stays as it is saved." with the receipt of the day |
 | Rule 1, which is rule B of 8 for a fix. The change moves the drawer of the shop: its lines paid from or into the drawer, its count and what stays do not add up to zero. And a later day that counted the drawer is saved. Also on a day that did not count it, such as ice from the drawer | refused: "This changes what stays in the drawer, and later days are saved. Take the later days back first, the last one first: 2027-01-19." When one of them is in the closed books: "Open them first, then take the later days back" |
 | Rule 1. Anything else changes, and later days are saved | done |
@@ -869,6 +871,7 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | The fix is the newest change of its day | done. The rows, the numbers and the entries of the day before the fix count again, in a new version of the day |
 | An entry that comes back | it has the words of the entry it was, such as "The day of The Carinderia". "The fix of …" is only the title of the card |
 | The Undo button on the page of an entry | it takes the receipt that stands for the entry now: the newest fix, or else the closing, and never the receipt of an Undo. An entry that is taken back, or takes another one back, has no button. Neither has a cost that an older fix changed, while a newer fix stands |
+| A part that the fix changed, added or took out | every entry of the Undo is on the day on which the fix wrote that part, with the day of the shop as its tax day |
 | A newer fix is there. The Undo of a closing that a fix changed is refused in the same way | refused: "Something newer changed this day. Take that back first." |
 | An old cost that a fix changed | refused: "Something newer changed this cost. Take that back first." After the Undo of the fix it can be taken back again |
 | It moves the drawer, and a later day that counted the drawer is saved | refused, as in rule 1 |
@@ -946,6 +949,8 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `two_equal_lines_of_one_person_keep_their_accounts`. `an_added_line_takes_the_account_of_today`: 200 that the owner put in goes to the new account, and 100 that becomes 150 stays in the old one.
 - `an_undo_of_a_fix_keeps_the_first_day_of_a_place`: and both steps that the answer names work. `an_undo_of_a_fix_looks_at_the_currency_of_a_place`.
 - `the_card_shows_every_line_under_its_own_account`. Every look in these tests that is ready is followed by a save that is done and posts what the card showed, account by account.
+- `an_undo_of_a_fix_writes_where_the_fix_wrote`: six kinds of a fix of December 31, in open and in closed books, with an Undo in January, in February, and after January is closed. What was taken out on January 18 comes back on January 18, and February has nothing.
+- `a_debt_from_before_stays_in_step_with_its_payment`: 150 becomes 90, 120, 0 and 200, with and without a debt that the day wrote, and with and without 100 from another day.
 - `a_shop_without_a_drawer_is_fixed_too`: 5,000 becomes 5,500.
 - `only_the_owner_closes_a_weekday`: an admin and an accountant get 403 for every week, and done for once. `a_rest_day_and_a_cost_at_the_same_moment`.
 - `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.

@@ -13,8 +13,8 @@ use super::books::{self, Part, PlannedLine, Record};
 use super::cost_save;
 use super::cost_words::{CostAccount, account_for};
 use super::day_close::{
-    Again, DayClose, DayPlan, DayRow, DebtDay, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, OfTheDay, PaidLine,
-    WhyIn, as_it_was, day_record, debt_record, saved_again, words_of,
+    Again, DayClose, DayPlan, DayRow, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, OfTheDay, PaidLine, WhyIn,
+    as_it_was, day_record, debt_record, saved_again, words_of,
 };
 use super::day_show::{DayNumbers, EarlierCost, IS_CHANGING, SavedDebt, SavedEvening, own_drawer};
 use super::door::{Answer, Answers, Plan, Save, Work, Written, write_this_today};
@@ -827,8 +827,6 @@ pub(super) struct StandingFix {
     fix_receipt_id: Uuid,
     before: Before,
     debts: Vec<ChangedDebt>,
-    /// The date for the entry of a debt from before that comes back.
-    debt_entry_day: Option<Date>,
 }
 
 impl StandingFix {
@@ -920,10 +918,6 @@ impl StandingFix {
             assert_fits_the_first_day(workspace_id, &place, InPlace::LineThatComesBack(day)).await?;
         }
 
-        let debt_entry_day = match debts.first() {
-            Some(debt) => Some(DebtDay::on(workspace_id, debt.day, day).await?.entry_day),
-            None => None,
-        };
         let (currency, _) = evening::business(workspace_id).await?;
         Ok(Self {
             what: format!("The fix of {}", words_of(OfTheDay::Evening { shop: &shop })),
@@ -936,7 +930,6 @@ impl StandingFix {
             fix_receipt_id,
             before,
             debts,
-            debt_entry_day,
         })
     }
 
@@ -955,10 +948,10 @@ impl StandingFix {
     /// The day first, then each debt from before that the fix changed, and each cost.
     pub fn records(&self) -> Vec<Record<'_>> {
         let day = day_record(self.id, self.day, &self.shop);
-        let debts = self.debts.iter().map(|debt| Record {
-            entry_day: self.debt_entry_day,
-            ..debt_record(debt.id, debt.day, &debt.person)
-        });
+        let debts = self
+            .debts
+            .iter()
+            .map(|debt| debt_record(debt.id, debt.day, &debt.person));
         let costs = self.before.earlier_costs.iter();
         let costs = costs.map(|cost| cost_save::record(cost.id, self.day, &cost.what));
         std::iter::once(day).chain(debts).chain(costs).collect()
