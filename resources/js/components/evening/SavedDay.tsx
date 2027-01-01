@@ -7,6 +7,7 @@ import { UndoButton } from '@/components/act/SavedCard';
 import type { Evening } from '@/components/evening/Boxes';
 import { useDay } from '@/lib/act';
 import type { PageAnswer } from '@/lib/askPage';
+import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { GoOn, ShopAndDay, type NextDay } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
@@ -22,6 +23,9 @@ import type { SharedProps } from '@/types/books';
  * Decided: after an Undo the card says nothing of the day until the door has given it again, and the page asks for its
  * newest values too, because what was there before the Undo is not true any more. The price is a card without a number
  * while the network is slow.
+ *
+ * Decided: when the page brings another state or another save of this day, the card reads the day again in the same way,
+ * because an Undo must be for the save that the person sees. The price is one more request when another phone was there.
  */
 export function SavedDay({
     evening,
@@ -29,8 +33,11 @@ export function SavedDay({
     why,
     canUndo,
     next,
+    isToday,
+    onUndoing,
     onUndone,
     onOpen,
+    onChanged,
 }: {
     /** What the page knows of this day. */
     evening: Evening;
@@ -39,10 +46,15 @@ export function SavedDay({
     why?: string;
     canUndo: boolean;
     next?: NextDay;
+    /** Whether it is the day that the shop has now. */
+    isToday: boolean;
+    onUndoing: () => void;
     /** Asks for the newest values of the page. */
     onUndone: () => Promise<PageAnswer<object>>;
     /** Shows the boxes of the day that was taken back. */
     onOpen: () => void;
+    /** The day is not saved any more, and not by an Undo on this card. */
+    onChanged: (state: DayShown['state']) => void;
 }) {
     const { day } = evening;
     const card = useDay(evening.shop, day);
@@ -56,6 +68,9 @@ export function SavedDay({
     /** The newest values of the page, which an Undo asks for. */
     const [pageAnswer, setPageAnswer] = useState<'here' | 'asked' | 'none' | 'signed_out'>('here');
     const [isUndoing, setIsUndoing] = useState(false);
+    /** The card read the day again because the page brought another state of it. */
+    const [hasChanged, setHasChanged] = useState(false);
+    const compared = useRef(evening);
     const heading = useRef<HTMLHeadingElement>(null);
 
     // After the Undo of a fix the day is saved as it was before it, with another receipt.
@@ -64,7 +79,7 @@ export function SavedDay({
     const isGone = now !== undefined && !saved && !before;
     const shown = saved ?? (isTakenBack ? before : undefined);
     const { receipt_id: receipt, saved_at: savedAt, numbers } = shown ?? {};
-    const dayFailure = before && says ? (says.kind === 'signed_out' ? 'signed_out' : 'none') : null;
+    const dayFailure = (before || hasChanged) && says ? (says.kind === 'signed_out' ? 'signed_out' : 'none') : null;
     const failure = dayFailure ?? (pageAnswer === 'none' || pageAnswer === 'signed_out' ? pageAnswer : null);
     const isReading = busy || (!saved && pageAnswer === 'asked');
     // The amount of the page can be the one of another save.
@@ -79,6 +94,17 @@ export function SavedDay({
         void card.act.press();
         if (before) void askPage();
     };
+    useEffect(() => {
+        if (compared.current === evening || !now || isUndoing || pageAnswer !== 'here') return;
+        compared.current = evening;
+        if (now.state === evening.state && (now.receipt_id ?? null) === evening.receipt_id) return;
+        setBefore(undefined);
+        setHasChanged(true);
+        void card.act.press();
+    }, [evening, now, isUndoing, pageAnswer]);
+    useEffect(() => {
+        if (hasChanged && now && now.state !== 'saved') onChanged(now.state);
+    }, [hasChanged, now]);
     // The Save button is gone, so the keyboard and the screen reader go on from here.
     useEffect(() => heading.current?.focus(), [isTakenBack, receipt]);
 
@@ -134,7 +160,14 @@ export function SavedDay({
                         </p>
                     )}
                     {oneInvoice && (
-                        <p>{t('One invoice for all small sales of today: :amount.', { amount: money(oneInvoice) })}</p>
+                        <p>
+                            {isToday
+                                ? t('One invoice for all small sales of today: :amount.', { amount: money(oneInvoice) })
+                                : t('One invoice for all small sales of :day: :amount.', {
+                                      day: dayInWords(day, locale, 'long'),
+                                      amount: money(oneInvoice),
+                                  })}
+                        </p>
                     )}
                 </div>
             )}
@@ -154,9 +187,13 @@ export function SavedDay({
                 <UndoButton
                     key={receipt}
                     receiptId={receipt}
-                    onWaiting={setIsUndoing}
+                    onWaiting={(isWaiting) => {
+                        setIsUndoing(isWaiting);
+                        if (isWaiting) onUndoing();
+                    }}
                     onUndone={() => {
                         setBefore(saved);
+                        setHasChanged(false);
                         setIsUndoing(false);
                         void card.act.press();
                         void askPage();

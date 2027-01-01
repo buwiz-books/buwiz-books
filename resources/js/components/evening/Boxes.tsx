@@ -31,9 +31,11 @@ export interface Evening {
     one_invoice: string | null;
     /** The save that this is the state of. Only a saved day has one. */
     receipt_id: string | null;
+    /** The day that the shop has now, by the clock of the door. */
+    shop_today: string;
 }
 
-const NEW_LINE = {
+export const NEW_LINE = {
     paid_out: { what: '', amount: '', person: '', from: '' },
     wallet_in: { place: '', amount: '' },
     not_paid: { person: '', amount: '' },
@@ -41,6 +43,30 @@ const NEW_LINE = {
     money_in_no_sale: { why: '', amount: '', person: '', place: '' },
 } satisfies Record<string, Line>;
 type List = keyof typeof NEW_LINE;
+
+/**
+ * Which fields of a line the door asks for, by the table "What a line needs" in section 9 of
+ * `docs/plans/blueprint/steps/step-1.md`. Without a drawer each line has to name its place.
+ */
+export function isRequired(list: List, blank: string, line: Line, hasDrawer: boolean): boolean {
+    if (blank === 'amount') return true;
+    switch (list) {
+        case 'paid_out':
+            return blank === 'what' || (blank === 'from' && !hasDrawer);
+        case 'wallet_in':
+            return blank === 'place';
+        case 'not_paid':
+            return blank === 'person';
+        case 'old_debts_paid':
+            return blank === 'person' || (blank === 'place' && !hasDrawer);
+        case 'money_in_no_sale':
+            return (
+                blank === 'why' ||
+                (blank === 'person' && ['deposit', 'borrowed'].includes(line.why)) ||
+                (blank === 'place' && !hasDrawer)
+            );
+    }
+}
 
 /** The boxes as a fresh page shows them. */
 export function emptyEvening({ shop, day }: Evening, { has_drawer: hasDrawer }: OfferedShop): Filling {
@@ -297,8 +323,8 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
     const [isWide, setIsWide] = useState(false);
     const lines = card.view.blanks[name] as Line[];
     const why = whyOf(card, name);
-    // Without a drawer each line has to name its place.
-    const isNeeded = ({ isPlace }: Blank) => isPlace === true && !hasDrawer;
+    const isShown = (line: Line, position: number, { blank }: Blank) =>
+        isWide || isRequired(name, blank, line, hasDrawer) || card.act.hasBox(`${name}.${position}.${blank}`);
     const change = (position: number, blank: string, value: string) =>
         card.act.change({
             [name]: lines.map((line, at) => (at === position ? { ...line, [blank]: value } : line)),
@@ -328,9 +354,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
             <ul className="w-full space-y-2">
                 {lines.map((line, position) => {
                     if (isHidden?.(line)) return null;
-                    const others = more.filter(
-                        (blank) => isWide || isNeeded(blank) || card.act.hasBox(`${name}.${position}.${blank.blank}`),
-                    );
+                    const others = more.filter((blank) => isShown(line, position, blank));
                     return (
                         <li key={position} className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
                             {cell(line, position, first)}
@@ -348,7 +372,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
                 <Plus aria-hidden className="size-4" />
                 {t('Add')}
             </button>
-            {!isWide && more.some((blank) => !isNeeded(blank)) && (
+            {lines.some((line, position) => more.some((blank) => !isShown(line, position, blank))) && (
                 <button
                     type="button"
                     onClick={() => setIsWide(true)}

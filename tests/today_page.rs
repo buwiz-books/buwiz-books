@@ -376,7 +376,7 @@ async fn the_address_names_the_shop_and_the_day(app: Application) -> laravel::Re
     let (jen, carinderia) = Business::with_shop(&app, "carinderia").await?;
     let evening =
         async |query: &str| -> laravel::Result<Value> { Ok(jen.today(&jen.owner, query).await?["evening"].clone()) };
-    let on = |shop: Uuid, day: &str, state: &str| json!({ "shop": shop, "day": day, "state": state, "one_invoice": null, "receipt_id": null });
+    let on = |shop: Uuid, day: &str, state: &str| json!({ "shop": shop, "day": day, "state": state, "one_invoice": null, "receipt_id": null, "shop_today": "2027-01-20" });
     assert_eq!(evening("").await?, on(carinderia, "2027-01-20", "open"));
     assert_eq!(evening("?day=2027-01-18").await?, on(carinderia, "2027-01-18", "open"));
     // A Sunday, on which the shop is closed.
@@ -411,6 +411,10 @@ async fn the_evening_has_the_day_of_its_shop(app: Application) -> laravel::Resul
         ("2027-01-19T04:00:00+08:00", "2027-01-19"),
     ] {
         app.travel_to(time.parse::<Timestamp>()?);
+        for query in ["", "?day=2027-01-17"] {
+            let evening = jen.today(&jen.owner, query).await?["evening"].clone();
+            assert_eq!(evening["shop_today"], day, "{time}");
+        }
         assert_eq!(jen.today(&jen.owner, "").await?["evening"]["day"], day, "{time}");
     }
     Ok(())

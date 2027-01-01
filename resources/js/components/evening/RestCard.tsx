@@ -72,10 +72,16 @@ export interface NextDay {
 
 export function GoOn({ next }: { next?: NextDay }) {
     const { t, locale } = useTexts();
+    if (!next) return null;
+    const label = t('Go on to :day', { day: dayInWords(next.day, locale, 'long') });
+    return <AskFirst label={label} unsaved={next.unsaved} go={next.go} />;
+}
+
+/** A button that leaves the card. It asks first when `unsaved` is a day with numbers that are not saved. */
+export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: string; go: () => void }) {
+    const { t, locale } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
     const focusBack = useFocusBack();
-    if (!next) return null;
-    const { unsaved } = next;
     if (isAsking && unsaved) {
         return (
             <Asked
@@ -83,7 +89,7 @@ export function GoOn({ next }: { next?: NextDay }) {
                     day: dayInWords(unsaved, locale, 'long'),
                 })}
             >
-                <button type="button" onClick={next.go} className={QUIET_BUTTON}>
+                <button type="button" onClick={go} className={QUIET_BUTTON}>
                     {t('Leave them')}
                 </button>
                 <button
@@ -103,10 +109,10 @@ export function GoOn({ next }: { next?: NextDay }) {
         <button
             ref={focusBack.button}
             type="button"
-            onClick={() => (unsaved ? setIsAsking(true) : next.go())}
+            onClick={() => (unsaved ? setIsAsking(true) : go())}
             className={QUIET_BUTTON}
         >
-            {t('Go on to :day', { day: dayInWords(next.day, locale, 'long') })}
+            {label}
         </button>
     );
 }

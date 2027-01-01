@@ -5,7 +5,7 @@ import { BIG_BUTTON, QUIET_BUTTON } from '@/components/act/QuestionCard';
 import { CARD, SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { emptyEvening, isEmptyEvening, type Evening, type Named, type OfferedShop } from '@/components/evening/Boxes';
-import { DayCard } from '@/components/evening/DayCard';
+import { DayCard, SavedAlready } from '@/components/evening/DayCard';
 import { GoOn, RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
@@ -132,8 +132,8 @@ function EveningOfShop({
     const card = useCard('day.close', emptyEvening(known, shop), of);
     const rest = useCard('day.rest', emptyRest(known), of);
     const [isResting, setIsResting] = useState(false);
-    /** The day whose boxes the person wants, whatever the page knows of it. */
-    const [opened, setOpened] = useState('');
+    /** The version of the day over which the person opened the boxes. Another version shows itself. */
+    const [opened, setOpened] = useState<Pick<Evening, 'day' | 'state' | 'receipt_id'> | null>(null);
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
     const [undone, setUndone] = useState('');
 
@@ -157,7 +157,7 @@ function EveningOfShop({
     const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
     const isUnused = shown.state === 'open' && isEmpty && !isHeld && !receipt && !isResting && rest.act.isUntouched;
     // Only when the page brings a day, so that the day stays while the person clears a number to type it again.
-    useEffect(() => setKnown(isUnused && opened !== day && undone !== day ? evening : shown), [evening, day]);
+    useEffect(() => setKnown(isUnused && opened?.day !== day && undone !== day ? evening : shown), [evening, day]);
 
     const empty = emptyEvening(shown, shop);
     useEffect(() => {
@@ -176,9 +176,9 @@ function EveningOfShop({
         setIsResting(false);
         if (!rest.act.isUntouched) rest.act.load(emptyRest(to));
     };
-    const openBoxes = () => {
+    const openBoxes = (state = shown.state) => {
         setUndone('');
-        setOpened(day);
+        setOpened({ ...shown, state });
         leaveRest(shown);
     };
     const next =
@@ -190,13 +190,18 @@ function EveningOfShop({
                   go: () => {
                       setKnown(evening);
                       setUndone('');
-                      setOpened('');
+                      setOpened(null);
                       if (!card.act.isUntouched) card.act.load(emptyEvening(evening, shop));
                       leaveRest(evening);
                   },
               };
 
-    const isOpened = opened === day || !isEmpty;
+    const isOpened =
+        !isEmpty || (opened?.day === day && opened.state === shown.state && opened.receipt_id === shown.receipt_id);
+    const isSavedAlready = !isEmpty && !isHeld && (shown.state === 'saved' || card.view.isSavedAlready === true);
+    useEffect(() => {
+        if (card.view.isSavedAlready) void ask(PAGE_WAIT_MS);
+    }, [card.view.isSavedAlready]);
     if (savedDay || undone === day || (shown.state === 'saved' && !isOpened)) {
         return (
             <SavedDay
@@ -206,6 +211,8 @@ function EveningOfShop({
                 why={savedDay?.why}
                 canUndo={canClose}
                 next={next}
+                isToday={day === evening.shop_today}
+                onUndoing={() => setUndone(day)}
                 onUndone={() => {
                     setUndone(day);
                     return ask(PAGE_WAIT_MS);
@@ -215,11 +222,26 @@ function EveningOfShop({
                     openBoxes();
                     void ask(PAGE_WAIT_MS);
                 }}
+                onChanged={(state) => {
+                    // The boxes of a day that was taken back on another phone have what was saved here.
+                    if (state === 'open') card.act.next(empty, undefined, true);
+                    else if (!card.act.isUntouched) card.act.load(empty);
+                    openBoxes();
+                    if (state === 'rest') setOpened(null);
+                    void ask(PAGE_WAIT_MS);
+                }}
             />
         );
     }
     if (isRestSaved || (shown.state === 'rest' && !isOpened)) {
-        return <RestDay shopName={shop.name} day={day} onOpen={canClose ? openBoxes : undefined} next={next} />;
+        return (
+            <RestDay
+                shopName={shop.name}
+                day={day}
+                onOpen={canClose ? () => openBoxes('rest') : undefined}
+                next={next}
+            />
+        );
     }
     if (!canClose) {
         return (
@@ -245,6 +267,16 @@ function EveningOfShop({
         <div className="max-w-xl space-y-3">
             {/* Above the boxes, so that nobody counts for the day before. */}
             <GoOn next={next} />
+            {isSavedAlready && (
+                <SavedAlready
+                    day={day}
+                    onLoad={() => {
+                        setOpened(null);
+                        card.act.load(empty);
+                        void ask(PAGE_WAIT_MS);
+                    }}
+                />
+            )}
             <DayCard card={card} evening={shown} shop={shop} people={people} empty={empty} />
             {isEmpty && (
                 <button

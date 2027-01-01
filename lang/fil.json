@@ -196,6 +196,8 @@
     "Saved at :time.": "Na-save noong :time.",
     "Leave :amount in the drawer.": "Mag-iwan ng :amount sa kaha.",
     "Put :amount in the box at home.": "Ilagay ang :amount sa kahon sa bahay.",
+    ":day is saved already. Nothing was changed.": "Na-save na ang :day. Walang binago.",
+    "One invoice for all small sales of :day: :amount.": "Isang invoice para sa lahat ng maliliit na benta noong :day: :amount.",
     "One invoice for all small sales of today: :amount.": "Isang invoice para sa lahat ng maliliit na benta ngayon: :amount.",
     "Not closed yet": "Hindi pa naisasara",
     "Go on to :day": "Magpatuloy sa :day",

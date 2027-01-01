@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Evening } from './Boxes';
 import {
     DAY,
     DONE,
@@ -16,6 +17,7 @@ import {
     startServer,
     stopServer,
     tap,
+    type Mounted,
     type Reply,
 } from './testEvening';
 
@@ -127,7 +129,8 @@ describe('the Undo of a fix', () => {
         expect(mounted.text()).toContain(`${INVOICE}₱3,750`);
         // The page still has the amount of the fix.
         server.page = { ...PAGE, evening: FIXED_PAGE };
-        await tap(mounted, 'Undo', UNDONE, DAY, LOOK_AT_UNDO);
+        // It is another save than the one of the card, so the card reads once more.
+        await tap(mounted, 'Undo', UNDONE, DAY, DAY, LOOK_AT_UNDO, LOOK_AT_UNDO);
         expect(mounted.text()).toContain('Sold₱3,850');
         expect(mounted.text()).not.toContain(INVOICE);
         expect(mounted.text()).not.toContain('Taken back');
@@ -138,8 +141,152 @@ describe('the Undo of a fix', () => {
             'fix-1',
             'fix-1',
             'receipt-1',
+            'receipt-1',
         ]);
     });
+});
+
+describe('the table of a day that changes on another phone', () => {
+    const FIXED = { ...DAY, numbers: { ...DAY.numbers, sold: '3950' }, receipt_id: 'fix-2' };
+    const FIXED_PAGE = { ...SAVED, one_invoice: '3950', receipt_id: 'fix-2' };
+    const REST_PAGE: Evening = { ...OPEN, state: 'rest' };
+    const arrives = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+        server.page = { ...PAGE, evening };
+        server.replies.push(...replies);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+    const savedHere = async () => {
+        const mounted = await openWithCount();
+        await save(mounted, DONE, DAY, LOOK_AT_UNDO);
+        return mounted;
+    };
+    const takenBack = async () => {
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        server.page = PAGE;
+        await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
+        return mounted;
+    };
+    const saved = () => open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+    const pressed = async () => {
+        const mounted = await open();
+        await save(mounted, { answer: 'needs_blank', blanks: [] });
+        return mounted;
+    };
+    const rest = () => open({ evening: REST_PAGE });
+    const reopened = async () => {
+        const mounted = await rest();
+        mounted.click('We were open');
+        return mounted;
+    };
+
+    it.each<[string, () => Promise<Mounted>, Evening, Reply[], string[], string[]]>([
+        ['saved, the same', saved, SAVED, [], ['Sold₱3,850'], ['One moment']],
+        ['saved, fixed', saved, FIXED_PAGE, [FIXED, LOOK_AT_UNDO], ['Sold₱3,950', 'today: ₱3,950'], ['₱3,850']],
+        [
+            'saved here, fixed',
+            savedHere,
+            FIXED_PAGE,
+            [FIXED, LOOK_AT_UNDO],
+            ['Sold₱3,950', 'today: ₱3,950'],
+            ['₱3,850'],
+        ],
+        ['saved, taken back', saved, OPEN, [], ['In the drawer now'], ['Sold']],
+        [
+            'saved here, taken back',
+            savedHere,
+            OPEN,
+            [OPEN_DAY, READY],
+            ['In the drawer now'],
+            ['Saved at', 'Load again'],
+        ],
+        ['saved, rested', saved, REST_PAGE, [], ['Closed', 'We were open'], ['Sold']],
+        ['saved here, rested', savedHere, REST_PAGE, [{ ...OPEN_DAY, state: 'rest' }, READY], ['Closed'], ['Sold']],
+        ['saved, not read', saved, FIXED_PAGE, ['lost'], ['No answer yet.', 'Load again'], ['Sold', 'Undo']],
+        ['taken back, saved', takenBack, FIXED_PAGE, [FIXED, LOOK_AT_UNDO], ['Sold₱3,950'], ['Taken back']],
+        ['open and empty, saved', () => open(), SAVED, [DAY, LOOK_AT_UNDO], ['Sold₱3,850'], ['In the drawer now']],
+        ['open, pressed and empty, saved', pressed, SAVED, [DAY, LOOK_AT_UNDO], ['Sold₱3,850'], ['In the drawer now']],
+        ['open and empty, rested', () => open(), REST_PAGE, [], ['Closed'], ['In the drawer now']],
+        ['a rest day, saved', rest, SAVED, [DAY, LOOK_AT_UNDO], ['Sold₱3,850'], ['We were open']],
+        ['a rest day with open boxes, the same', reopened, REST_PAGE, [], ['In the drawer now'], ['We were open']],
+        ['a rest day with open boxes, saved', reopened, SAVED, [DAY, LOOK_AT_UNDO], ['Sold₱3,850'], ['We were open']],
+        [
+            'typed, saved',
+            openWithCount,
+            SAVED,
+            [],
+            ['January 18, 2027 is saved already. Nothing was changed.', 'Load again', 'In the drawer now'],
+            ['Saved at'],
+        ],
+    ])('%s', async (_name, show, evening, replies, has, hasNot) => {
+        const mounted = await show();
+        await arrives(mounted, evening, ...replies);
+        await look();
+        for (const words of has) expect(mounted.text()).toContain(words);
+        for (const words of hasNot) expect(mounted.text()).not.toContain(words);
+    });
+
+    it('Undo is sent for the save that the card shows', async () => {
+        const mounted = await saved();
+        await arrives(mounted, FIXED_PAGE, FIXED, LOOK_AT_UNDO);
+        await tap(mounted, 'Undo', { answer: 'refused', why: 'Not now.' });
+        expect(server.sent.at(-1)).toMatchObject({ action: 'undo', save: true, blanks: { receipt: 'fix-2' } });
+    });
+
+    it('an Undo that is on its way gets its answer first', async () => {
+        const mounted = await saved();
+        await tap(mounted, 'Undo', 'lost');
+        await arrives(mounted, OPEN);
+        expect(mounted.text()).toContain('No answer yet. Press Undo again.');
+        await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
+        expect(mounted.text()).toContain('Taken back');
+    });
+
+    it('typed numbers stay until the person leaves them', async () => {
+        const mounted = await openWithCount();
+        await arrives(mounted, SAVED);
+        const asked = 'Your numbers for January 18, 2027 are not saved. Leave them?';
+        await tap(mounted, 'Load again');
+        expect(mounted.text()).toContain(asked);
+        mounted.click('Keep');
+        expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('3,270');
+        await tap(mounted, 'Load again');
+        await tap(mounted, 'Leave them', DAY, LOOK_AT_UNDO);
+        expect(mounted.text()).toContain('Sold₱3,850');
+        const why = '2027-01-18 is saved already. Nothing was changed.';
+        await look({ answer: 'refused', why, receipt: RECEIPT });
+        expect(mounted.text()).not.toContain('is saved already');
+    });
+
+    it('a look that finds the saved day keeps the typed numbers too', async () => {
+        const mounted = await open();
+        server.page = { ...PAGE, evening: SAVED };
+        mounted.change('drawer_now', '3,270');
+        const why = '2027-01-18 is saved already. Nothing was changed.';
+        await look({ answer: 'refused', why, receipt: RECEIPT });
+        await settle(mounted);
+        expect(mounted.text()).toContain('January 18, 2027 is saved already.');
+        expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('3,270');
+        expect(server.tab.size).toBe(1);
+    });
+});
+
+it('the invoice line names the day, unless it is the day that the shop has now', async () => {
+    for (const [locale, now, then] of [
+        ['en', 'small sales of today: ₱3,850.', 'small sales of January 18, 2027: ₱3,850.'],
+        ['fil', 'benta ngayon: ₱3,850.', 'benta noong Enero 18, 2027: ₱3,850.'],
+    ]) {
+        page.locale = locale;
+        const today = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        expect(today.text()).toContain(now);
+        server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } };
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(today.text()).toContain(then);
+        server.page = null;
+        const ofTheAddress = await open({ evening: { ...SAVED, shop_today: '2027-01-19' } }, DAY, LOOK_AT_UNDO);
+        expect(ofTheAddress.text()).toContain(then);
+        expect(ofTheAddress.text()).not.toContain(now);
+    }
 });
 
 describe('an Undo whose day is not read', () => {

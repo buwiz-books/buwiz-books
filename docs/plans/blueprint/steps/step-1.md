@@ -939,6 +939,7 @@ All of them take the row of the shop day first, and then the row of the shop, as
 | state | what `day.show` says: open, saved or rest. No number of the drawer |
 | one_invoice | the total of a saved day, when the rule of the country of the business asks for one invoice. Else nothing |
 | receipt_id | the save that the state and the amount belong to. Only of a saved day |
+| shop_today | the day the shop has now by the clock of the door, also when the address names another day |
 
 **What the evening card shows.** The closing is a card like the others, so every row of the tables in 6 holds. These rows are its own. `DayCard.test: the table of the evening` walks the answers, `SavedDay.test` the saved day.
 
@@ -962,12 +963,41 @@ All of them take the row of the shop day first, and then the row of the shop, as
 | One of the two has no answer after an Undo, or is refused | "No answer yet. Try again." and "Load again", which asks both again. Never "Taken back", and no boxes. A day that is still saved shows its numbers, when the door gave them | none |
 | The Undo is done, and the day is open | "Taken back" and "Close the day". The typed numbers are in the boxes again, when this page has them | a new key |
 | The Undo of a fix is done | The day before the fix, with its own Undo | none |
-| The page has the amount of the invoice line | The line, only when the `receipt_id` of the page is the one of the day on the card | none |
+| The page has the amount of the invoice line | The line, only when the `receipt_id` of the page is the one of the day on the card. It says "today" only for the day that the shop has now, else "of January 18, 2027" | none |
 | The day can not be read now | The sentence, and "Load again" | none |
 | The person takes another shop, or another day by its address | The evening of that shop and that day. Each has a card of its own, in the tab and on the phone, and a locked one shows on its own address | the other one stays |
 | The boxes are empty: no box and no line holds anything | "We were closed" under them, also after a press on Save, after a number that was cleared, and after a reload | as on the card |
 | "We were closed" | One card of `day.rest` for this day. "Every Monday" only for who may change the open days. After Save "Closed" | as every card |
 | A cost | Is one button under the evening. It is open when it holds something, or when the page has no evening | as in 6 |
+
+**What a line needs.** The door asks for these fields, so each is on the card without "More". `isRequired` in Boxes.tsx has the same rows, and `Boxes.test` walks them. The amount is always needed.
+
+| Lines | Field | When the door asks for it |
+|---|---|---|
+| Paid out | What for? | always |
+| Paid out | Paid from | the shop has no drawer |
+| Paid into another place | Which place? | always |
+| Not paid yet | Who? | always |
+| Old debt paid | Who? | always |
+| Old debt paid | Paid into | the shop has no drawer |
+| Money in, no sale | Why? | always |
+| Money in, no sale | Who? | the why is a deposit or borrowed money. For money of the owner the door wants nobody |
+| Money in, no sale | Paid into | the shop has no drawer |
+
+**What the card does when the day changed on another phone.** The card shows the version of the day that the page knows. Nothing is said of the day until the door gave it, and an Undo is for the save on the card. `SavedDay.test: the table of a day that changes on another phone` walks each row.
+
+| The card shows | The page now says | The card |
+|---|---|---|
+| a saved day, or "Taken back" | the same state and the same save | stays |
+| a saved day | saved, with another save | reads the day again: its numbers, its invoice line, its Undo |
+| a saved day | open | the boxes of that day, with the numbers that were saved on this page |
+| a saved day | a rest day | "Closed" |
+| a saved day, and it can not be read | any other version | "No answer yet. Try again." and "Load again" |
+| a saved day whose Undo is on its way | any other version | waits for the answer of the Undo, then reads |
+| "Taken back" | saved | the saved day |
+| the boxes, empty, or "Closed", also with "We were open" pressed | saved | the saved day |
+| the boxes, empty | a rest day | "Closed" |
+| the boxes with typed numbers | saved. The same when a look of the door finds it | The numbers stay. "January 18, 2027 is saved already. Nothing was changed." and "Load again", which asks as "Go on" does before it leaves the numbers |
 
 **What the page does when the day changes.** The card shows one day, and every button is about that day. An open evening without a number is an untouched card as in 6 and follows the day of the shop. Every other state stays on its day until "Go on to January 19, 2027", which drops all that belonged to the old day and shows the evening of the new one. `DayCard.test: the table of the day that changes` walks each row.
 

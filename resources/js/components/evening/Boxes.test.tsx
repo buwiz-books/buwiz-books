@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { emptyEvening } from '@/components/evening/Boxes';
+import { emptyEvening, NEW_LINE, type OfferedShop } from '@/components/evening/Boxes';
 import type { Line } from '@/types/act';
 import {
     CARINDERIA,
@@ -220,5 +220,45 @@ it('another card does not keep the boxes of the one before', async () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mounted.text()).toContain('January 19, 2027');
     expect(has(mounted, 'drawer_start')).toBe(false);
+    await look(READY);
+});
+
+const NO_DRAWER = { ...CARINDERIA, has_drawer: false, drawer_id: null };
+const BOTH = [CARINDERIA, NO_DRAWER];
+
+/** The table "What a line needs": the list, the field, the shops and the other values of the line. */
+it.each<[string, string, OfferedShop[], Line]>([
+    ['paid_out', 'what', BOTH, {}],
+    ['paid_out', 'from', [NO_DRAWER], {}],
+    ['wallet_in', 'place', BOTH, {}],
+    ['not_paid', 'person', BOTH, {}],
+    ['old_debts_paid', 'person', BOTH, {}],
+    ['old_debts_paid', 'place', [NO_DRAWER], {}],
+    ['money_in_no_sale', 'why', BOTH, {}],
+    ['money_in_no_sale', 'person', BOTH, { why: 'deposit' }],
+    ['money_in_no_sale', 'person', BOTH, { why: 'borrowed' }],
+    ['money_in_no_sale', 'place', [NO_DRAWER], { why: 'owner_put' }],
+])('a field that the door asks for is on the card without "More": %s.%s', async (list, blank, shops, values) => {
+    for (const shop of BOTH) {
+        server.tab.clear();
+        const { blanks } = emptyEvening(OPEN, shop);
+        const line = { ...NEW_LINE[list as keyof typeof NEW_LINE], amount: '90', ...values };
+        const kept = { key: 'card-1', blanks: { ...blanks, [list]: [line] }, answers: {}, filledFrom: '', at: 1 };
+        server.tab.set(KEPT_AS, JSON.stringify({ ...kept, isLocked: false, shown: null }));
+        const mounted = await open({ shops: [shop] }, READY);
+        expect(has(mounted, `${list}.0.amount`)).toBe(true);
+        expect(has(mounted, `${list}.0.${blank}`)).toBe(shops.includes(shop));
+    }
+});
+
+it('"Who?" comes when the person says that it is a deposit', async () => {
+    const mounted = await open();
+    mounted.click('Something else');
+    mounted.click('Money in, no sale');
+    expect(has(mounted, 'money_in_no_sale.0.person')).toBe(false);
+    mounted.change('money_in_no_sale.0.why', 'deposit');
+    expect(has(mounted, 'money_in_no_sale.0.person')).toBe(true);
+    mounted.change('money_in_no_sale.0.why', 'owner_put');
+    expect(has(mounted, 'money_in_no_sale.0.person')).toBe(false);
     await look(READY);
 });

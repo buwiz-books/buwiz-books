@@ -54,6 +54,8 @@ struct Evening {
     one_invoice: Option<Decimal>,
     /// The save that this is the state of. Only a saved day has one.
     receipt_id: Option<Uuid>,
+    /// The day that the shop has now, by the clock of the door.
+    shop_today: Date,
 }
 
 #[derive(Serialize)]
@@ -74,6 +76,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let current = current_workspace(&request)?;
     let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
+    let asked_day = asked.day;
     let ((today, day_ends_in), day_of_shop, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let people: Vec<Named<Uuid>> = db::query!(
@@ -85,7 +88,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             .await?;
             let open_shops = open_shops(ws_id).await?;
             let day_of_shop = shop_of_the_evening(&open_shops, &asked)
-                .map(|shop| (shop.id, asked.day.unwrap_or(shop_today_and_its_end(&timezone, shop).0)));
+                .map(|shop| (shop.id, shop_today_and_its_end(&timezone, shop).0));
             Ok((
                 day_of_the_cards(&open_shops, &timezone),
                 day_of_shop,
@@ -95,7 +98,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         })
         .await?;
     let evening = match day_of_shop {
-        Some((shop_id, day)) => Some(evening(&current, shop_id, day).await?),
+        Some((shop_id, shop_today)) => Some(evening(&current, shop_id, shop_today, asked_day).await?),
         None => None,
     };
     if request.wants_json() {
@@ -144,7 +147,13 @@ fn shop_of_the_evening<'a>(shops: &'a [Shop], asked: &TodayQuery) -> Option<&'a 
 
 /// Decided: the state of the day comes from `day.show`, so that the page and the door have one rule for it. The price is
 /// a second transaction for each page.
-async fn evening(current: &CurrentWorkspace, shop_id: Uuid, day: Date) -> laravel::Result<Evening> {
+async fn evening(
+    current: &CurrentWorkspace,
+    shop_id: Uuid,
+    shop_today: Date,
+    asked: Option<Date>,
+) -> laravel::Result<Evening> {
+    let day = asked.unwrap_or(shop_today);
     let blanks = json!({ "shop": shop_id, "day": day });
     let look = Act {
         action: Action::DayShow.listed().name.into(),
@@ -179,6 +188,7 @@ async fn evening(current: &CurrentWorkspace, shop_id: Uuid, day: Date) -> larave
         state,
         one_invoice,
         receipt_id,
+        shop_today,
     })
 }
 

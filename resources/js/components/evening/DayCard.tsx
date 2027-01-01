@@ -4,7 +4,7 @@ import { Boxes, type Evening, type Named, type OfferedShop } from '@/components/
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
-import { ShopAndDay } from '@/components/evening/RestCard';
+import { AskFirst, ShopAndDay } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -34,6 +34,19 @@ export function DayCard({
             <ShopAndDay name={shop.name} day={card.view.blanks.day as string} />
             <Boxes card={card} shop={shop} people={people} />
         </SaveCard>
+    );
+}
+
+/** Above typed numbers of a day that somebody saved on another phone. */
+export function SavedAlready({ day, onLoad }: { day: string; onLoad: () => void }) {
+    const { t, locale } = useTexts();
+    return (
+        <div className="space-y-3">
+            <p role="status" className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">
+                {t(':day is saved already. Nothing was changed.', { day: dayInWords(day, locale, 'long') })}
+            </p>
+            <AskFirst label={t('Load again')} unsaved={day} go={onLoad} />
+        </div>
     );
 }
 

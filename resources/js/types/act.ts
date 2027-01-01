@@ -127,4 +127,6 @@ export interface ActView {
     /** The day that a card of `day.show` asked for. */
     day?: DayShown;
     says: Says | null;
+    /** A look found that this day is saved with another card. */
+    isSavedAlready?: boolean;
 }

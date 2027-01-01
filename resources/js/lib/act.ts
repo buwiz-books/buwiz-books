@@ -270,7 +270,7 @@ export class Act {
         this.filledFrom = card.filledFrom ?? this.filledFrom;
         this.isTouched = false;
         const { blanks, isLocked = false, shown = null, says = null } = card;
-        this.set({ blanks, isLocked, canLeave: false, shown, says });
+        this.set({ blanks, isLocked, canLeave: false, shown, says, isSavedAlready: undefined });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -323,7 +323,10 @@ export class Act {
                 this.saved({ kind: 'saved', how: outcome.answer, receipt: outcome.receipt });
                 return;
             case 'refused':
-                if (outcome.receipt) {
+                // Typed numbers of an evening stay until a press, and the card says that the day is saved.
+                if (outcome.receipt && this.options.action === 'day.close' && !isPressed && !this.view.isLocked) {
+                    this.set({ shown: null, isSavedAlready: this.isTouched });
+                } else if (outcome.receipt) {
                     this.saved({ kind: 'saved', how: 'other_values', receipt: outcome.receipt, why: outcome.why });
                 } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'refused', why: outcome.why } });
