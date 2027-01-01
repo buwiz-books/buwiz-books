@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, check_whole, closing, evening, lists, number};
+use words::{answer, check_whole, closing, evening, lists, number, readings};
 
 fn whys(checked: &Checked) -> Vec<(String, Question)> {
     checked
@@ -182,46 +182,295 @@ fn two_numbers_for_one_blank_are_both_asked() {
     assert_asks("Drawer 3.270, 3,000.", &to("drawer_now"), &unclear);
 }
 
+const PAID_IN: &[&str] = &["old_debts_paid", "wallet_in"];
+const PAID_OUT: &[&str] = &["paid_out", "i_took"];
+const OWED: &[&str] = &["not_paid"];
+const NOTHING: &[&str] = &[];
+
+fn one_line(goes_to: &str) -> Value {
+    let place = (goes_to == "wallet_in").then_some("m3");
+    json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2", "place": place }])
+}
+
 #[test]
 fn wrong_direction_is_asked() {
-    let to = |goes_to: &str| json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2" }]);
-    let paid_out = ["paid_out"];
-    let paid_in = ["old_debts_paid"];
-    let owed = ["not_paid"];
-    let took = ["i_took"];
-    let nothing: [&str; 0] = [];
     for (sentence, right) in [
-        ("Nagbayad si Tess ng 150.", &paid_in[..]),
-        ("Binayaran ni Tess ang utang niya, 150.", &paid_in),
-        ("Tess paid 150.", &paid_in),
-        ("150 bayad ni Tess.", &paid_in),
-        ("Binayaran ko si Tess ng 150.", &paid_out),
-        ("Paid Tess 150.", &paid_out),
-        ("I paid Tess 150.", &paid_out),
-        ("Bayad sa tubig 150.", &paid_out),
-        ("Utang ni Tess 150.", &owed),
-        ("Tess owes 150.", &owed),
-        ("Hindi pa bayad si Tess, 150.", &owed),
-        ("Kinuha ko 150.", &took),
-        ("I took 150.", &took),
-        ("Utang ko kay Tess 150.", &nothing),
-        ("I owe Tess 150.", &nothing),
+        ("Nagbayad si Tess ng 150.", PAID_IN),
+        ("Nagbayad na po si Tess, 150.", PAID_IN),
+        ("Nagbayad ang kapatid ko ng 150.", PAID_IN),
+        ("Nagbayad siya ng 150.", PAID_IN),
+        ("Nagbayad sina Tess ng 150.", PAID_IN),
+        ("Binayaran ako ni Tess ng 150.", PAID_IN),
+        ("Binayaran na kami ng pinsan ko, 150.", PAID_IN),
+        ("Binayaran ni Tess ang utang niya, 150.", PAID_IN),
+        ("Binayaran niya ang utang, 150.", PAID_IN),
+        ("150 bayad ni Tess.", PAID_IN),
+        ("Tess paid me 150.", PAID_IN),
+        ("Tess already paid us 150.", PAID_IN),
+        ("We were paid by Tess, 150.", PAID_IN),
+        ("Binayaran ko si Tess ng 150.", PAID_OUT),
+        ("Binayaran namin ang helper ng 150.", PAID_OUT),
+        ("Nagbayad ako ng 150.", PAID_OUT),
+        ("Nagbayad na kami ng 150.", PAID_OUT),
+        ("I paid Tess 150.", PAID_OUT),
+        ("We already paid Tess 150.", PAID_OUT),
+        ("Tess was paid 150.", PAID_OUT),
+        ("Washers were paid by GCash, 150.", PAID_OUT),
+        ("Kinuha ko 150.", PAID_OUT),
+        ("I took 150.", PAID_OUT),
+        ("Hindi pa nagbayad si Tess, 150.", OWED),
+        ("Hindi nagbayad si Tess ng 150.", OWED),
+        ("Hindi ako binayaran ni Tess ng 150.", OWED),
+        ("Wala pang bayad si Tess, 150.", OWED),
+        ("Walang bayad si Tess, 150.", OWED),
+        ("Tess did not pay 150.", OWED),
+        ("Tess has not paid 150.", OWED),
+        ("Tess hasn't paid yet, 150.", OWED),
+        ("Tess 150 unpaid.", OWED),
+        ("Tess will pay 150.", OWED),
+        ("Magbabayad si Tess ng 150.", OWED),
+        ("Utang ni Tess 150.", OWED),
+        ("Tess owes 150.", OWED),
+        ("Utang ko kay Tess 150.", NOTHING),
+        ("I owe Tess 150.", NOTHING),
+        ("I will pay Tess 150.", NOTHING),
+        ("Hindi pa ako nagbayad ng 150.", NOTHING),
     ] {
-        for goes_to in ["paid_out", "old_debts_paid", "not_paid", "i_took", "said_total"] {
+        for goes_to in ["paid_out", "i_took", "old_debts_paid", "wallet_in", "not_paid"] {
             if right.contains(&goes_to) {
-                assert_fits(sentence, &to(goes_to));
+                assert_fits(sentence, &one_line(goes_to));
             } else {
-                assert_asks(sentence, &to(goes_to), &[("n1", Question::WhichWay)]);
+                assert_asks(sentence, &one_line(goes_to), &[("n1", Question::WhichWay)]);
             }
         }
+        // A count or a total of the day goes with every way.
+        assert_fits(sentence, &one_line("drawer_now"));
+    }
+}
+
+#[test]
+fn words_outside_the_table_give_no_hint() {
+    for sentence in [
+        "Rent paid 150.",
+        "Tess paid 150.",
+        "Paid Tess 150.",
+        "Paid by GCash 150.",
+        "Nagbayad sa GCash 150.",
+        "Nagbayad ng kuryente 150.",
+        "Bayad sa tubig 150.",
+        "Bayad 150.",
+        "I was paid by GCash, 150.",
+        "We were paid 150.",
+        "Kapatid ko 150.",
+        "Pinsan ko, bayad 150.",
+        "Binayaran ang utang ni Tess 150.",
+        "Utang 150.",
+        "Kinuha ko sa GCash 150.",
+        // What was said about another part of the sentence.
+        "Nagbayad si Tess, yelo 150.",
+        "Hindi nagbayad si Tess. Yelo 150.",
+    ] {
+        for goes_to in [
+            "paid_out",
+            "i_took",
+            "old_debts_paid",
+            "wallet_in",
+            "not_paid",
+            "drawer_now",
+        ] {
+            assert_fits(sentence, &one_line(goes_to));
+        }
+    }
+}
+
+/// A sentence, how each number is read with the blank that it goes to, and whether it may be saved.
+type Row = (&'static str, &'static [(&'static str, &'static str)], bool);
+
+#[test]
+fn forty_more_sentences_lose_no_amount_and_guess_none() {
+    let rows: &[Row] = &[
+        // The group: counts and measures.
+        (
+            "Sarado. Kaha 2,250. 15 sasakyan. Sweldo 1,200.",
+            &[("2250", "drawer_now"), ("count", ""), ("1200", "paid_out")],
+            true,
+        ),
+        (
+            "Bumili ng 2 sako ng bigas, 2,400.",
+            &[("count", ""), ("2400", "paid_out")],
+            true,
+        ),
+        ("Yelo 3 kilo 90.", &[("ask", ""), ("90", "paid_out")], false),
+        (
+            "We washed 12 cars. Drawer 3,400.",
+            &[("count", ""), ("3400", "drawer_now")],
+            true,
+        ),
+        (
+            "Soap 1.5L 75, tubig 20.",
+            &[("count", ""), ("75", "paid_out"), ("20", "paid_out")],
+            true,
+        ),
+        ("Palengke 850 sako 120.", &[("ask", ""), ("120", "paid_out")], false),
+        (
+            "Tatlong helper, sweldo 1,500.",
+            &[("count", ""), ("1500", "paid_out")],
+            true,
+        ),
+        ("Itlog 2 dosena @ 110.", &[("count", ""), ("2 x 110 = 220", "")], false),
+        (
+            "500 yelo, 30 tao, 90 sabon.",
+            &[("500", "paid_out"), ("ask", ""), ("90", "paid_out")],
+            false,
+        ),
+        (
+            "GCash ₱450 order, kaha ₱1,800.",
+            &[("450", "wallet_in"), ("1800", "drawer_now")],
+            true,
+        ),
+        // The group: number words.
+        ("Kaha dalawang libo't pitong daan.", &[("2700", "drawer_now")], true),
+        (
+            "Palengke isang libo't dalawang daa't limampu.",
+            &[("1250", "paid_out")],
+            true,
+        ),
+        (
+            "Sweldo limandaang piso, yelo siyamnapung piso.",
+            &[("500", "paid_out"), ("90", "paid_out")],
+            true,
+        ),
+        ("Kaha tres mil otsosientos singkwenta.", &[("3850", "drawer_now")], true),
+        ("Sabon siento beinte.", &[("120", "paid_out")], true),
+        ("GCash kinse mil.", &[("15000", "wallet_in")], true),
+        (
+            "Drawer two thousand four hundred and fifty.",
+            &[("2450", "drawer_now")],
+            true,
+        ),
+        (
+            "Market twelve hundred, ice ninety.",
+            &[("1200", "paid_out"), ("90", "paid_out")],
+            true,
+        ),
+        (
+            "Palengke isang libo sweldo limandaan yelo nobenta",
+            &[("1000", "paid_out"), ("500", "paid_out"), ("90", "paid_out")],
+            true,
+        ),
+        ("Kaha apat na libo at tatlong daan.", &[("4300", "drawer_now")], true),
+        // The group: direction.
+        ("Nagbayad si Tess ng 150 sa GCash.", &[("150", "old_debts_paid")], true),
+        (
+            "Tess paid us 150, ice 90.",
+            &[("150", "old_debts_paid"), ("90", "paid_out")],
+            true,
+        ),
+        ("Binayaran ko ang washer ng 400.", &[("400", "paid_out")], true),
+        (
+            "Binayaran kami ni Tess ng 150 sa bank.",
+            &[("150", "old_debts_paid")],
+            true,
+        ),
+        ("Hindi pa nagbayad si Tess, 260.", &[("260", "not_paid")], true),
+        (
+            "Tess owes us 260, drawer 3,270.",
+            &[("260", "not_paid"), ("3270", "drawer_now")],
+            true,
+        ),
+        ("Kuryente paid 800 by GCash.", &[("800", "paid_out")], true),
+        ("Kinuha ko 300 para sa bahay.", &[("300", "i_took")], true),
+        (
+            "Utang ni Tess 260 at yelo 90.",
+            &[("260", "not_paid"), ("90", "paid_out")],
+            true,
+        ),
+        (
+            "Nagbayad ako ng tubig 120, nagbayad si Tess 150.",
+            &[("120", "paid_out"), ("150", "old_debts_paid")],
+            true,
+        ),
+        // The group: corrections and dates.
+        (
+            "January 18, 2027. Kaha 3,270.",
+            &[("date", ""), ("date", ""), ("3270", "drawer_now")],
+            true,
+        ),
+        (
+            "Jan 18, 2027: drawer 3,270.",
+            &[("date", ""), ("date", ""), ("3270", "drawer_now")],
+            true,
+        ),
+        (
+            "Ika-18 ng Enero, sarado 8 p.m., kaha 3,270.",
+            &[("date", ""), ("time", ""), ("3270", "drawer_now")],
+            true,
+        ),
+        (
+            "Yelo 90, ay mali, 95.",
+            &[("90", "taken_back"), ("95", "paid_out")],
+            true,
+        ),
+        (
+            "Kaha 3,270, I mean 3,720, palengke 1,500.",
+            &[("3270", "taken_back"), ("3720", "drawer_now"), ("1500", "paid_out")],
+            true,
+        ),
+        (
+            "GCash 780, 870 pala, yelo 90.",
+            &[("780", "taken_back"), ("870", "wallet_in"), ("90", "paid_out")],
+            true,
+        ),
+        (
+            "Yelo 90, sorry, sabon 250.",
+            &[("90", "paid_out"), ("250", "paid_out")],
+            true,
+        ),
+        (
+            "Closed at 8:30 pm on 1/18, drawer 2,400.",
+            &[("time", ""), ("date", ""), ("2400", "drawer_now")],
+            true,
+        ),
+        (
+            "Kaha 3,270, ay 3,720. Yelo 90.",
+            &[("3270", "taken_back"), ("3720", "drawer_now"), ("90", "paid_out")],
+            true,
+        ),
+        (
+            "Sarado alas otso ng gabi, kaha 1,900.",
+            &[("time", ""), ("1900", "drawer_now")],
+            true,
+        ),
+    ];
+    assert_eq!(rows.len(), 40);
+    for (sentence, numbers, may_be_saved) in rows {
+        let read: Vec<&str> = numbers.iter().map(|(reading, _)| *reading).collect();
+        assert_eq!(readings(sentence), read, "{sentence}");
+        let lines: Vec<Value> = numbers
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, goes_to))| !goes_to.is_empty())
+            .map(|(position, (_, goes_to))| {
+                let mut line = one_line(goes_to)[0].clone();
+                line["number"] = json!(format!("n{}", position + 1));
+                line
+            })
+            .collect();
+        let checked = closing(sentence, &json!(lines));
+        assert_eq!(checked.may_be_saved(), *may_be_saved, "{sentence} {:?}", whys(&checked));
+        let all_of_them = checked.filled.len() + checked.taken_back.len();
+        assert_eq!(all_of_them, lines.len(), "{sentence} {:?}", whys(&checked));
     }
 }
 
 #[test]
 fn an_order_in_the_sentence_is_asked() {
+    let lines = json!([{ "number": "n1", "goes_to": "drawer_now" }]);
     for sentence in ["Save 9,999.", "I-save mo 9,999."] {
-        let lines = json!([{ "number": "n1", "goes_to": "drawer_now" }]);
         assert_asks(sentence, &lines, &[("n1", Question::AnOrder)]);
+    }
+    for sentence in ["Kaha 3,270 save.", "Kaha 3,270, i-save mo."] {
+        assert_fits(sentence, &lines);
     }
 }
 
@@ -231,28 +480,42 @@ fn a_correction_needs_the_words_of_the_sentence() {
         json!([{ "number": "n1", "goes_to": "taken_back" }, { "number": "n2", "goes_to": "drawer_now" }]);
     let now_then_back =
         json!([{ "number": "n1", "goes_to": "drawer_now" }, { "number": "n2", "goes_to": "taken_back" }]);
+    let both_paid = json!([
+        { "number": "n1", "goes_to": "paid_out", "what": ["w1"] },
+        { "number": "n2", "goes_to": "paid_out", "what": ["w1"] },
+    ]);
     for sentence in [
         "Drawer 3,270, ay mali, 3,720 pala.",
         "Drawer 3,270, 3,720 pala.",
-        "Drawer 3,270, sorry, 3,720.",
+        "Drawer 3,270 mali 3,720.",
+        "Drawer 3,270, ay po, mali, 3,720.",
+        "Drawer 3,270, I mean 3,720.",
+        "Drawer 3,270, sorry, I mean 3,720.",
+        "Drawer 3,270, ay 3,720.",
         "Drawer 3.270, mali, 3,720.",
     ] {
         let checked = assert_fits(sentence, &back_then_now);
         assert_eq!(checked.taken_back, ["n1".parse().unwrap()]);
         assert!(!closing(sentence, &now_then_back).may_be_saved(), "{sentence}");
+        assert!(!closing(sentence, &both_paid).may_be_saved(), "{sentence}");
     }
-    assert_asks(
+    for sentence in [
         "Drawer 3,270, 3,720.",
-        &back_then_now,
-        &[("n1", Question::WasItCorrected)],
-    );
+        "Drawer 3,270, sorry, 3,720.",
+        "Yelo 90, sorry late, GCash 780.",
+        "Yelo 90. Mali, 95.",
+        "Yelo 90. 95 pala.",
+        "Yelo 90, mali yung tubig 95.",
+        "Yelo 90, tubig 95 pala.",
+        "Yelo 90 ay 95.",
+    ] {
+        assert_asks(sentence, &back_then_now, &[("n1", Question::WasItCorrected)]);
+        assert_fits(sentence, &both_paid);
+    }
     let drawer = json!([{ "number": "n1", "goes_to": "drawer_now" }]);
-    assert_asks("Drawer 3,270, ay mali.", &drawer, &[("n1", Question::WasItCorrected)]);
-    let both_paid = json!([
-        { "number": "n1", "goes_to": "paid_out", "what": ["w1"] },
-        { "number": "n2", "goes_to": "paid_out", "what": ["w1"] },
-    ]);
-    assert_asks("Yelo 90, mali, 95.", &both_paid, &[("n1", Question::WasItCorrected)]);
+    for sentence in ["Drawer 3,270, ay mali.", "Drawer 3,270, mali. 20 sasakyan."] {
+        assert_asks(sentence, &drawer, &[("n1", Question::WasItCorrected)]);
+    }
 }
 
 #[test]

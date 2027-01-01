@@ -1,5 +1,6 @@
 //! Cuts a text into numbers with names (n1, n2) and words (w1, w2), and reads each number by the table "How a number is
-//! read" in docs/plans/blueprint/steps/step-1.md. Where two readings are possible it asks and never picks one.
+//! read" in docs/plans/blueprint/steps/step-1.md. The cut never loses an amount and never guesses one: when a number could
+//! be money and could be something else, it asks.
 
 use std::fmt;
 use std::ops::Range;
@@ -9,8 +10,9 @@ use laravel::numeric::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    NumberWord, Part, changes_the_number, is_counted, is_each, is_measure, is_money_word, is_month,
-    is_month_or_another_word, is_part_of_the_day, is_percent_word, links_a_count, number_words,
+    NumberWord, Part, changes_the_number, has_a_second_meaning, is_counted, is_each, is_like_a_number, is_measure,
+    is_money_word, is_month, is_month_or_another_word, is_other_money, is_part_of_the_day, is_percent_word,
+    links_a_count, number_words,
 };
 use crate::actions::kinds::{is_unseen, money, name_key};
 
@@ -208,6 +210,7 @@ pub fn cut(text: &str) -> Cut {
     let is_turned = text
         .chars()
         .any(|sign| matches!(sign, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
+    let has_amounts_first = has_amounts_first(text, &tokens);
     let mut pieces = Vec::new();
     let (mut numbers, mut words, mut start) = (0, 0, 0);
     let mut count = None;
@@ -220,6 +223,7 @@ pub fn cut(text: &str) -> Cut {
                 tokens: &tokens,
                 start,
                 end,
+                has_amounts_first,
             };
             let reading = if is_turned { UNCLEAR } else { run.read(count) };
             count = run.count_of(&reading);
@@ -266,6 +270,49 @@ struct Token {
     sort: Sort,
     /// A sign that touches the number can change it, such as a minus.
     has_a_sign_before: bool,
+    /// The number in this word.
+    parts: Option<Vec<NumberWord>>,
+    /// The number in a word for an amount for each one, such as "tiglimandaan".
+    parts_for_each: Option<Vec<NumberWord>>,
+    /// It looks like a number with a spelling that no list knows.
+    is_like_a_number: bool,
+}
+
+impl Token {
+    fn is_number(&self) -> bool {
+        self.sort == Sort::Digits || self.parts.is_some() || self.parts_for_each.is_some()
+    }
+
+    fn is_word(&self, is_one: impl Fn(&str) -> bool) -> bool {
+        self.sort == Sort::Word && is_one(&self.key)
+    }
+
+    /// A scale can stand after another number, but not "grand" in "grand total".
+    fn is_scale(&self) -> bool {
+        self.parts
+            .as_ref()
+            .is_some_and(|parts| matches!(parts[0].part, Part::Hundred | Part::Thousand | Part::Mil | Part::Loose))
+    }
+
+    fn is_times(&self) -> bool {
+        match self.sort {
+            Sort::Word => matches!(self.key.as_str(), "x" | "times"),
+            Sort::Mark(sign) => matches!(sign, '*' | '@'),
+            Sort::Digits => false,
+        }
+    }
+
+    /// A count, a time or a date by its own form, such as "5kg" and "8:30".
+    fn is_no_money(&self) -> bool {
+        self.sort == Sort::Digits && matches!(read_digits(&self.key).0, Reading::NotMoney(_))
+    }
+
+    /// Whether the number has the name of the money in it, such as "P500" and "90php".
+    fn has_a_money_word(&self) -> bool {
+        let is_sign = |sign: char| !sign.is_alphabetic();
+        self.sort == Sort::Digits
+            && (self.key.starts_with('p') || self.key.rsplit(is_sign).next().is_some_and(is_money_word))
+    }
 }
 
 /// The plain form of a full-width sign, a dash, an apostrophe and the sign for "times".
@@ -307,7 +354,17 @@ fn tokens(text: &str) -> Vec<Token> {
         } else {
             (name_key(&typed), Sort::Word)
         };
+        let parts_for_each = match sort {
+            Sort::Word => key
+                .strip_prefix("tig")
+                .and_then(|number| number_words(number.trim_start_matches('-'))),
+            Sort::Digits | Sort::Mark(_) => None,
+        };
+        let is_plain_word = sort == Sort::Word && parts_for_each.is_none();
         tokens.push(Token {
+            parts: is_plain_word.then(|| number_words(&key)).flatten(),
+            parts_for_each,
+            is_like_a_number: is_plain_word && is_like_a_number(&key),
             at: at..end_at(end),
             key,
             sort,
@@ -372,74 +429,129 @@ fn has_a_sign_before(before: &[(usize, char)]) -> bool {
     }
 }
 
-fn parts_of(token: &Token) -> Option<Vec<NumberWord>> {
-    match token.sort {
-        Sort::Word => number_words(&token.key),
-        Sort::Digits | Sort::Mark(_) => None,
-    }
-}
-
-/// The parts of a word for an amount for each one, such as "tiglimandaan".
-fn parts_for_each(token: &Token) -> Option<Vec<NumberWord>> {
-    match token.sort {
-        Sort::Word => number_words(token.key.strip_prefix("tig")?.trim_start_matches('-')),
-        Sort::Digits | Sort::Mark(_) => None,
-    }
-}
-
-fn is_number(token: &Token) -> bool {
-    token.sort == Sort::Digits || parts_of(token).is_some() || parts_for_each(token).is_some()
-}
-
-fn is_scale(token: &Token) -> bool {
-    parts_of(token)
-        .is_some_and(|parts| matches!(parts[0].part, Part::Hundred | Part::Thousand | Part::Mil | Part::Loose))
-}
-
-fn is_times(token: &Token) -> bool {
-    match token.sort {
-        Sort::Word => matches!(token.key.as_str(), "x" | "times"),
-        Sort::Mark(sign) => matches!(sign, '*' | '@'),
-        Sort::Digits => false,
-    }
-}
-
 /// Where the number that begins at `start` ends, or `start` when none begins there.
 ///
 /// Decided: numbers with only a space between them are one number, which is asked, because "7 80" can be 780 or two
 /// numbers. The price is a question for a list without commas.
 fn end_of_number(tokens: &[Token], start: usize) -> usize {
-    let begins = match &tokens[start] {
-        // "Daan" alone is a road.
-        token if matches!(token.key.as_str(), "daan" | "raan" | "daang" | "raang") => false,
-        token if matches!(token.key.as_str(), "a" | "an") => tokens.get(start + 1).is_some_and(is_scale),
-        token => is_number(token),
-    };
-    if !begins {
+    if is_money_without_a_number(tokens, start) {
+        return start + 1;
+    }
+    if !begins_a_number(tokens, start) {
         return start;
     }
     let mut end = start + 1;
-    while let Some(next) = tokens.get(end) {
-        let before = &tokens[end - 1];
-        let after = tokens.get(end + 1);
-        let has_its_own_sign = next.sort == Sort::Digits && next.key.starts_with(['p', '₱']);
-        if is_number(next) && !has_its_own_sign {
-            end += 1;
-            continue;
-        }
-        let goes_on = match (next.key.as_str(), after) {
-            (_, None) => false,
-            (_, Some(after)) if is_times(next) => before.sort == Sort::Digits && after.sort == Sort::Digits,
-            ("at" | "and" | "y", Some(after)) => before.sort == Sort::Word && is_number(after),
-            ("na", Some(after)) => before.sort == Sort::Word && is_scale(after),
-            (_, Some(_)) => false,
-        };
-        if !goes_on {
-            break;
-        }
-        end += 2;
+    while let Some(length) = length_of_next_part(tokens, end) {
+        end += length;
     }
     end
+}
+
+/// Whether this token can be a part of a number that has begun.
+fn is_part(tokens: &[Token], position: usize) -> bool {
+    let is_total = tokens[position].key == "grand" && tokens.get(position + 1).is_some_and(|next| next.key == "total");
+    (tokens[position].is_number() || tokens[position].is_like_a_number) && !is_total
+}
+
+fn begins_a_number(tokens: &[Token], start: usize) -> bool {
+    let token = &tokens[start];
+    let next = tokens.get(start + 1);
+    match token.key.as_str() {
+        // "Daan" alone is a road.
+        "daan" | "raan" | "daang" | "raang" => next.is_some_and(|next| next.is_word(is_money_word)),
+        "grand" => false,
+        "a" | "an" => next.is_some_and(Token::is_scale) && is_part(tokens, start + 1),
+        _ if token.is_like_a_number => {
+            let joint = usize::from(next.is_some_and(|next| matches!(next.key.as_str(), "at" | "and" | "y")));
+            let number = tokens.get(start + 1 + joint);
+            number.is_some_and(|number| number.sort == Sort::Word && number.is_number())
+        }
+        _ => token.is_number(),
+    }
+}
+
+/// A word or a sign for money with no number beside it: what it names must not vanish.
+fn is_money_without_a_number(tokens: &[Token], position: usize) -> bool {
+    let token = &tokens[position];
+    if token.sort != Sort::Mark('₱') && !token.is_word(is_money_word) {
+        return false;
+    }
+    let has_it_after = tokens.get(position + 1).is_some_and(Token::is_number);
+    let has_it_before = match &tokens[..position] {
+        [.., number, na] if na.key == "na" => number.is_number(),
+        [.., number] => number.is_number() || number.is_like_a_number,
+        [] => false,
+    };
+    !has_it_after && !(has_it_before && token.sort == Sort::Word)
+}
+
+/// How many tokens from `end` on still belong to the number before them.
+fn length_of_next_part(tokens: &[Token], end: usize) -> Option<usize> {
+    let next = tokens.get(end)?;
+    let before = &tokens[end - 1];
+    if is_part(tokens, end) {
+        let has_its_own_sign = next.sort == Sort::Digits && next.key.starts_with('p');
+        let is_apart = has_its_own_sign || before.is_no_money() || next.is_no_money();
+        return (!is_apart).then_some(1);
+    }
+    let after = tokens.get(end + 1)?;
+    // "Ninety point five" is one number with decimals in words.
+    if next.key == "point" && after.is_number() {
+        return Some(2);
+    }
+    if next.is_times() {
+        return (before.sort == Sort::Digits && !before.is_no_money() && after.sort == Sort::Digits).then_some(2);
+    }
+    if before.sort != Sort::Word {
+        return None;
+    }
+    let goes_on = match next.key.as_str() {
+        "at" | "and" | "y" => is_part(tokens, end + 1),
+        "na" => after.is_scale() && is_part(tokens, end + 1),
+        _ => false,
+    };
+    if goes_on {
+        return Some(2);
+    }
+    let has_a_joint = usize::from(after.key == "at");
+    let number = tokens.get(end + 1 + has_a_joint)?;
+    let is_inside = is_unfinished(before)
+        && next.is_word(|word| !is_counted(word) && !has_a_second_meaning(word) && !is_money_word(word))
+        && number.sort == Sort::Word
+        && number.is_number();
+    is_inside.then_some(1 + has_a_joint)
+}
+
+/// "Dalawang" waits for the word that it counts. An amount below ten in words is rare, so it is no name of a cost.
+fn is_unfinished(token: &Token) -> bool {
+    let parts = token.parts.as_deref();
+    parts.is_some_and(|parts| matches!(parts, [word] if matches!(word.part, Part::Unit(2..))))
+}
+
+/// Whether the text writes an amount before its name somewhere, as in "1,500 palengke, 50 helper". Then a number before a
+/// thing can be an amount too.
+fn has_amounts_first(text: &str, tokens: &[Token]) -> bool {
+    let mut start = 0;
+    while start < tokens.len() {
+        let end = end_of_number(tokens, start);
+        let run = Run {
+            text,
+            tokens,
+            start,
+            end,
+            has_amounts_first: false,
+        };
+        if end > start && run.is_an_amount_first() {
+            return true;
+        }
+        start = end.max(start + 1);
+    }
+    false
+}
+
+/// A sign that ends a part of a sentence.
+fn ends_a_part(sign: char) -> bool {
+    matches!(sign, ',' | '.' | ';' | '!' | '?' | '(' | ')' | '\n')
 }
 
 /// The tokens of one number, with the text around it.
@@ -448,6 +560,7 @@ struct Run<'a> {
     tokens: &'a [Token],
     start: usize,
     end: usize,
+    has_amounts_first: bool,
 }
 
 impl Run<'_> {
@@ -472,43 +585,86 @@ impl Run<'_> {
         self.tokens.get(self.end + distance - 1)
     }
 
+    fn token_before(&self, distance: usize) -> Option<&Token> {
+        self.tokens.get(self.start.checked_sub(distance)?)
+    }
+
     fn read(&self, count: Option<i64>) -> Reading {
         let (reading, is_for_each) = self.form();
+        let is_money = self.has_a_money_mark();
         if matches!(reading, Reading::NotMoney(_)) {
-            return reading;
+            return if is_money { UNCLEAR } else { reading };
         }
         if self.can_be_another_number() {
             return UNCLEAR;
         }
-        if is_for_each || self.says_each() {
+        if !is_money && let Some(why) = self.as_a_percent_or_a_time() {
+            return Reading::NotMoney(why);
+        }
+        if is_for_each || self.is_for_each() {
             return reading.for_each(count);
         }
-        if is_money_word(self.after(1)) {
+        if is_money {
             return match reading {
                 Reading::Weak(amount) => Reading::One(amount),
                 Reading::One(_) | Reading::Choose(_) | Reading::Ask(_) | Reading::NotMoney(_) => reading,
             };
         }
-        if self.is_percent() {
-            return Reading::NotMoney(NotMoney::Percent);
-        }
-        if self.is_time() {
-            return Reading::NotMoney(NotMoney::Time);
-        }
         self.as_a_count().or_else(|| self.as_a_date()).unwrap_or(reading)
+    }
+
+    fn is_an_amount_first(&self) -> bool {
+        let is_amount = matches!(self.form(), (Reading::One(_) | Reading::Choose(_), false));
+        let begins = match self.token_before(1) {
+            Some(sign) if sign.sort == Sort::Mark('₱') => self.token_before(2).is_none_or(is_end_of_part),
+            before => before.is_none_or(is_end_of_part),
+        };
+        let name = if is_money_word(self.after(1)) {
+            self.after(2)
+        } else {
+            self.after(1)
+        };
+        let is_a_name = !name.is_empty() && !is_counted(name) && !has_a_second_meaning(name) && name != "na";
+        let is_something_else = self.can_be_another_number()
+            || self.is_for_each()
+            || self.as_a_percent_or_a_time().is_some()
+            || self.as_a_date().is_some();
+        is_amount && begins && is_a_name && !is_something_else
+    }
+
+    /// Whether the peso sign or a word for money stands at the number.
+    fn has_a_money_mark(&self) -> bool {
+        let is_sign = |token: &Token| token.sort == Sort::Mark('₱');
+        let says_money = |token: &Token| token.is_word(|word| is_money_word(word) || word == "p");
+        let belongs_to_another = self.token_before(2).is_some_and(Token::is_number);
+        self.own().iter().any(Token::has_a_money_word)
+            || self
+                .token_before(1)
+                .is_some_and(|token| is_sign(token) || (says_money(token) && !belongs_to_another))
+            || is_money_word(self.after(1))
+            || (self.after(1) == "na" && is_money_word(self.after(2)))
     }
 
     /// What the number is by its own form, and whether it says by itself that it is for each one.
     fn form(&self) -> (Reading, bool) {
         match self.own() {
             [only] if only.sort == Sort::Digits => read_digits(&only.key),
-            [count, by, each] if is_times(by) => {
+            [count, by, each] if by.is_times() => {
                 let is_plain = count.sort == Sort::Digits && each.sort == Sort::Digits;
                 let reading = is_plain.then(|| read_times(&count.key, &each.key));
                 (reading.unwrap_or(UNCLEAR), false)
             }
             [number, scale] if number.sort == Sort::Digits && scale.sort == Sort::Word => {
                 (read_scaled(number, scale), false)
+            }
+            [day, year] if is_year(year) && is_month(self.before(1)) && bare(&day.key).is_some_and(|day| day <= 31) => {
+                let is_date = self.after(1).is_empty();
+                let reading = if is_date {
+                    Reading::NotMoney(NotMoney::Date)
+                } else {
+                    UNCLEAR
+                };
+                (reading, false)
             }
             [first, second] if first.sort == Sort::Digits && second.sort == Sort::Digits => {
                 (self.read_thousands(first, second), false)
@@ -536,39 +692,73 @@ impl Run<'_> {
 
     fn can_be_another_number(&self) -> bool {
         let is_foreign = |token: Option<&Token>| {
-            token.is_some_and(|token| matches!(token.sort, Sort::Mark('$' | '€' | '£' | '¥' | '¢' | '₩')))
+            token.is_some_and(|token| {
+                matches!(token.sort, Sort::Mark('$' | '€' | '£' | '¥' | '¢' | '₩' | '#'))
+                    || token.is_word(is_other_money)
+            })
         };
-        let before = self.start.checked_sub(1).and_then(|before| self.tokens.get(before));
         self.own()[0].has_a_sign_before
-            || is_foreign(before)
+            || is_foreign(self.token_before(1))
             || is_foreign(self.token_after(1))
             || changes_the_number(self.after(1))
-            || matches!(self.after(1), "minus" | "less")
-            || matches!(self.before(1), "usd" | "minus" | "less")
+            || matches!(self.before(1), "minus" | "less")
     }
 
-    fn says_each(&self) -> bool {
-        [self.before(2), self.before(1), self.after(1), self.after(2)]
-            .into_iter()
-            .any(is_each)
+    /// Whether the number is an amount for each of several: "400 each", "bawat washer 400", "@ 250", "250/kilo".
+    fn is_for_each(&self) -> bool {
+        let is_said_before = (1..=2).any(|distance| {
+            let belongs_to_another = self.token_before(distance + 1).is_some_and(Token::is_number);
+            is_each(self.before(distance)) && !belongs_to_another
+        });
+        let has_a_times_sign = self.token_before(1).is_some_and(Token::is_times);
+        is_said_before || has_a_times_sign || self.is_followed_by_each()
     }
 
-    fn is_percent(&self) -> bool {
+    fn is_followed_by_each(&self) -> bool {
+        let slash = 1 + usize::from(is_money_word(self.after(1)));
+        let has_a_slash = self
+            .token_after(slash)
+            .is_some_and(|token| token.sort == Sort::Mark('/'));
+        let is_thing = |word: &str| is_counted(word) || has_a_second_meaning(word) || is_each(word);
+        is_each(self.after(1))
+            || is_each(self.after(2))
+            || (has_a_slash && self.token_after(slash + 1).is_some_and(|token| token.is_word(is_thing)))
+    }
+
+    fn as_a_percent_or_a_time(&self) -> Option<NotMoney> {
         let has_the_sign = self.token_after(1).is_some_and(|token| token.sort == Sort::Mark('%'));
-        self.own().len() == 1 && (has_the_sign || is_percent_word(self.after(1)))
-    }
-
-    fn is_time(&self) -> bool {
+        if self.own().len() == 1 && (has_the_sign || is_percent_word(self.after(1))) {
+            return Some(NotMoney::Percent);
+        }
         let is_hour = self.small().is_some_and(|hour| (1..=12).contains(&hour));
-        let says_so = self.before(1) == "alas"
+        let has_points = match self.tokens.get(self.end..self.end + 3) {
+            Some([half, point, m]) => {
+                matches!(half.key.as_str(), "a" | "p") && point.sort == Sort::Mark('.') && m.key == "m"
+            }
+            _ => false,
+        };
+        let says_so = has_points
+            || self.before(1) == "alas"
             || matches!(self.after(1), "am" | "pm" | "o'clock")
             || (self.after(1) == "ng" && is_part_of_the_day(self.after(2)));
-        is_hour && says_so
+        (is_hour && says_so).then_some(NotMoney::Time)
     }
 
+    /// Decided: a year with a word right after it is asked, because "January 18, 2030 kaha" can be an amount. The price is
+    /// a question when the sentence goes on without a sign.
+    ///
     /// Decided: next to a month that is also a name or another word a number is asked, because "utang ni Jun 20" is an
-    /// amount. The price is a question for a day in June.
+    /// amount. The price is a question for a day in June without its year.
     fn as_a_date(&self) -> Option<Reading> {
+        let date = Some(Reading::NotMoney(NotMoney::Date));
+        let comes_after_a_day = match &self.tokens[..self.start] {
+            [.., first, second, comma] if comma.sort == Sort::Mark(',') => is_month_and_day(first, second),
+            [.., first, second] => is_month_and_day(first, second),
+            _ => false,
+        };
+        if comes_after_a_day && matches!(self.own(), [year] if is_year(year)) {
+            return if self.after(1).is_empty() { date } else { Some(UNCLEAR) };
+        }
         let is_digits = self.own()[0].sort == Sort::Digits;
         if !is_digits || !self.small().is_some_and(|day| (1..=31).contains(&day)) {
             return None;
@@ -577,46 +767,93 @@ impl Run<'_> {
             [.., month, dot] if month.key.len() <= 4 && dot.sort == Sort::Mark('.') => month.key.as_str(),
             _ => "",
         };
-        let has_its_own_number = self.token_after(2).is_some_and(is_number);
-        let month_after = if has_its_own_number { "" } else { self.after(1) };
+        let has_its_own_number = self.token_after(2).is_some_and(Token::is_number);
+        let month_after = match (self.after(1), self.after(2)) {
+            ("ng", month) => month,
+            (month, _) if !has_its_own_number || self.has_a_year_after(2) => month,
+            _ => "",
+        };
         let near = [self.before(1), short_month, month_after];
         if near.into_iter().any(is_month_or_another_word) {
-            return Some(UNCLEAR);
+            let has_a_year = self.has_a_year_after(1) || (!month_after.is_empty() && self.has_a_year_after(2));
+            return if has_a_year { date } else { Some(UNCLEAR) };
         }
         let is_date = self.before(1) == "ika" || near.into_iter().any(is_month);
-        is_date.then_some(Reading::NotMoney(NotMoney::Date))
+        if is_date { date } else { None }
     }
 
-    /// A number before a word for what is counted. A person or a thing can also name the next cost, as in "GCash 50 washer
-    /// 300", so there the sentence must leave no other reading.
+    /// Whether a year stands at this distance, also after a comma.
+    fn has_a_year_after(&self, distance: usize) -> bool {
+        let has_a_comma = self
+            .token_after(distance)
+            .is_some_and(|token| token.sort == Sort::Mark(','));
+        let distance = distance + usize::from(has_a_comma);
+        let goes_on = self
+            .token_after(distance + 1)
+            .is_some_and(|token| token.sort == Sort::Word);
+        self.token_after(distance).is_some_and(is_year) && !goes_on
+    }
+
+    /// A number before something that is counted, when it can not be an amount: a label before it, a number right after
+    /// the thing, or a text that writes its amounts first make it a question.
+    ///
+    /// Decided: a Tagalog linker, as in "tatlong washer", binds the number to the thing, so there a label before it does
+    /// not matter. The price is that "tatlong washer" is never three pesos for the washer.
     fn as_a_count(&self) -> Option<Reading> {
         let has_na = self.own()[0].sort == Sort::Word && self.after(1) == "na";
         let distance = if has_na { 2 } else { 1 };
         let thing = self.after(distance);
-        if !is_measure(thing) && !is_counted(thing) {
+        if !is_counted(thing) && !has_a_second_meaning(thing) {
             return None;
         }
-        let count = Reading::NotMoney(NotMoney::Count);
-        if is_measure(thing) {
-            return Some(if self.is_small_amount() { count } else { UNCLEAR });
-        }
         let is_bound = has_na || (self.own()[0].sort == Sort::Word && self.own()[0].key.ends_with("ng"));
-        let is_count = self.small().is_some() && (is_bound || (self.begins_a_part() && !self.is_a_list(distance)));
-        Some(if is_count { count } else { UNCLEAR })
+        let has_no_amount = self.begins_a_part() && !self.has_amounts_first && !self.is_a_number_after(distance);
+        let is_free = if is_bound {
+            is_counted(thing) || has_no_amount
+        } else {
+            is_counted(thing) && has_no_amount
+        };
+        let is_sure = self.is_a_fraction() || self.is_before_an_amount_for_each(distance) || is_free;
+        let is_one = self.own()[0].sort == Sort::Word && self.small() == Some(1);
+        match (self.is_a_quantity() && is_sure, is_one) {
+            (true, _) => Some(Reading::NotMoney(NotMoney::Count)),
+            (false, true) => None,
+            (false, false) => Some(UNCLEAR),
+        }
     }
 
     fn begins_a_part(&self) -> bool {
-        let before = self.start.checked_sub(1).and_then(|before| self.tokens.get(before));
-        before.is_none_or(|before| matches!(before.sort, Sort::Mark(_)) || links_a_count(&before.key))
+        let links = |token: &Token| token.is_word(links_a_count);
+        match (self.token_before(1), self.token_before(2)) {
+            (None, _) => true,
+            (Some(before), _) if is_end_of_part(before) || links(before) => true,
+            // The sign at the start of a line of a list.
+            (Some(before), sign) => matches!(before.sort, Sort::Mark(_)) && sign.is_none_or(is_end_of_part),
+        }
     }
 
-    /// Whether the thing that is counted has a number of its own. An amount for each one is not such a number.
-    fn is_a_list(&self, distance: usize) -> bool {
-        let Some(next) = self.token_after(distance + 1).filter(|next| is_number(next)) else {
+    fn is_a_number_after(&self, distance: usize) -> bool {
+        self.token_after(distance + 1).is_some_and(Token::is_number)
+    }
+
+    /// "3 kilo @ 250", "3 kilo 250/kilo", "3 washers 400 each" and "3 washers tig-400".
+    fn is_before_an_amount_for_each(&self, distance: usize) -> bool {
+        let Some(next) = self.token_after(distance + 1) else {
             return false;
         };
-        let says_each = self.token_after(distance + 2).is_some_and(|token| is_each(&token.key));
-        !next.key.starts_with("tig") && !says_each
+        if next.is_times() {
+            return self.token_after(distance + 2).is_some_and(Token::is_number);
+        }
+        let start = self.end + distance;
+        let amount = Run {
+            text: self.text,
+            tokens: self.tokens,
+            start,
+            end: start + 1,
+            has_amounts_first: false,
+        };
+        let says_tig = next.key.starts_with("tig") || next.is_word(is_each);
+        says_tig || (next.is_number() && amount.is_followed_by_each())
     }
 
     /// A whole number below 100 in one token.
@@ -624,7 +861,7 @@ impl Run<'_> {
         let [only] = self.own() else { return None };
         match only.sort {
             Sort::Digits => bare(&only.key).filter(|number| *number < 100),
-            Sort::Word => match parts_of(only)?.as_slice() {
+            Sort::Word => match only.parts.as_deref()? {
                 [word] => match word.part {
                     Part::Unit(number) | Part::Teen(number) | Part::Tens(number) => Some(number),
                     Part::Hundreds(_)
@@ -642,21 +879,28 @@ impl Run<'_> {
         }
     }
 
-    /// Whether the number can stand before a measure: "1.5 kilo", "1/2 kilo", "kalahating kilo".
-    fn is_small_amount(&self) -> bool {
+    /// Whether the number can count something: below 100, with at most two decimals, or a part of one.
+    fn is_a_quantity(&self) -> bool {
         let [only] = self.own() else { return false };
-        let whole = only.key.split(['.', '/']).next().unwrap_or_default();
-        only.sort == Sort::Word
-            || (whole.len() <= 3
-                && only
-                    .key
-                    .chars()
-                    .all(|sign| sign.is_ascii_digit() || matches!(sign, '.' | '/')))
+        let is_decimal = only.key.split_once('.').is_some_and(|(whole, decimals)| {
+            (whole == "0" || bare(whole).is_some_and(|whole| whole < 100))
+                && decimals.len() <= 2
+                && decimals.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        self.small().is_some() || is_decimal || self.is_a_fraction()
+    }
+
+    /// "1/2" and "kalahati" are never an amount by themselves.
+    fn is_a_fraction(&self) -> bool {
+        matches!(self.own(), [only] if is_fraction(&only.key) || only.is_word(|word| word.starts_with("kalahati") || word == "half"))
     }
 
     fn count_of(&self, reading: &Reading) -> Option<i64> {
         match reading {
-            Reading::NotMoney(NotMoney::Count) => self.small(),
+            Reading::NotMoney(NotMoney::Count) => self.small().or_else(|| {
+                let digits = self.own()[0].key.trim_end_matches(char::is_alphabetic);
+                bare(digits)
+            }),
             Reading::NotMoney(NotMoney::Time | NotMoney::Date | NotMoney::Percent)
             | Reading::One(_)
             | Reading::Choose(_)
@@ -664,6 +908,24 @@ impl Run<'_> {
             | Reading::Weak(_) => None,
         }
     }
+}
+
+fn is_end_of_part(token: &Token) -> bool {
+    matches!(token.sort, Sort::Mark(sign) if ends_a_part(sign))
+}
+
+fn is_month_and_day(first: &Token, second: &Token) -> bool {
+    let is_month = |token: &Token| token.is_word(|word| is_month(word) || is_month_or_another_word(word));
+    let is_day = |token: &Token| bare(&token.key).is_some_and(|day| day <= 31);
+    (is_month(first) && is_day(second)) || (is_month(second) && (is_day(first) || first.key == "ng"))
+}
+
+fn is_year(token: &Token) -> bool {
+    bare(&token.key).is_some_and(|year| (2020..2040).contains(&year))
+}
+
+fn is_fraction(text: &str) -> bool {
+    matches!(text, "1/2" | "1/3" | "2/3" | "1/4" | "3/4")
 }
 
 fn words_only(tokens: &[Token], position: usize) -> &str {
@@ -706,9 +968,16 @@ fn read_body(body: &str, tail: &str) -> Reading {
         "am" | "pm" if is_hour(body) => Reading::NotMoney(NotMoney::Time),
         "st" | "nd" | "rd" | "th" if bare(body).is_some_and(|day| day <= 31) => Reading::NotMoney(NotMoney::Date),
         _ if is_money_word(tail) => read_signs(body),
-        _ if is_measure(tail) && bare(body).is_some_and(|count| count < 1_000) => Reading::NotMoney(NotMoney::Count),
+        _ if is_measure(tail) && is_glued_count(body) => Reading::NotMoney(NotMoney::Count),
         _ => UNCLEAR,
     }
+}
+
+/// The number in "5kg", "1.5L" and "1/2kg".
+fn is_glued_count(body: &str) -> bool {
+    let (whole, decimals) = body.split_once('.').unwrap_or((body, "0"));
+    let is_plain = whole == "0" || bare(whole).is_some_and(|whole| whole < 1_000);
+    is_fraction(body) || (is_plain && decimals.len() <= 2 && decimals.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// A number whose first and last signs are digits.
@@ -812,15 +1081,14 @@ fn is_date(text: &str) -> bool {
     match (dashes.as_slice(), slashes.as_slice()) {
         ([year, month, day], _) => year.len() == 4 && number(year).is_some() && is_day(number(month), number(day)),
         (_, [first, second, year]) => matches!(year.len(), 2 | 4) && number(year).is_some() && either(first, second),
-        (_, [first, second]) => !matches!(text, "1/2" | "1/3" | "2/3" | "1/4" | "3/4") && either(first, second),
+        (_, [first, second]) => !is_fraction(text) && either(first, second),
         _ => false,
     }
 }
 
 /// "3 libo" and "5 daan".
 fn read_scaled(number: &Token, scale: &Token) -> Reading {
-    let parts = parts_of(scale).unwrap_or_default();
-    let [scale] = parts.as_slice() else {
+    let Some([scale]) = scale.parts.as_deref() else {
         return UNCLEAR;
     };
     match scale.part {
@@ -854,7 +1122,7 @@ fn read_words(tokens: &[Token]) -> (Reading, bool) {
             (Sort::Word, "at" | "y") => words.push(word(Part::At)),
             (Sort::Word, "and") => words.push(word(Part::And)),
             (Sort::Word, "na") => {}
-            (Sort::Word, _) => match (parts_of(token), parts_for_each(token)) {
+            (Sort::Word, _) => match (&token.parts, &token.parts_for_each) {
                 (Some(parts), _) => words.extend(parts),
                 (None, Some(parts)) if position == 0 => {
                     is_for_each = true;
@@ -917,7 +1185,7 @@ fn value_of(words: &[NumberWord]) -> Option<i64> {
                 .any(|word| matches!(word.part, Part::At | Part::And));
             match reader.part() {
                 None => return Some(number),
-                Some(Part::Thousand | Part::Mil) if !has_a_joint => number,
+                Some(Part::Thousand | Part::Mil) if !has_a_joint && number < 1_000 => number,
                 Some(_) => return None,
             }
         }
@@ -967,6 +1235,8 @@ impl WordReader<'_> {
         let (hundreds, parts) = match (self.part()?, after) {
             (Part::Hundreds(hundreds), _) => (hundreds, 1),
             (Part::Unit(unit), Some(Part::Hundred)) => (unit * 100, 2),
+            // "Twelve hundred" is an English way to say 1,200.
+            (Part::Teen(teen), Some(Part::Hundred)) if self.next == 0 && teen > 10 => (teen * 100, 2),
             _ => return None,
         };
         self.next += parts;

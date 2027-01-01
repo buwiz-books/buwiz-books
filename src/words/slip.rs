@@ -452,13 +452,11 @@ fn fill(cut: &Cut, position: usize, amount: &Amount, action: SlipAction, line: &
         }
     }
     let blank = line.blank(action)?;
-    if let Some(said) = said_about(cut, position) {
-        if said == Said::AnOrder {
-            return Err(Question::AnOrder);
-        }
-        if !fits(line.goes_to).contains(&said) {
-            return Err(Question::WhichWay);
-        }
+    if comes_after_an_order(cut, position) {
+        return Err(Question::AnOrder);
+    }
+    if hint_about(cut, position).is_some_and(|hint| disagrees(hint, line.goes_to)) {
+        return Err(Question::WhichWay);
     }
     if amount.value().is_zero() && needs_more_than_zero(&blank) {
         return Err(Question::Zero);
@@ -549,22 +547,34 @@ enum Correction {
 /// How many pieces on each side of a number can say something about it.
 const NEAR: usize = 16;
 
+fn ends_a_sentence(piece: &PieceKind) -> bool {
+    matches!(piece, PieceKind::Mark('.' | ';' | '!' | '?' | '\n'))
+}
+
+/// Looks for the one pattern of a correction inside the sentence of the number. Any other word between the two numbers
+/// is a new label, and then nothing is corrected.
 fn correction(cut: &Cut, position: usize) -> Correction {
     let after = &cut.pieces[position + 1..];
-    let next = after.iter().take(NEAR).position(|piece| is_money(&piece.kind));
-    let between = &after[..next.unwrap_or(after.len().min(NEAR))];
-    let words: Vec<&str> = between.iter().filter_map(word_key).collect();
-    let says_wrong = words.iter().any(|word| {
-        matches!(
-            *word,
-            "mali" | "nagkamali" | "wrong" | "mean" | "meant" | "sorry" | "correction" | "oops" | "scratch"
-        )
-    }) || words.windows(2).any(|pair| pair == ["hindi", "pala"]);
-    let says_pala = next.is_some_and(|next| after.get(next + 1).and_then(word_key) == Some("pala"));
-    match next {
-        Some(_) if says_wrong || (says_pala && words.is_empty()) => Correction::ByTheNext,
-        None if says_wrong => Correction::WithoutANew,
-        Some(_) | None => Correction::None,
+    let end = after
+        .iter()
+        .take(NEAR)
+        .position(|piece| ends_a_sentence(&piece.kind) || matches!(piece.kind, PieceKind::Number(_)));
+    let end = end.unwrap_or(after.len().min(NEAR));
+    let between: Vec<&str> = after[..end].iter().filter_map(word_key).collect();
+    let has_a_comma = matches!(after.first().map(|piece| &piece.kind), Some(PieceKind::Mark(',')));
+    let fills = ["ay", "ah", "oh", "po", "ako", "nagkamali", "sorry", "i"];
+    let is_correcting = match between.as_slice() {
+        ["ay"] => has_a_comma,
+        [before @ .., "mali" | "mean"] => before.iter().all(|word| fills.contains(word)),
+        _ => false,
+    };
+    let has_a_new = after.get(end).is_some_and(|piece| is_money(&piece.kind));
+    let says_pala = between.is_empty() && after.get(end + 1).and_then(word_key) == Some("pala");
+    match (has_a_new, is_correcting) {
+        (true, true) => Correction::ByTheNext,
+        (true, false) if says_pala => Correction::ByTheNext,
+        (false, true) if between.contains(&"mali") => Correction::WithoutANew,
+        (true | false, _) => Correction::None,
     }
 }
 
@@ -585,91 +595,161 @@ fn word_key(piece: &super::numbers::Piece) -> Option<&str> {
     }
 }
 
-/// What the words next to a number say about the way of the money.
+/// The way of the money, when the words next to a number say it in a form of the table "The way of the money" in
+/// docs/plans/blueprint/steps/step-1.md. Other words give no hint, and no hint never asks.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Said {
-    SomebodyPaid,
-    WePaid,
-    SomebodyOwes,
+enum Hint {
+    CameToUs,
+    WentOut,
+    StillOwed,
     WeOwe,
-    ITook,
-    AnOrder,
 }
 
-/// The ways that can go with a blank.
-fn fits(goes_to: GoesTo) -> &'static [Said] {
+/// Whether the hint and the blank can not both be right. What is counted or said about the whole day goes with every hint.
+fn disagrees(hint: Hint, goes_to: GoesTo) -> bool {
     match goes_to {
-        GoesTo::PaidOut | GoesTo::CostTotal => &[Said::WePaid],
-        GoesTo::NotPaid => &[Said::SomebodyOwes],
-        GoesTo::OldDebtsPaid | GoesTo::MoneyInNoSale => &[Said::SomebodyPaid],
-        GoesTo::ITook => &[Said::ITook],
+        GoesTo::PaidOut | GoesTo::CostTotal | GoesTo::ITook => hint != Hint::WentOut,
+        GoesTo::NotPaid => hint != Hint::StillOwed,
+        GoesTo::WalletIn | GoesTo::OldDebtsPaid | GoesTo::MoneyInNoSale => hint != Hint::CameToUs,
         GoesTo::DrawerNow
-        | GoesTo::WalletIn
         | GoesTo::StaysForTomorrow
         | GoesTo::SaidTotal
         | GoesTo::NotMoney
         | GoesTo::TakenBack
-        | GoesTo::NotSure => &[],
+        | GoesTo::NotSure => false,
     }
 }
 
-/// The words before a number, back to the last amount or the last end of a sentence. Without a hint there, the words
-/// after it up to the next sign, when no other amount stands there.
-fn said_about(cut: &Cut, position: usize) -> Option<Said> {
-    let ends_a_sentence = |piece: &PieceKind| matches!(piece, PieceKind::Mark('.' | ';' | '!' | '?' | '\n'));
-    let before = cut.pieces[..position].iter().rev().take(NEAR);
-    let mut before: Vec<&str> = before
-        .take_while(|piece| !ends_a_sentence(&piece.kind) && !is_money(&piece.kind))
-        .filter_map(word_key)
+/// The words of the part of the sentence before a number, back to the last amount. When the number stands alone in its
+/// part, as in "Tess paid me, 150", the part before it counts too.
+fn words_before(cut: &Cut, position: usize) -> Vec<&str> {
+    let mut words = Vec::new();
+    for piece in cut.pieces[..position].iter().rev().take(NEAR) {
+        let is_end_of_part = matches!(piece.kind, PieceKind::Mark(',' | ':' | '-' | '(')) && !words.is_empty();
+        if ends_a_sentence(&piece.kind) || is_money(&piece.kind) || is_end_of_part {
+            break;
+        }
+        words.extend(word_key(piece));
+    }
+    words.reverse();
+    words
+}
+
+/// The words after a number up to the next sign, when no other amount stands there.
+fn words_after(cut: &Cut, position: usize) -> Vec<&str> {
+    let after = cut.pieces[position + 1..].iter().take(NEAR);
+    let after: Vec<_> = after
+        .take_while(|piece| !matches!(piece.kind, PieceKind::Mark(_)))
         .collect();
-    before.reverse();
-    way_in(&before).or_else(|| {
-        let after = cut.pieces[position + 1..].iter().take(NEAR);
-        let after: Vec<_> = after
-            .take_while(|piece| !matches!(piece.kind, PieceKind::Mark(_)))
-            .collect();
-        if after.iter().any(|piece| is_money(&piece.kind)) {
-            return None;
+    if after.iter().any(|piece| is_money(&piece.kind)) {
+        return Vec::new();
+    }
+    after.into_iter().filter_map(word_key).collect()
+}
+
+fn comes_after_an_order(cut: &Cut, position: usize) -> bool {
+    let is_order = |word: &&str| {
+        matches!(
+            *word,
+            "save" | "isave" | "i-save" | "record" | "itala" | "irecord" | "i-record"
+        )
+    };
+    words_before(cut, position).iter().any(is_order)
+}
+
+fn hint_about(cut: &Cut, position: usize) -> Option<Hint> {
+    hint_in(&words_before(cut, position)).or_else(|| hint_in(&words_after(cut, position)))
+}
+
+/// Words that change nothing in a pattern.
+fn is_small_word(word: &str) -> bool {
+    matches!(
+        word,
+        "na" | "pa" | "po" | "rin" | "din" | "naman" | "already" | "also" | "just" | "yet"
+    )
+}
+
+fn hint_in(words: &[&str]) -> Option<Hint> {
+    let words: Vec<&str> = words.iter().copied().filter(|word| !is_small_word(word)).collect();
+    // The first pattern counts, so "hindi nagbayad" is found before "nagbayad".
+    (0..words.len())
+        .find_map(|start| hint_of_payment(&words[..start], &words[start..]))
+        .or_else(|| (0..words.len()).find_map(|start| hint_of_debt(&words, &words[..start], &words[start..])))
+}
+
+fn hint_of_payment(before: &[&str], from_here: &[&str]) -> Option<Hint> {
+    let is_us = |word: &&str| matches!(*word, "i" | "we" | "ako" | "kami");
+    let owed = |is_by_us: bool| Some(if is_by_us { Hint::WeOwe } else { Hint::StillOwed });
+    match from_here {
+        ["hindi" | "di", "nagbayad", rest @ ..] => owed(rest.first().is_some_and(is_us)),
+        ["hindi" | "di", "ako" | "kami", "nagbayad", ..] => Some(Hint::WeOwe),
+        ["hindi" | "di", "ako" | "kami", "binayaran", ..] => Some(Hint::StillOwed),
+        ["hindi" | "di", ..] => None,
+        ["did", "not", "pay", ..] | ["didn't", "pay", ..] => owed(before.last().is_some_and(is_us)),
+        ["has" | "have", "not", "paid", ..] | ["hasn't" | "haven't", "paid", ..] => {
+            owed(before.last().is_some_and(is_us))
         }
-        way_in(&after.into_iter().filter_map(word_key).collect::<Vec<_>>())
-    })
-}
-
-fn way_in(words: &[&str]) -> Option<Said> {
-    let has = |wanted: &[&str]| words.iter().any(|word| wanted.contains(word));
-    let is_us = has(&["i", "we", "ako", "ko", "kami", "namin"]);
-    if has(&["save", "isave", "i-save", "record", "itala", "irecord", "i-record"]) {
-        return Some(Said::AnOrder);
-    }
-    if let Some(paid) = words.iter().position(|word| is_paid(word)) {
-        let is_not_yet = has(&["not", "hindi", "di", "hasn't", "haven't", "didn't", "never"]);
-        return Some(if is_not_yet && !is_us {
-            Said::SomebodyOwes
-        } else if is_us || !somebody_paid(&words[..paid], words[paid], &words[paid + 1..]) {
-            Said::WePaid
-        } else {
-            Said::SomebodyPaid
-        });
-    }
-    if has(&["utang", "owe", "owes", "owed"]) {
-        return Some(if is_us { Said::WeOwe } else { Said::SomebodyOwes });
-    }
-    (is_us && has(&["kinuha", "kumuha", "took"])).then_some(Said::ITook)
-}
-
-fn is_paid(word: &str) -> bool {
-    matches!(word, "paid" | "pays" | "nagbayad" | "bayad" | "binayaran" | "ibinayad")
-}
-
-/// "Nagbayad si Tess", "bayad ni Tess" and "Tess paid", but not "binayaran si Tess", "bayad sa tubig" and "paid Tess".
-fn somebody_paid(before: &[&str], paid: &str, after: &[&str]) -> bool {
-    let has = |wanted: &[&str]| after.iter().any(|word| wanted.contains(word));
-    match paid {
-        "nagbayad" => has(&["si", "sina"]),
-        "bayad" | "binayaran" | "ibinayad" => has(&["ni", "nina"]),
-        _ => {
-            let joins = ["and", "also", "then", "already", "at", "tapos", "na"];
-            has(&["by"]) || before.iter().any(|word| !joins.contains(word))
+        ["will", "pay", ..] => owed(before.last().is_some_and(is_us)),
+        ["magbabayad", rest @ ..] => owed(rest.first().is_some_and(is_us)),
+        ["wala" | "walang" | "pang", "bayad", ..] if !matches!(before.last(), Some(&"may")) => Some(Hint::StillOwed),
+        ["unpaid", ..] => Some(Hint::StillOwed),
+        _ if is_negated(before) => None,
+        ["nagbayad", "si" | "sina" | "ang" | "siya" | "sila", ..] => Some(Hint::CameToUs),
+        ["nagbayad", "ako" | "kami", ..] => Some(Hint::WentOut),
+        ["binayaran", "ako" | "kami", "ni" | "nina" | "ng", ..] => Some(Hint::CameToUs),
+        ["binayaran", "ng" | "ni" | "nina" | "niya" | "nila", rest @ ..] => {
+            let is_a_debt = rest.windows(2).any(|pair| pair == ["ang", "utang"]);
+            is_a_debt.then_some(Hint::CameToUs)
         }
+        ["binayaran", "ko" | "namin", "si" | "sina" | "ang", ..] => Some(Hint::WentOut),
+        ["bayad", "ni" | "nina", ..] => Some(Hint::CameToUs),
+        ["i" | "we", "paid", ..] => Some(Hint::WentOut),
+        ["i", "was", "paid", rest @ ..] | ["we", "were", "paid", rest @ ..] => {
+            is_paid_by_somebody(rest).then_some(Hint::CameToUs)
+        }
+        ["was" | "were", "paid", rest @ ..] => {
+            let is_somebody = before.last().is_some_and(|word| !is_us(word));
+            (is_somebody && !is_paid_by_somebody(rest)).then_some(Hint::WentOut)
+        }
+        ["paid", "me" | "us", ..] => (!before.is_empty()).then_some(Hint::CameToUs),
+        ["i" | "we", "took"] | ["kinuha", "ko" | "namin"] => Some(Hint::WentOut),
+        _ => None,
+    }
+}
+
+fn is_negated(before: &[&str]) -> bool {
+    before
+        .iter()
+        .any(|word| matches!(*word, "hindi" | "di" | "not" | "never" | "wala" | "walang") || word.ends_with("n't"))
+}
+
+/// "By Tess", but not "by GCash": a place of money pays nobody.
+fn is_paid_by_somebody(words: &[&str]) -> bool {
+    let after_by = words.iter().position(|word| *word == "by").map(|by| &words[by + 1..]);
+    let payer = match after_by {
+        Some(["the" | "a", payer, ..] | [payer, ..]) => *payer,
+        Some([]) | None => return false,
+    };
+    !matches!(
+        payer,
+        "gcash" | "maya" | "paymaya" | "bank" | "cash" | "card" | "check" | "cheque" | "transfer" | "online"
+    )
+}
+
+/// A debt is a hint only when nothing in the words speaks of a payment.
+fn hint_of_debt(all: &[&str], before: &[&str], from_here: &[&str]) -> Option<Hint> {
+    let speaks_of_a_payment = |word: &&str| {
+        ["bayad", "ayaran", "paid", "pay"]
+            .iter()
+            .any(|part| word.contains(part))
+    };
+    if all.iter().any(speaks_of_a_payment) || is_negated(before) {
+        return None;
+    }
+    match from_here {
+        ["utang", "ni" | "nina", _, ..] => Some(Hint::StillOwed),
+        ["utang", "ko" | "namin", "kay" | "sa", ..] | ["i" | "we", "owe", ..] => Some(Hint::WeOwe),
+        ["owes", ..] => (!before.is_empty()).then_some(Hint::StillOwed),
+        _ => None,
     }
 }

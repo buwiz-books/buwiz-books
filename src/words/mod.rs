@@ -36,167 +36,319 @@ struct NumberWord {
     is_tagalog: bool,
 }
 
-/// The parts in one word, such as "libo't" or "twenty-five".
+/// A word that our code never adds up.
+const LOOSE: NumberWord = NumberWord {
+    part: Part::Loose,
+    is_tagalog: false,
+};
+
+/// Longer than any number that somebody writes in one word.
+const LONGEST_NUMBER: usize = 64;
+
+type NumberList = &'static [(Part, &'static [&'static str])];
+
+static TAGALOG: NumberList = &[
+    (Part::Unit(1), &["isa"]),
+    (Part::Unit(2), &["dalawa"]),
+    (Part::Unit(3), &["tatlo"]),
+    (Part::Unit(4), &["apat"]),
+    (Part::Unit(5), &["lima"]),
+    (Part::Unit(6), &["anim"]),
+    (Part::Unit(7), &["pito"]),
+    (Part::Unit(8), &["walo"]),
+    (Part::Unit(9), &["siyam"]),
+    (Part::Teen(10), &["sampu"]),
+    (Part::Teen(11), &["labingisa", "labinisa"]),
+    (Part::Teen(12), &["labindalawa", "labingdalawa"]),
+    (Part::Teen(13), &["labintatlo", "labingtatlo"]),
+    (Part::Teen(14), &["labingapat", "labinapat"]),
+    (Part::Teen(15), &["labinlima", "labinglima"]),
+    (Part::Teen(16), &["labinganim", "labinanim"]),
+    (Part::Teen(17), &["labimpito", "labingpito"]),
+    (Part::Teen(18), &["labingwalo", "labinwalo"]),
+    (Part::Teen(19), &["labinsiyam", "labingsiyam"]),
+    (Part::Tens(20), &["dalawampu"]),
+    (Part::Tens(30), &["tatlumpu", "tatlompu"]),
+    (Part::Tens(40), &["apatnapu"]),
+    (Part::Tens(50), &["limampu"]),
+    (Part::Tens(60), &["animnapu"]),
+    (Part::Tens(70), &["pitumpu", "pitompu"]),
+    (Part::Tens(80), &["walumpu", "walompu"]),
+    (Part::Tens(90), &["siyamnapu"]),
+    (Part::Hundreds(100), &["sandaan", "isandaan", "isangdaan"]),
+    (Part::Hundreds(200), &["dalawandaan", "dalawangdaan"]),
+    (Part::Hundreds(300), &["tatlondaan", "tatlongdaan"]),
+    (Part::Hundreds(400), &["apatnaraan", "apatnadaan"]),
+    (Part::Hundreds(500), &["limandaan", "limangdaan"]),
+    (Part::Hundreds(600), &["animnaraan", "animnadaan"]),
+    (Part::Hundreds(700), &["pitondaan", "pitongdaan"]),
+    (Part::Hundreds(800), &["walondaan", "walongdaan"]),
+    (Part::Hundreds(900), &["siyamnaraan", "siyamnadaan"]),
+    (Part::Hundred, &["daan", "raan"]),
+    (Part::Thousand, &["libo"]),
+    (Part::OneThousand, &["sanlibo", "isanlibo", "isanglibo"]),
+    (
+        Part::Loose,
+        &["kalahati", "milyon", "bilyon", "labing", "labin", "labim", "pu", "napu"],
+    ),
+];
+
+/// Spanish numbers in the spelling of today and in the old one, and English numbers. "Once" is left out: it is an
+/// English word.
+static SPANISH_STYLE_AND_ENGLISH: NumberList = &[
+    (Part::Unit(1), &["uno", "one"]),
+    (Part::Unit(2), &["dos", "two"]),
+    (Part::Unit(3), &["tres", "three"]),
+    (
+        Part::Unit(4),
+        &["kuwatro", "kwatro", "kuatro", "cuatro", "quatro", "four"],
+    ),
+    (Part::Unit(5), &["singko", "sinko", "cinco", "sinco", "five"]),
+    (Part::Unit(6), &["sais", "seis", "six"]),
+    (Part::Unit(7), &["siyete", "syete", "siete", "seven"]),
+    (Part::Unit(8), &["otso", "ocho", "eight"]),
+    (Part::Unit(9), &["nuwebe", "nwebe", "nuebe", "nueve", "nine"]),
+    (Part::Teen(10), &["diyes", "dies", "diez", "ten"]),
+    (Part::Teen(11), &["onse", "eleven"]),
+    (Part::Teen(12), &["dose", "doce", "twelve"]),
+    (Part::Teen(13), &["trese", "trece", "thirteen"]),
+    (Part::Teen(14), &["katorse", "catorce", "fourteen"]),
+    (Part::Teen(15), &["kinse", "quince", "fifteen"]),
+    (Part::Teen(16), &["disisais", "dieciseis", "sixteen"]),
+    (Part::Teen(17), &["disisiyete", "disisyete", "diecisiete", "seventeen"]),
+    (Part::Teen(18), &["disiotso", "dieciocho", "eighteen"]),
+    (Part::Teen(19), &["disinuwebe", "disinwebe", "diecinueve", "nineteen"]),
+    (
+        Part::Tens(20),
+        &["beynte", "beinte", "bente", "baynte", "veinte", "twenty"],
+    ),
+    (Part::Tens(30), &["trenta", "treinta", "thirty"]),
+    (
+        Part::Tens(40),
+        &["kuwarenta", "kwarenta", "cuarenta", "forty", "fourty"],
+    ),
+    (
+        Part::Tens(50),
+        &[
+            "singkwenta",
+            "singkuwenta",
+            "sinkwenta",
+            "sinkuwenta",
+            "cincuenta",
+            "fifty",
+        ],
+    ),
+    (Part::Tens(60), &["sesenta", "sisenta", "sixty"]),
+    (Part::Tens(70), &["setenta", "sitenta", "seventy"]),
+    (Part::Tens(80), &["otsenta", "ochenta", "eighty"]),
+    (Part::Tens(90), &["nobenta", "noventa", "ninety"]),
+    (Part::Hundreds(100), &["siyento", "syento", "siento", "ciento", "cien"]),
+    (
+        Part::Hundreds(200),
+        &["dosyentos", "dosientos", "dossientos", "doscientos"],
+    ),
+    (
+        Part::Hundreds(300),
+        &["tresyentos", "tresientos", "tressientos", "trescientos"],
+    ),
+    (
+        Part::Hundreds(400),
+        &[
+            "kuwatrosyentos",
+            "kwatrosyentos",
+            "kuwatrosientos",
+            "kwatrosientos",
+            "cuatrocientos",
+        ],
+    ),
+    (
+        Part::Hundreds(500),
+        &["kinyentos", "kinientos", "quinyentos", "quinientos"],
+    ),
+    (Part::Hundreds(600), &["saisyentos", "saisientos", "seiscientos"]),
+    (Part::Hundreds(700), &["siyetesyentos", "siyetesientos", "setecientos"]),
+    (Part::Hundreds(800), &["otsosyentos", "otsosientos", "ochocientos"]),
+    (Part::Hundreds(900), &["nuwebesyentos", "nuwebesientos", "novecientos"]),
+    (Part::Hundred, &["siyentos", "syentos", "sientos", "hundred"]),
+    (Part::Mil, &["mil"]),
+    (Part::Thousand, &["thousand", "grand"]),
+    (
+        Part::Loose,
+        &[
+            "medya",
+            "sero",
+            "half",
+            "million",
+            "billion",
+            "zero",
+            "hundreds",
+            "thousands",
+        ],
+    ),
+];
+
+/// The parts in one word, such as "libo't", "sandaa't", "trenta'y" or "twenty-five".
 fn number_words(key: &str) -> Option<Vec<NumberWord>> {
-    if let Some(number) = key.strip_suffix("'t") {
-        let mut words = number_words(number)?;
-        words.push(NumberWord {
-            part: Part::At,
-            is_tagalog: true,
-        });
-        return Some(words);
+    if ["alas-", "ika-", "pang-"].iter().any(|head| key.starts_with(head)) {
+        return None;
+    }
+    if key.len() > LONGEST_NUMBER {
+        let has_a_number = key.split(['-', '\'']).any(|part| number_word(part).is_some());
+        return has_a_number.then(|| vec![LOOSE]);
+    }
+    if let Some((before, after)) = key.split_once("'t").or_else(|| key.split_once("'y")) {
+        return joined_words(before, after);
     }
     if let Some(word) = number_word(&key.replace('-', "")) {
         return Some(vec![word]);
     }
-    key.split('-').map(number_word).collect()
+    let parts: Vec<&str> = key.split('-').collect();
+    // "Isa-isa" is "one by one".
+    if key == "isa-isa" {
+        return None;
+    }
+    let words: Vec<Option<NumberWord>> = parts.into_iter().map(number_word).collect();
+    let has_a_number = words.iter().any(Option::is_some);
+    has_a_number.then(|| words.into_iter().map(|word| word.unwrap_or(LOOSE)).collect())
+}
+
+/// Two words in one, with the short form of "at" or "y" between them. It can take the last "n" of the first one.
+fn joined_words(before: &str, after: &str) -> Option<Vec<NumberWord>> {
+    let first = number_words(before).or_else(|| number_words(&format!("{before}n")));
+    let joint = NumberWord {
+        part: Part::At,
+        is_tagalog: true,
+    };
+    if after.is_empty() {
+        let mut words = first?;
+        words.push(joint);
+        return Some(words);
+    }
+    match (first, number_words(after.trim_start_matches('-'))) {
+        (Some(first), Some(second)) => Some([first, vec![joint], second].concat()),
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => Some(vec![LOOSE]),
+    }
 }
 
 fn number_word(key: &str) -> Option<NumberWord> {
-    let tagalog = tagalog(key).or_else(|| tagalog(key.strip_suffix("ng")?));
-    let is_tagalog = tagalog.is_some();
-    let part = tagalog.or_else(|| spanish_style(key)).or_else(|| english(key))?;
-    Some(NumberWord { part, is_tagalog })
-}
-
-fn tagalog(key: &str) -> Option<Part> {
-    Some(match key {
-        "isa" => Part::Unit(1),
-        "dalawa" => Part::Unit(2),
-        "tatlo" => Part::Unit(3),
-        "apat" => Part::Unit(4),
-        "lima" => Part::Unit(5),
-        "anim" => Part::Unit(6),
-        "pito" => Part::Unit(7),
-        "walo" => Part::Unit(8),
-        "siyam" => Part::Unit(9),
-        "sampu" => Part::Teen(10),
-        "labingisa" | "labinisa" => Part::Teen(11),
-        "labindalawa" | "labingdalawa" => Part::Teen(12),
-        "labintatlo" | "labingtatlo" => Part::Teen(13),
-        "labingapat" | "labinapat" => Part::Teen(14),
-        "labinlima" | "labinglima" => Part::Teen(15),
-        "labinganim" | "labinanim" => Part::Teen(16),
-        "labimpito" | "labingpito" => Part::Teen(17),
-        "labingwalo" | "labinwalo" => Part::Teen(18),
-        "labinsiyam" | "labingsiyam" => Part::Teen(19),
-        "dalawampu" => Part::Tens(20),
-        "tatlumpu" | "tatlompu" => Part::Tens(30),
-        "apatnapu" => Part::Tens(40),
-        "limampu" => Part::Tens(50),
-        "animnapu" => Part::Tens(60),
-        "pitumpu" | "pitompu" => Part::Tens(70),
-        "walumpu" | "walompu" => Part::Tens(80),
-        "siyamnapu" => Part::Tens(90),
-        "sandaan" | "isandaan" | "isangdaan" => Part::Hundreds(100),
-        "dalawandaan" | "dalawangdaan" => Part::Hundreds(200),
-        "tatlondaan" | "tatlongdaan" => Part::Hundreds(300),
-        "apatnaraan" | "apatnadaan" => Part::Hundreds(400),
-        "limandaan" | "limangdaan" => Part::Hundreds(500),
-        "animnaraan" | "animnadaan" => Part::Hundreds(600),
-        "pitondaan" | "pitongdaan" => Part::Hundreds(700),
-        "walondaan" | "walongdaan" => Part::Hundreds(800),
-        "siyamnaraan" | "siyamnadaan" => Part::Hundreds(900),
-        "daan" | "raan" | "daang" | "raang" => Part::Hundred,
-        "libo" => Part::Thousand,
-        "sanlibo" | "isanlibo" | "isanglibo" => Part::OneThousand,
-        "kalahati" | "milyon" | "labing" | "labin" | "labim" | "pu" | "napu" => Part::Loose,
-        _ => return None,
+    let in_list = |list: NumberList, key: &str| {
+        let line = list.iter().find(|(_, words)| words.contains(&key));
+        line.map(|(part, _)| *part)
+    };
+    // The linker: "limang", "libong", "limandaang".
+    let without_linker = [Some(key), key.strip_suffix("ng"), key.strip_suffix('g')];
+    let tagalog = without_linker
+        .into_iter()
+        .flatten()
+        .find_map(|key| in_list(TAGALOG, key));
+    let part = tagalog.or_else(|| in_list(SPANISH_STYLE_AND_ENGLISH, key))?;
+    Some(NumberWord {
+        part,
+        is_tagalog: tagalog.is_some(),
     })
 }
 
-/// Spanish numbers, in the spelling of today and in the old one. "Once" and "dies" are left out: they are English words.
-fn spanish_style(key: &str) -> Option<Part> {
-    Some(match key {
-        "uno" => Part::Unit(1),
-        "dos" => Part::Unit(2),
-        "tres" => Part::Unit(3),
-        "kuwatro" | "kwatro" | "cuatro" => Part::Unit(4),
-        "singko" | "sinko" | "cinco" => Part::Unit(5),
-        "sais" | "seis" => Part::Unit(6),
-        "siyete" | "syete" | "siete" => Part::Unit(7),
-        "otso" | "ocho" => Part::Unit(8),
-        "nuwebe" | "nwebe" | "nueve" => Part::Unit(9),
-        "diyes" | "diez" => Part::Teen(10),
-        "onse" => Part::Teen(11),
-        "dose" | "doce" => Part::Teen(12),
-        "trese" | "trece" => Part::Teen(13),
-        "katorse" | "catorce" => Part::Teen(14),
-        "kinse" | "quince" => Part::Teen(15),
-        "disisais" | "dieciseis" => Part::Teen(16),
-        "disisiyete" | "disisyete" | "diecisiete" => Part::Teen(17),
-        "disiotso" | "dieciocho" => Part::Teen(18),
-        "disinuwebe" | "disinwebe" | "diecinueve" => Part::Teen(19),
-        "beynte" | "bente" | "baynte" | "veinte" => Part::Tens(20),
-        "trenta" | "treinta" => Part::Tens(30),
-        "kuwarenta" | "kwarenta" | "cuarenta" => Part::Tens(40),
-        "singkwenta" | "singkuwenta" | "cincuenta" => Part::Tens(50),
-        "sesenta" | "sisenta" => Part::Tens(60),
-        "setenta" | "sitenta" => Part::Tens(70),
-        "otsenta" | "ochenta" => Part::Tens(80),
-        "nobenta" | "noventa" => Part::Tens(90),
-        "siyento" | "syento" | "ciento" | "cien" => Part::Hundreds(100),
-        "dosyentos" | "dosientos" | "doscientos" => Part::Hundreds(200),
-        "tresyentos" | "tresientos" | "trescientos" => Part::Hundreds(300),
-        "kuwatrosyentos" | "kwatrosyentos" | "cuatrocientos" => Part::Hundreds(400),
-        "kinyentos" | "kinientos" | "quinientos" => Part::Hundreds(500),
-        "saisyentos" | "seiscientos" => Part::Hundreds(600),
-        "siyetesyentos" | "setecientos" => Part::Hundreds(700),
-        "otsosyentos" | "ochocientos" => Part::Hundreds(800),
-        "nuwebesyentos" | "novecientos" => Part::Hundreds(900),
-        "siyentos" | "syentos" => Part::Hundred,
-        "mil" => Part::Mil,
-        "medya" | "sero" => Part::Loose,
-        _ => return None,
-    })
+/// Whether a word that no list knows looks like a number with another spelling.
+fn is_like_a_number(key: &str) -> bool {
+    const ENDS: [&str; 12] = [
+        "daan", "daang", "raan", "raang", "libo", "libong", "ampu", "ampung", "umpu", "umpung", "yentos", "ientos",
+    ];
+    // Words of every day that are one letter away from a number.
+    const OTHERS: [&str; 6] = ["renta", "benta", "venta", "kwenta", "kuwenta", "thirsty"];
+    // The verbs that can have "n't".
+    const ENGLISH_VERBS: [&str; 14] = [
+        "do", "did", "does", "ca", "wo", "is", "was", "were", "are", "has", "have", "had", "could", "would",
+    ];
+    if number_words(key).is_some() || OTHERS.contains(&key) {
+        return false;
+    }
+    let is_english_not = key
+        .strip_suffix("n't")
+        .is_some_and(|verb| ENGLISH_VERBS.contains(&verb));
+    let has_a_joint = (key.ends_with("'t") && !is_english_not) || key.ends_with("'y");
+    let lists = TAGALOG.iter().chain(SPANISH_STYLE_AND_ENGLISH);
+    has_a_joint
+        || ENDS.iter().any(|end| key.len() > end.len() && key.ends_with(end))
+        || lists.flat_map(|(_, words)| *words).any(|word| is_near(key, word))
 }
 
-fn english(key: &str) -> Option<Part> {
-    Some(match key {
-        "one" => Part::Unit(1),
-        "two" => Part::Unit(2),
-        "three" => Part::Unit(3),
-        "four" => Part::Unit(4),
-        "five" => Part::Unit(5),
-        "six" => Part::Unit(6),
-        "seven" => Part::Unit(7),
-        "eight" => Part::Unit(8),
-        "nine" => Part::Unit(9),
-        "ten" => Part::Teen(10),
-        "eleven" => Part::Teen(11),
-        "twelve" => Part::Teen(12),
-        "thirteen" => Part::Teen(13),
-        "fourteen" => Part::Teen(14),
-        "fifteen" => Part::Teen(15),
-        "sixteen" => Part::Teen(16),
-        "seventeen" => Part::Teen(17),
-        "eighteen" => Part::Teen(18),
-        "nineteen" => Part::Teen(19),
-        "twenty" => Part::Tens(20),
-        "thirty" => Part::Tens(30),
-        "forty" | "fourty" => Part::Tens(40),
-        "fifty" => Part::Tens(50),
-        "sixty" => Part::Tens(60),
-        "seventy" => Part::Tens(70),
-        "eighty" => Part::Tens(80),
-        "ninety" => Part::Tens(90),
-        "hundred" => Part::Hundred,
-        "thousand" | "grand" => Part::Thousand,
-        "half" | "million" | "zero" => Part::Loose,
-        _ => return None,
-    })
+/// Whether two words differ in one letter, or in two when they are long. A short word is near too many others.
+fn is_near(key: &str, word: &str) -> bool {
+    let most = match word.len() {
+        0..6 => return false,
+        6..9 => 1,
+        _ => 2,
+    };
+    if key.len().abs_diff(word.len()) > 2 * most {
+        return false;
+    }
+    if has_two_letters_swapped(key, word) {
+        return true;
+    }
+    let word: Vec<char> = word.chars().collect();
+    let mut costs: Vec<usize> = (0..=word.len()).collect();
+    for (row, letter) in key.chars().enumerate() {
+        let mut diagonal = costs[0];
+        costs[0] = row + 1;
+        for (column, other) in word.iter().enumerate() {
+            let changed = diagonal + usize::from(letter != *other);
+            diagonal = costs[column + 1];
+            costs[column + 1] = changed.min(diagonal + 1).min(costs[column] + 1);
+        }
+    }
+    costs[word.len()] <= most
 }
 
-/// A word that says that the number before it is money.
+fn has_two_letters_swapped(key: &str, word: &str) -> bool {
+    let changed: Vec<(usize, char, char)> = key
+        .chars()
+        .zip(word.chars())
+        .enumerate()
+        .filter(|(_, (letter, other))| letter != other)
+        .map(|(position, (letter, other))| (position, letter, other))
+        .take(3)
+        .collect();
+    let is_swapped = match changed.as_slice() {
+        [(first, a, b), (second, c, d)] => second - first == 1 && a == d && b == c,
+        _ => false,
+    };
+    key.len() == word.len() && is_swapped
+}
+
+/// A word that says that the number beside it is money.
 fn is_money_word(key: &str) -> bool {
-    matches!(key, "php" | "peso" | "pesos" | "piso")
+    // Also at the end of a longer word, such as "singkwentapesos".
+    key == "php"
+        || ["peso", "pesos", "piso", "pisos", "pisong"]
+            .iter()
+            .any(|end| key.ends_with(end))
 }
 
-/// A word that makes another amount of the number before it: a part of the money, another money, or more of it.
+fn is_other_money(key: &str) -> bool {
+    matches!(
+        key,
+        "dolyar"
+            | "dollar"
+            | "dollars"
+            | "usd"
+            | "euro"
+            | "euros"
+            | "yen"
+            | "pound"
+            | "pounds"
+            | "riyal"
+            | "riyals"
+            | "dirham"
+            | "dirhams"
+    )
+}
+
+/// A word that makes another amount of the number before it: a part of the money, or more of it.
 fn changes_the_number(key: &str) -> bool {
     matches!(
         key,
-        "centavo" | "centavos" | "sentimo" | "sentimos" | "cent" | "cents" | "dollar" | "dollars" | "usd" | "k" | "m"
+        "centavo" | "centavos" | "sentimo" | "sentimos" | "cent" | "cents" | "k" | "m" | "minus" | "less"
     )
 }
 
@@ -204,7 +356,43 @@ fn is_percent_word(key: &str) -> bool {
     matches!(key, "percent" | "porsyento" | "porsiyento")
 }
 
-/// A unit that never names a cost.
+/// A measure, or a thing or a person that is counted. It can also name a cost, as in "GCash 50 washer 300".
+fn is_counted(key: &str) -> bool {
+    is_measure(key)
+        || matches!(
+            key,
+            "sasakyan"
+                | "car"
+                | "cars"
+                | "kotse"
+                | "van"
+                | "vans"
+                | "suv"
+                | "motor"
+                | "motorcycle"
+                | "motorcycles"
+                | "washer"
+                | "washers"
+                | "helper"
+                | "helpers"
+                | "tao"
+                | "people"
+                | "customer"
+                | "customers"
+                | "order"
+                | "orders"
+                | "plato"
+                | "plates"
+                | "bote"
+                | "bottles"
+                | "sako"
+                | "sacks"
+                | "balde"
+                | "tray"
+                | "trays"
+        )
+}
+
 fn is_measure(key: &str) -> bool {
     matches!(
         key,
@@ -224,12 +412,10 @@ fn is_measure(key: &str) -> bool {
             | "l"
             | "pc"
             | "pcs"
-            | "piraso"
             | "pieces"
             | "dosena"
             | "dozen"
             | "beses"
-            | "araw"
             | "days"
             | "oras"
             | "hours"
@@ -237,46 +423,16 @@ fn is_measure(key: &str) -> bool {
             | "minuto"
             | "minutes"
             | "mins"
-            | "linggo"
             | "weeks"
-            | "buwan"
             | "months"
     )
 }
 
-/// A thing or a person that is counted. It can also name a cost, as in "GCash 50 washer 300".
-fn is_counted(key: &str) -> bool {
+/// A word that is counted and has a second meaning, such as Sunday or sun. By itself it makes no count.
+fn has_a_second_meaning(key: &str) -> bool {
     matches!(
         key,
-        "sasakyan"
-            | "car"
-            | "cars"
-            | "kotse"
-            | "van"
-            | "vans"
-            | "suv"
-            | "motor"
-            | "motorcycle"
-            | "motorcycles"
-            | "washer"
-            | "washers"
-            | "helper"
-            | "helpers"
-            | "tao"
-            | "people"
-            | "customer"
-            | "customers"
-            | "order"
-            | "orders"
-            | "plato"
-            | "plates"
-            | "bote"
-            | "bottles"
-            | "sako"
-            | "sacks"
-            | "balde"
-            | "tray"
-            | "trays"
+        "linggo" | "araw" | "buwan" | "piraso" | "day" | "week" | "month" | "hour"
     )
 }
 
@@ -284,7 +440,24 @@ fn is_counted(key: &str) -> bool {
 fn links_a_count(key: &str) -> bool {
     matches!(
         key,
-        "sa" | "ng" | "nang" | "ang" | "may" | "mga" | "the" | "for" | "to" | "with" | "had" | "washed" | "sold"
+        "at" | "and"
+            | "sa"
+            | "ng"
+            | "nang"
+            | "ang"
+            | "may"
+            | "mga"
+            | "the"
+            | "for"
+            | "to"
+            | "with"
+            | "had"
+            | "washed"
+            | "sold"
+            | "bought"
+            | "bumili"
+            | "naghugas"
+            | "nahugasan"
     )
 }
 

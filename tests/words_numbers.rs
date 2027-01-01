@@ -1,32 +1,15 @@
 //! The numbers of a text, by the table "How a number is read" in docs/plans/blueprint/steps/step-1.md.
 
-use app::words::numbers::{Ask, Cut, NotMoney, PieceKind, Reading, cut};
+use app::words::numbers::{Cut, PieceKind, cut};
 use laravel::numeric::Decimal;
 use proptest::prelude::*;
 
+#[path = "support/words.rs"]
+mod words;
+use words::readings;
+
 fn amount(text: &str) -> Decimal {
     text.parse().expect("an amount")
-}
-
-/// How the numbers of a text are read, in short: "1500", "weak 1", "327 or 3.27", "3 x 500 = 1500", "ask", "count".
-fn readings(text: &str) -> Vec<String> {
-    let numbers = cut(text);
-    numbers.numbers().map(|number| in_short(&number.reading)).collect()
-}
-
-fn in_short(reading: &Reading) -> String {
-    let text = |amount: &app::words::numbers::Amount| amount.value().normalized().to_string();
-    match reading {
-        Reading::One(amount) => text(amount),
-        Reading::Choose([first, second]) => format!("{} or {}", text(first), text(second)),
-        Reading::Ask(Ask::Times { count, each, total }) => format!("{count} x {} = {}", text(each), text(total)),
-        Reading::Ask(Ask::Amount) => "ask".into(),
-        Reading::NotMoney(NotMoney::Time) => "time".into(),
-        Reading::NotMoney(NotMoney::Date) => "date".into(),
-        Reading::NotMoney(NotMoney::Percent) => "percent".into(),
-        Reading::NotMoney(NotMoney::Count) => "count".into(),
-        Reading::Weak(amount) => format!("weak {}", text(amount)),
-    }
 }
 
 /// Each row is a text and how all its numbers are read.
@@ -268,7 +251,7 @@ fn counts_times_dates_are_not_money() {
         ("5kg", &["count"]),
         ("1.5 kilo", &["count"]),
         ("1/2 kilo", &["count"]),
-        ("yelo 3 kilo 90", &["count", "90"]),
+        ("Bumili ng 3 kilo, 90", &["count", "90"]),
         ("isang sako", &["count"]),
         ("Sweldo 1,200 sa 3 washers", &["1200", "count"]),
         // What could also be an amount is asked and never left out.
@@ -282,6 +265,182 @@ fn counts_times_dates_are_not_money() {
         ("25:70", &["ask"]),
         ("January 500", &["500"]),
         ("may 500", &["500"]),
+    ]);
+}
+
+#[test]
+fn a_money_mark_makes_it_money() {
+    assert_read(&[
+        ("Baboy ₱300 kilo", &["300"]),
+        ("Paid ₱50 helper", &["50"]),
+        ("P50 helper", &["50"]),
+        ("Php 20 sasakyan", &["20"]),
+        ("₱8 pm", &["8"]),
+        ("₱18 Enero", &["18"]),
+        ("Enero 18 pesos", &["18"]),
+        ("50 pesos helper", &["50"]),
+        ("limang piso", &["5"]),
+        ("apat na piso", &["4"]),
+        ("₱5kg", &["ask"]),
+        ("₱8:30", &["ask"]),
+        ("₱250/kilo", &["ask"]),
+        // A word for money with no number beside it.
+        ("limandanpung piso", &["ask"]),
+        ("xyz pesos, yelo 90", &["ask", "90"]),
+        ("daang piso", &["ask"]),
+        ("₱ yelo", &["ask"]),
+        ("singkwentapesos", &["ask"]),
+        ("#5 500", &["ask"]),
+    ]);
+}
+
+#[test]
+fn a_count_is_sure_or_asked() {
+    assert_read(&[
+        ("1,500 palengke, 50 helper, 90 yelo", &["1500", "ask", "90"]),
+        ("50 helper, 1,500 palengke", &["ask", "1500"]),
+        ("1,500 palengke. 20 sasakyan", &["1500", "ask"]),
+        ("₱1,500 palengke, 50 helper", &["1500", "ask"]),
+        ("Palengke 500 Linggo.", &["ask"]),
+        ("Yelo 90 kilo 3", &["ask", "3"]),
+        ("yelo 3 kilo 90", &["ask", "90"]),
+        ("Sweldo limandaan araw", &["ask"]),
+        ("Sweldo 50 araw", &["ask"]),
+        ("5 araw", &["ask"]),
+        ("5 piraso", &["ask"]),
+        ("tatlong araw", &["count"]),
+        ("Sweldo tatlong araw", &["ask"]),
+        ("Sweldo tatlong washer 1,200", &["count", "1200"]),
+        ("GCash: 50 washer", &["ask"]),
+        ("Helper - 50 washer", &["ask"]),
+        ("- 20 sasakyan\n- 3 washer", &["count", "count"]),
+        ("3 washers, 2 helpers, sweldo 1,200", &["count", "count", "1200"]),
+        ("300 kilo", &["ask"]),
+        ("kalahating kilo", &["count"]),
+        ("Baboy 1/2 kilo, 150", &["count", "150"]),
+        ("isang softdrink 20", &["weak 1", "20"]),
+        ("Kaha 2,250 at 20 sasakyan", &["2250", "count"]),
+    ]);
+}
+
+#[test]
+fn an_amount_for_each_is_asked_with_its_count() {
+    assert_read(&[
+        ("3 kilo @ 250", &["count", "3 x 250 = 750"]),
+        ("3 pcs @ 50", &["count", "3 x 50 = 150"]),
+        ("Yelo 3 pcs @ 50", &["count", "3 x 50 = 150"]),
+        ("3 kilo x 250", &["count", "3 x 250 = 750"]),
+        ("3 kilo * 250", &["count", "3 x 250 = 750"]),
+        ("3pcs@50", &["count", "3 x 50 = 150"]),
+        ("3 kilo 250/kilo", &["count", "3 x 250 = 750"]),
+        ("5kg, 250/kilo", &["count", "5 x 250 = 1250"]),
+        ("3 washers 400 each", &["count", "3 x 400 = 1200"]),
+        ("3 washers, ₱400 each", &["count", "3 x 400 = 1200"]),
+        ("yelo @ 90", &["ask"]),
+        ("250/kilo", &["ask"]),
+        ("250 pesos/kilo", &["ask"]),
+        ("400/washer", &["ask"]),
+        ("500/araw", &["ask"]),
+        ("400/each", &["ask"]),
+        ("400 kada washer", &["ask"]),
+        ("1.5 kilo @ 200", &["count", "ask"]),
+        // "Each" belongs to the number before it.
+        ("400 each, sabon 250", &["ask", "250"]),
+    ]);
+}
+
+#[test]
+fn a_number_ends_after_a_glued_measure() {
+    assert_read(&[
+        ("Yelo 5kg 90", &["count", "90"]),
+        ("Coke 1.5L 75", &["count", "75"]),
+        ("90 5kg", &["90", "count"]),
+        ("1.5kg", &["count"]),
+        ("1/2kg", &["count"]),
+        ("250ml", &["count"]),
+        ("8:30 500", &["time", "500"]),
+        ("2027-01-18 500", &["date", "500"]),
+        ("5piraso", &["ask"]),
+    ]);
+}
+
+#[test]
+fn times_and_dates_in_every_common_form() {
+    assert_read(&[
+        ("8 p.m.", &["time"]),
+        ("8 a.m. yelo 90", &["time", "90"]),
+        ("January 18, 2027", &["date", "date"]),
+        ("January 18 2027", &["date"]),
+        ("January 18, 2027. Kaha 3,270", &["date", "date", "3270"]),
+        ("18 January 2027", &["date", "date"]),
+        ("June 18, 2027", &["date", "date"]),
+        ("18 ng Enero", &["date"]),
+        ("18 ng Enero, 2027", &["date", "date"]),
+        ("18 ng Mayo", &["ask"]),
+        ("Enero 18, 2,030 kaha", &["date", "2030"]),
+        // A year that a word follows can be an amount.
+        ("January 18, 2030 kaha", &["date", "ask"]),
+        ("2027", &["2027"]),
+        ("utang ni Jun 20, 90", &["ask", "90"]),
+    ]);
+}
+
+#[test]
+fn number_words_with_a_linker_or_a_short_joint() {
+    assert_read(&[
+        ("sandaang piso", &["100"]),
+        ("limandaang piso", &["500"]),
+        ("siyam na raang piso", &["900"]),
+        ("sandaang libo", &["100000"]),
+        ("limang daang libo", &["500000"]),
+        ("sandaa't limampu", &["150"]),
+        ("isang daa't limampu", &["150"]),
+        ("dalawang daa't pitumpu", &["270"]),
+        ("limandaa’t dalawampu", &["520"]),
+        ("trenta'y singko", &["35"]),
+        ("dies mil", &["10000"]),
+        ("siento singkwenta", &["150"]),
+        ("beinte singko", &["25"]),
+        ("mil sinkwenta", &["1050"]),
+        ("otsosientos", &["800"]),
+        ("dos sientos", &["200"]),
+        ("five grand", &["5000"]),
+        ("5 grand", &["5000"]),
+        ("Grand total 5,000", &["5000"]),
+        ("Sweldo 500 grand total 5,000", &["500", "5000"]),
+        ("five thousands", &["ask"]),
+        ("hundreds", &["ask"]),
+        ("2 billion", &["ask"]),
+        ("twelve hundred", &["1200"]),
+        ("ninety point fifty", &["ask"]),
+        ("90 point 50", &["ask"]),
+        ("twenty-twenty", &["ask"]),
+    ]);
+    for money in ["dolyar", "dollars", "euros", "yen", "pounds", "riyal", "dirham", "usd"] {
+        assert_eq!(readings(&format!("50 {money}")), ["ask"], "{money}");
+        assert_eq!(readings(&format!("limampung {money}")), ["ask"], "{money}");
+    }
+    assert_eq!(readings("usd 50, €50, 50€"), ["ask", "ask", "ask"]);
+}
+
+#[test]
+fn a_spelling_that_no_list_knows_never_changes_an_amount() {
+    assert_read(&[
+        ("isang libo limangraan", &["ask"]),
+        ("dalawang libo tatlunggdaan limampu", &["ask"]),
+        ("tatlong libo dalawang gaan at pitumpu", &["ask"]),
+        ("limangraan at limampu", &["ask"]),
+        ("one thousand fiive-hundred", &["ask"]),
+        ("two thousnad fifty", &["ask"]),
+        ("twenty-fve", &["ask"]),
+        ("sandaaan't limampu", &["ask"]),
+        ("limandaa't-xyz", &["ask"]),
+        // A name between two amounts is no part of a number.
+        ("Palengke isang libo sweldo limandaan", &["1000", "500"]),
+        ("benta tatlong libo renta limandaan", &["3000", "500"]),
+        // The limit: alone and without a word for money it is a word.
+        ("yelo limangraan", &[]),
+        ("isa-isa", &[]),
     ]);
 }
 

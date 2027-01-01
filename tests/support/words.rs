@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use app::actions::day_sum::{DRAWER, Drawer, Evening, NotPaid, OldDebt, PaidOut, Said};
-use app::words::numbers::{Cut, Number, NumberName, Reading, cut};
+use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, Reading, cut};
 use app::words::slip::{Answer, Blank, Checked, Lists, Person, Refused, check};
 use laravel::numeric::Decimal;
 use serde_json::{Value, json};
@@ -93,5 +93,26 @@ pub fn evening(morning: Option<Decimal>, blanks: impl IntoIterator<Item = (Blank
 fn name(person: Person) -> String {
     match person {
         Person::Known(name) | Person::New(name) => name,
+    }
+}
+
+/// How the numbers of a text are read, in short: "1500", "weak 1", "327 or 3.27", "3 x 500 = 1500", "ask", "count".
+pub fn readings(text: &str) -> Vec<String> {
+    let numbers = cut(text);
+    numbers.numbers().map(|number| in_short(&number.reading)).collect()
+}
+
+fn in_short(reading: &Reading) -> String {
+    let text = |amount: &Amount| amount.value().normalized().to_string();
+    match reading {
+        Reading::One(amount) => text(amount),
+        Reading::Choose([first, second]) => format!("{} or {}", text(first), text(second)),
+        Reading::Ask(Ask::Times { count, each, total }) => format!("{count} x {} = {}", text(each), text(total)),
+        Reading::Ask(Ask::Amount) => "ask".into(),
+        Reading::NotMoney(NotMoney::Time) => "time".into(),
+        Reading::NotMoney(NotMoney::Date) => "date".into(),
+        Reading::NotMoney(NotMoney::Percent) => "percent".into(),
+        Reading::NotMoney(NotMoney::Count) => "count".into(),
+        Reading::Weak(amount) => format!("weak {}", text(amount)),
     }
 }

@@ -953,13 +953,13 @@
       "kind": "correction",
       "shop": "carwash",
       "morning": "1000",
-      "sentence": "Closed. Drawer 2,150, sorry, 2,510. Soap 250. GCash 300.",
+      "sentence": "Closed. Drawer 2,150, I mean 2,510. Soap 250. GCash 300.",
       "answer": {
         "action": "day.close",
         "lines": [
           {"number": "n1", "goes_to": "taken_back"},
           {"number": "n2", "goes_to": "drawer_now"},
-          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a3"},
           {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
         ]
       },
