@@ -11,13 +11,13 @@ use crate::http::handlers::{
     migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
     migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
     migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
-    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
-    statement_extractions, statement_proof_pages, transactions, two_factor, two_factor_challenges, two_factor_setups,
-    webhooks, welcome, workspaces,
+    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback, shops,
+    statement_extractions, statement_proof_pages, today, transactions, two_factor, two_factor_challenges,
+    two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
-    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_quickbooks_migration,
-    require_verified_email, resolve_workspace,
+    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_person_of_page,
+    require_quickbooks_migration, require_verified_email, resolve_workspace,
 };
 
 /// Outside the web group, because a phone asks for it without cookies, and each such request would start a session.
@@ -149,13 +149,25 @@ pub fn routes(route: &mut Router) {
         .prefix("/w/{slug}")
         .middleware(normalize_machine_action_json)
         .middleware(Authenticate)
+        .middleware(require_person_of_page)
+        .middleware(resolve_workspace)
+        .middleware(enforce_json_content_contract)
+        .group(|route| {
+            route.post("/act", acts::store);
+            route.get("/today", today::show);
+            route.get("/shop", shops::show);
+        });
+
+    route
+        .prefix("/w/{slug}")
+        .middleware(normalize_machine_action_json)
+        .middleware(Authenticate)
         .middleware(resolve_workspace)
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/", workspaces::show);
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
-            route.post("/act", acts::store);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

@@ -17,7 +17,7 @@ use crate::http::handlers::auth::sha256_hex;
 use crate::http::handlers::workspaces::current_workspace;
 use crate::http::json::{is_inertia, saved, try_again_in, wants_inertia_or_html};
 use crate::mail::WorkspaceInvitationMailable;
-use crate::models::{User, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
+use crate::models::{GoesOut, User, Workspace, WorkspaceInvitation, WorkspacePolicy, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 const UNKNOWN_LINK: &str = "This invitation link doesn't work. If this workspace invited you more than once, use the \
@@ -95,6 +95,7 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateInvitationInput>)
 
     let invitee = email.clone();
     with_workspace_context(ws_id, Some(actor_user_id), actor_role, async move |_ctx| {
+        Workspace::assert_may_send(ws_id, GoesOut::Invitation).await?;
         ensure_can_be_invited(ws_id, &invitee, actor_role).await
     })
     .await?;

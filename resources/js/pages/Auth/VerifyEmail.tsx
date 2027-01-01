@@ -5,6 +5,7 @@ import { MailCheck, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
 import { useAuthFailure } from '@/hooks/useAuthFailure';
+import { signOut } from '@/lib/signOut';
 import type { SharedProps } from '@/types/books';
 
 const RESEND_WAIT_SECONDS = 60;
@@ -17,7 +18,7 @@ export interface VerifyEmailPageProps {
 
 export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPageProps) {
     const { mode, cycle } = useTheme();
-    const { workspaces } = usePage<SharedProps>().props;
+    const { auth, workspaces } = usePage<SharedProps>().props;
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendWait, setResendWait] = useState(codeSent ? RESEND_WAIT_SECONDS : 0);
     const { failure, failInPlace } = useAuthFailure();
@@ -172,14 +173,13 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                     ) : (
                         <>
                             Wrong address?{' '}
-                            <Link
-                                href="/logout"
-                                method="post"
-                                as="button"
+                            <button
+                                type="button"
+                                onClick={() => signOut(auth.user?.id)}
                                 className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
                             >
                                 Sign out
-                            </Link>{' '}
+                            </button>{' '}
                             and sign up again.
                         </>
                     )}

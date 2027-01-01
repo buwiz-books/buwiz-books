@@ -7,6 +7,7 @@ import { AppLayout } from '@/layouts/AppLayout';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES } from '@/lib/constants';
 import { countryOptions, startValuesForCountry } from '@/lib/country';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
+import { signOut } from '@/lib/signOut';
 import { workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -59,7 +60,7 @@ export default function WorkspaceCreate({
     defaultCurrency = 'PHP',
     defaultTimezone = 'Asia/Manila',
 }: WorkspaceCreateProps) {
-    const { workspace, workspaces, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
+    const { auth, workspace, workspaces, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
     const [slugTouched, setSlugTouched] = useState(false);
     const [currencyTouched, setCurrencyTouched] = useState(false);
     const [timezoneTouched, setTimezoneTouched] = useState(false);
@@ -72,6 +73,7 @@ export default function WorkspaceCreate({
         timezone: defaultTimezone,
         blank_for_migration: false,
         coa_preset: '',
+        is_practice: false,
     });
 
     const asksVat = form.data.country_code === 'PH' && !form.data.blank_for_migration;
@@ -142,14 +144,13 @@ export default function WorkspaceCreate({
                             Back to {workspaces[0].name}
                         </Link>
                     )}
-                    <Link
-                        href="/logout"
-                        method="post"
-                        as="button"
+                    <button
+                        type="button"
+                        onClick={() => signOut(auth.user?.id)}
                         className="mt-3 h-11 w-full rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                         Sign out
-                    </Link>
+                    </button>
                 </main>
             </div>
         );
@@ -427,6 +428,16 @@ export default function WorkspaceCreate({
                             </div>
                         </fieldset>
                     )}
+
+                    <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        <input
+                            type="checkbox"
+                            checked={form.data.is_practice}
+                            onChange={(e) => form.setData('is_practice', e.target.checked)}
+                            className="size-5 accent-[#2a9d8f]"
+                        />
+                        Only for practice. Nothing goes out.
+                    </label>
 
                     {form.data.functional_currency && (
                         <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-4 dark:border-emerald-900/50 dark:bg-emerald-950/30">

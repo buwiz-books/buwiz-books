@@ -102,6 +102,7 @@ impl Business {
         self.app
             .post(format!("/w/{}/act", self.slug))
             .acting_as(user)
+            .header("X-Books-Person", user.id.to_string())
             .json(body)
             .await
     }

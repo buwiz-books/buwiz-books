@@ -8,8 +8,8 @@ vi.mock('@inertiajs/react', async (original) => ({
     usePage: vi.fn(),
 }));
 
-function shown(role: string) {
-    const props = { workspace: { slug: 'acme', role } };
+function shown(role: string, is_practice = false) {
+    const props = { workspace: { slug: 'acme', role, is_practice } };
     vi.mocked(usePage).mockReturnValue({ props } as unknown as ReturnType<typeof usePage>);
     const html = renderToStaticMarkup(
         <>
@@ -30,4 +30,9 @@ it('leads only people who may change AI settings to them', () => {
             text: 'Ask an admin to set a default text model in AI settings. Notes are off.',
             links: 0,
         });
+});
+
+it.each(['owner', 'viewer'])('says in a practice business that there is no AI connection: %s', (role) => {
+    const only = 'This business is only for practice. Nothing goes out, so no AI connection can be added.';
+    expect(shown(role, true)).toEqual({ text: `${only} Notes are off. ${only}`, links: 0 });
 });

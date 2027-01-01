@@ -22,6 +22,7 @@ import {
     Users,
     Webhook,
 } from 'lucide-react';
+import { PracticeNote } from '@/components/PracticeLine';
 import { EndingTokensAndWebhooks, accessThatEnds, endsAnything, hasEnded } from '@/components/settings/AccessThatEnds';
 import { AiSettingsTab } from '@/components/settings/AiSettingsTab';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
@@ -49,6 +50,7 @@ import type {
     WorkspaceRole,
 } from '@/types/books';
 import { saveError } from '@/lib/saveError';
+import { useTexts } from '@/lib/texts';
 
 export type SettingsTab = 'general' | 'members' | 'mappings' | 'webhooks' | 'tokens' | 'ai';
 
@@ -119,6 +121,8 @@ export default function WorkspaceSettings({
 }: WorkspaceSettingsProps) {
     const { auth, workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
+    const { t } = useTexts();
+    const nothingGoesOut = <PracticeNote words={t('This business is only for practice. Nothing goes out.')} />;
     const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -888,7 +892,14 @@ export default function WorkspaceSettings({
                                         5 workspace roles: Owner, Admin, Accountant, Bookkeeper, and Viewer.
                                     </p>
                                 </div>
-                                {canManage && auth.user?.email_verified && (
+                                {canManage && workspace?.is_practice && (
+                                    <PracticeNote
+                                        words={t(
+                                            'This business is only for practice. Nothing goes out, so nobody can be invited.',
+                                        )}
+                                    />
+                                )}
+                                {canManage && !workspace?.is_practice && auth.user?.email_verified && (
                                     <button
                                         type="button"
                                         onClick={() => setInviteModalOpen(true)}
@@ -898,7 +909,7 @@ export default function WorkspaceSettings({
                                         Invite Member
                                     </button>
                                 )}
-                                {canManage && !auth.user?.email_verified && (
+                                {canManage && !workspace?.is_practice && !auth.user?.email_verified && (
                                     <Link
                                         href={`/verify-email?redirect=${encodeURIComponent(workspacePath(slug, '/settings?tab=members'))}`}
                                         className="flex h-9 items-center gap-2 rounded-xl bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#23867a]"
@@ -1170,7 +1181,8 @@ export default function WorkspaceSettings({
                                     Receive signed HTTP notifications when journals, reconciliations, or periods change.
                                 </p>
                             </div>
-                            {canManage && (
+                            {canManage && workspace?.is_practice && nothingGoesOut}
+                            {canManage && !workspace?.is_practice && (
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -1462,7 +1474,20 @@ export default function WorkspaceSettings({
                     </section>
                 )}
 
-                {activeTab === 'ai' && canManage && slug && <AiSettingsTab slug={slug} />}
+                {activeTab === 'ai' && canManage && slug && (
+                    <AiSettingsTab
+                        slug={slug}
+                        noNewConnection={
+                            workspace?.is_practice && (
+                                <PracticeNote
+                                    words={t(
+                                        'This business is only for practice. Nothing goes out, so no AI connection can be added.',
+                                    )}
+                                />
+                            )
+                        }
+                    />
+                )}
 
                 {activeTab === 'tokens' && canManage && (
                     <section className="space-y-4">
@@ -1526,21 +1551,30 @@ export default function WorkspaceSettings({
                                         <code className="font-mono">tax:read</code>). Owner &amp; Admin only.
                                     </p>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={() => setTokenModalOpen(true)}
-                                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-[#23867a]"
-                                >
-                                    <Plus className="h-3.5 w-3.5" />
-                                    New API Token
-                                </button>
+                                {workspace?.is_practice ? (
+                                    nothingGoesOut
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => setTokenModalOpen(true)}
+                                        className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#2a9d8f] px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-[#23867a]"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" />
+                                        New API Token
+                                    </button>
+                                )}
                             </div>
 
                             {tokenList.length === 0 ? (
                                 <div className="px-6 py-10 text-center text-xs text-slate-400">
-                                    No workspace API tokens created yet. Create a{' '}
-                                    <code className="font-mono">tax:read</code> token to connect{' '}
-                                    <code className="font-mono">buwiz-forms</code>.
+                                    No workspace API tokens created yet.
+                                    {!workspace?.is_practice && (
+                                        <>
+                                            {' '}
+                                            Create a <code className="font-mono">tax:read</code> token to connect{' '}
+                                            <code className="font-mono">buwiz-forms</code>.
+                                        </>
+                                    )}
                                 </div>
                             ) : (
                                 <div className="divide-y divide-slate-100 dark:divide-slate-800">

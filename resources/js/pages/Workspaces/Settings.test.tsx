@@ -5,6 +5,7 @@ import type { WebhookDeliveryItem, WebhookEndpointItem, WorkspaceApiTokenItem } 
 import WorkspaceSettings from './Settings';
 
 const showToast = vi.hoisted(() => vi.fn());
+const business = vi.hoisted(() => ({ is_practice: false }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -15,11 +16,23 @@ vi.mock('@inertiajs/react', () => ({
     Link: 'a',
     router: { reload: vi.fn() },
     usePage: () => ({
-        props: { workspace: { slug: 'acme', role: 'owner', functional_currency: 'PHP', timezone: 'Asia/Manila' } },
+        props: {
+            auth: { user: { id: 1, email_verified: true } },
+            workspace: {
+                slug: 'acme',
+                role: 'owner',
+                functional_currency: 'PHP',
+                timezone: 'Asia/Manila',
+                is_practice: business.is_practice,
+            },
+        },
     }),
     useForm: (data: object) => ({ data, setData: vi.fn(), errors: {}, processing: false }),
 }));
 vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/settings/AiSettingsTab', () => ({
+    AiSettingsTab: ({ noNewConnection }: { noNewConnection?: ReactNode }) => noNewConnection || 'Add connection',
+}));
 vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
 vi.mock('@/components/ui/Modal', () => ({
     Modal: ({ open, children, footer }: { open: boolean; children: ReactNode; footer?: ReactNode }) =>
@@ -126,6 +139,39 @@ it.each(actions)("%s: shows the server's reason, or only this when there is none
     expect(await shown()).toBe(general);
     fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     expect(await shown()).toBe(general);
+});
+
+it.each([true, false])('a practice business says why no AI connection can be added: %s', (isPractice) => {
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab="ai" countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('Nothing goes out, so no AI connection can be added.')).toBe(isPractice);
+    expect(text.includes('Add connection')).toBe(!isPractice);
+});
+
+it.each([
+    ['webhooks', 'Add Endpoint', true],
+    ['webhooks', 'Add Endpoint', false],
+    ['tokens', 'New API Token', true],
+    ['tokens', 'New API Token', false],
+] as const)('a practice business says why it has no button: %s, %s, %s', (tab, button, isPractice) => {
+    fetch.mockResolvedValueOnce(Response.json({ api_tokens: [] }));
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab={tab} countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('This business is only for practice. Nothing goes out.')).toBe(isPractice);
+    expect(text.includes(button)).toBe(!isPractice);
+    if (tab !== 'tokens') return;
+    expect(text).toContain('No workspace API tokens created yet.');
+    expect(text.includes('token to connect')).toBe(!isPractice);
+});
+
+it.each([true, false])('a practice business says why nobody can be invited: %s', (isPractice) => {
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab="members" countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('Nothing goes out, so nobody can be invited.')).toBe(isPractice);
+    expect(text.includes('Invite Member')).toBe(!isPractice);
 });
 
 it('says when a waiting delivery is tried again', () => {

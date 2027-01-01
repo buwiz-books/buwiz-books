@@ -1,9 +1,24 @@
 import type { ReactNode } from 'react';
 import { Link, usePage } from '@inertiajs/react';
+import { useTexts } from '@/lib/texts';
 import { canManageWorkspace, workspacePath, type SharedProps } from '@/types/books';
 
 interface NoticeProps {
     onOpen?: () => void;
+}
+
+/** Nobody can add a connection to a practice business, so there is nothing to choose or to ask for. */
+function OnlyForPractice() {
+    const { t, locale } = useTexts();
+    return (
+        <span lang={locale}>
+            {t('This business is only for practice. Nothing goes out, so no AI connection can be added.')}
+        </span>
+    );
+}
+
+function useIsPractice() {
+    return usePage<SharedProps>().props.workspace?.is_practice;
 }
 
 /** The slug of the workspace when this person may change its AI settings. */
@@ -26,6 +41,7 @@ function SettingsLink({ slug, onOpen, children }: NoticeProps & { slug: string; 
 
 export function AiModelMissing({ model = 'text', onOpen }: NoticeProps & { model?: 'text' | 'vision' }) {
     const slug = useManagedWorkspace();
+    if (useIsPractice()) return <OnlyForPractice />;
     if (!slug) return <>Ask an admin to set a default {model} model in AI settings.</>;
     return (
         <>
@@ -40,6 +56,12 @@ export function AiModelMissing({ model = 'text', onOpen }: NoticeProps & { model
 
 export function AiTurnedOff({ children, onOpen }: NoticeProps & { children: ReactNode }) {
     const slug = useManagedWorkspace();
+    if (useIsPractice())
+        return (
+            <>
+                {children} <OnlyForPractice />
+            </>
+        );
     return (
         <>
             {children}

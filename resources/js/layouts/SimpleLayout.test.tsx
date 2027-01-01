@@ -4,16 +4,34 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { SimpleLayout } from './SimpleLayout';
 
-const page = vi.hoisted(() => ({ props: { locale: 'fil', locale_chosen: true, workspace: null, workspaces: [] } }));
+const page = vi.hoisted(() => ({
+    url: '/w/carinderia/today?from=phone#top',
+    patch: vi.fn<(url: string, data: object) => void>(),
+    props: { locale: 'fil', locale_chosen: true, workspace: null, workspaces: [] },
+}));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
     ...(await import('@/components/reconciliations/testMount')).testHooks,
 }));
-vi.mock('@inertiajs/react', () => ({ Head: 'div', Link: 'a', router: {}, usePage: () => page }));
+vi.mock('@inertiajs/react', () => ({ Head: 'div', Link: 'a', router: { patch: page.patch }, usePage: () => page }));
 vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => true }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    page.props.locale_chosen = true;
+    vi.unstubAllGlobals();
+});
+
+it('the question for the language sends the page that the person is on', () => {
+    vi.stubGlobal('document', { documentElement: { lang: 'en' } });
+    page.props.locale_chosen = false;
+    const view = mount(<SimpleLayout title="Today">x</SimpleLayout>);
+    view.click('Tagalog');
+    expect(page.patch.mock.calls[0].slice(0, 2)).toEqual([
+        '/account/language',
+        { locale: 'fil', back: '/w/carinderia/today?from=phone' },
+    ]);
+});
 
 it('gives the page the language of the person, and the next page English again', () => {
     const documentElement = { lang: 'en' };

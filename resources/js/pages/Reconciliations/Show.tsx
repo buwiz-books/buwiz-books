@@ -1355,7 +1355,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                     {/* STEP 1: Statement */}
                     {step === 1 && (
                         <div className="grid grid-cols-1 overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-2xs xl:grid-cols-[minmax(0,1fr)_320px] 2xl:grid-cols-[minmax(0,1fr)_360px] dark:border-slate-800 dark:bg-slate-900">
-                            <div className="h-[72vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-14rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
+                            <div className="h-[72vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-var(--above-page)-10.5rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
                                 <ReconciliationDocumentViewer
                                     imageUrl={reconciliation.statement_preview_image_url ?? null}
                                     imageUrls={reconciliation.statement_page_image_urls}
@@ -1377,7 +1377,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                     onOpenImportCsv={() => setImportOpen(true)}
                                 />
                             </div>
-                            <div className="min-w-0 xl:h-[calc(100dvh-14rem)] xl:min-h-[540px]">
+                            <div className="min-w-0 xl:h-[calc(100dvh-var(--above-page)-10.5rem)] xl:min-h-[540px]">
                                 <ReconciliationStatementDetailsPanel
                                     reconciliation={reconciliation}
                                     currency={currency}
@@ -1431,7 +1431,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                             >
                                 {/* Left Column: Bank Statement Snapshot Viewer */}
                                 {showLeftPanel && (
-                                    <div className="h-[70vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-16rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
+                                    <div className="h-[70vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-var(--above-page)-12.5rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
                                         <ReconciliationDocumentViewer
                                             imageUrl={reconciliation.statement_preview_image_url ?? null}
                                             imageUrls={reconciliation.statement_page_image_urls}
@@ -1465,7 +1465,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
                                 )}
 
                                 {/* Center Column: Journal Entries (or CSV fallback) */}
-                                <div className="h-[70vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-16rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
+                                <div className="h-[70vh] min-w-0 border-b border-slate-200 xl:h-[calc(100dvh-var(--above-page)-12.5rem)] xl:min-h-[540px] xl:border-r xl:border-b-0 dark:border-slate-800">
                                     {hasStatementSnapshot ? (
                                         <div className="flex h-full min-h-0 flex-col">
                                             <div className="min-h-0 flex-1">
@@ -1611,7 +1611,7 @@ export default function ReconciliationsShow({ reconciliation, comments = [] }: R
 
                                 {/* Right Column: Confirm Match Inspector */}
                                 {showRightPanel && (
-                                    <div className="min-w-0 xl:h-[calc(100dvh-16rem)] xl:min-h-[540px]">
+                                    <div className="min-w-0 xl:h-[calc(100dvh-var(--above-page)-12.5rem)] xl:min-h-[540px]">
                                         <ReconciliationMatchPanel
                                             reconciliation={reconciliation}
                                             currency={currency}

@@ -1,0 +1,151 @@
+import { useRef, type ReactNode } from 'react';
+import { Link, usePage } from '@inertiajs/react';
+import type { Card } from '@/lib/act';
+import { useTexts } from '@/lib/texts';
+import type { Question, Says } from '@/types/act';
+
+export const BIG_BUTTON =
+    'flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-lg font-bold text-white hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60';
+export const QUIET_BUTTON =
+    'flex min-h-12 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:opacity-60 aria-disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800';
+
+const focus = (element: HTMLElement | null) => element?.focus();
+
+/** A question on the card. It takes the focus, so the keyboard and the screen reader go on from here. */
+export function Asked({ words, children }: { words: string; children: ReactNode }) {
+    return (
+        <div
+            ref={focus}
+            tabIndex={-1}
+            role="alertdialog"
+            aria-label={words}
+            className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 focus:outline-none dark:border-amber-800 dark:bg-amber-950/40"
+        >
+            <p className="text-base font-semibold text-amber-950 dark:text-amber-100">{words}</p>
+            {children}
+        </div>
+    );
+}
+
+/** Gives the focus to the button that comes back when the person closes a question. */
+export function useFocusBack() {
+    const isClosed = useRef(false);
+    return {
+        close: () => {
+            isClosed.current = true;
+        },
+        button: (element: HTMLButtonElement | null) => {
+            if (!element || !isClosed.current) return;
+            isClosed.current = false;
+            element.focus();
+        },
+    };
+}
+
+export function QuestionCard({
+    card,
+    question,
+    again,
+    onNo,
+}: {
+    card: Card;
+    question: Question;
+    /** The word of the action, for the button that repeats it. */
+    again: string;
+    onNo: () => void;
+}) {
+    const { t, said } = useTexts();
+    const yes = () => {
+        switch (question.question) {
+            case 'another_one':
+                return t('Yes, another one');
+            case 'closed_month':
+                return t('Write it today');
+            case 'look_again':
+                return again;
+        }
+    };
+    return (
+        <Asked words={said(question.words)}>
+            <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
+                {yes()}
+            </button>
+            <button type="button" onClick={onNo} className={QUIET_BUTTON}>
+                {t('No')}
+            </button>
+        </Asked>
+    );
+}
+
+function Line({ words }: { words: string }) {
+    return (
+        <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
+            {words}
+        </p>
+    );
+}
+
+/** One line about the last answer. The blanks and the questions speak for themselves. */
+export function Note({
+    says,
+    isLocked = false,
+    isKept = false,
+    isUndo = false,
+}: {
+    says: Says | null;
+    isLocked?: boolean;
+    /** Whether the tab or the phone really holds the numbers. */
+    isKept?: boolean;
+    /** An Undo has no numbers of its own. */
+    isUndo?: boolean;
+}) {
+    const { t, said } = useTexts();
+    const { url } = usePage();
+    const words = () => {
+        switch (says?.kind) {
+            case undefined:
+            case 'question':
+            case 'saved':
+                return null;
+            case 'check':
+                return t('Is this right? Press again.');
+            case 'needs_blank':
+                return t('Something is missing.');
+            case 'refused':
+                return said(says.why);
+            case 'changed':
+                return t('This shop was changed. Load it again.');
+            case 'no_answer':
+                if (isUndo) return t('No answer yet. Press Undo again.');
+                if (isLocked) return t('No answer yet. Save again.');
+                return isKept
+                    ? t('No answer yet. Your numbers are kept. Press again.')
+                    : t('No answer yet. Try again.');
+            case 'signed_out':
+                return isKept ? t('You are signed out. Your numbers are kept.') : t('You are signed out.');
+            case 'stopped':
+                return says.why ? said(says.why) : t('Not saved. Reload the page and try again.');
+        }
+    };
+    const line = words();
+    return (
+        <div role="status">
+            {line && <Line words={line} />}
+            {says?.kind === 'signed_out' && (
+                <Link href={url} className={`${QUIET_BUTTON} mt-3`}>
+                    {t('Sign in')}
+                </Link>
+            )}
+        </div>
+    );
+}
+
+export function NotLoaded({ failure, isKept = false }: { failure: 'none' | 'signed_out'; isKept?: boolean }) {
+    const { t } = useTexts();
+    if (failure === 'signed_out') return <Note says={{ kind: 'signed_out' }} isKept={isKept} />;
+    return (
+        <div role="status">
+            <Line words={t('No answer yet. Try again.')} />
+        </div>
+    );
+}

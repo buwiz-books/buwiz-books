@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react';
+import { usePage } from '@inertiajs/react';
 import { AppSidebar } from '@/components/AppSidebar';
+import { PracticeLine } from '@/components/PracticeLine';
 import { AppErrorBoundary } from '@/components/error/AppErrorBoundary';
+import type { SharedProps } from '@/types/books';
 
 export interface AppLayoutProps {
     children: ReactNode;
@@ -9,10 +12,14 @@ export interface AppLayoutProps {
 }
 
 export function AppLayout({ children }: AppLayoutProps) {
+    const { workspace } = usePage<SharedProps>().props;
+    // A page that fills the screen leaves room for the bar, and for the one line of a practice business (2rem).
+    const abovePage = workspace?.is_practice ? '[--above-page:5.5rem]' : '[--above-page:3.5rem]';
     return (
         <div className="app-page-bg grid min-h-screen grid-cols-[minmax(0,1fr)] grid-rows-[3.5rem_1fr] lg:grid-cols-[auto_minmax(0,1fr)]">
             <AppSidebar />
-            <main className="min-w-0 flex-1">
+            <main className={`min-w-0 flex-1 ${abovePage}`}>
+                <PracticeLine />
                 <AppErrorBoundary contextLabel="Workspace">{children}</AppErrorBoundary>
             </main>
         </div>

@@ -1,12 +1,13 @@
 import type { ComponentType } from 'react';
-import { Link, router, usePage } from '@inertiajs/react';
-import { BookOpen, Languages, LogOut, Smartphone } from 'lucide-react';
+import { Link, usePage } from '@inertiajs/react';
+import { BookOpen, CalendarDays, Languages, LogOut, Smartphone } from 'lucide-react';
 import { useIsTouch } from '@/hooks/useBreakpoint';
+import { signOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 const LINE =
-    'flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-base font-medium text-slate-700 transition-colors hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800';
+    'flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-base font-medium text-slate-700 transition-colors hover:bg-slate-200/70 aria-[current=page]:bg-slate-200/70 aria-[current=page]:font-bold dark:text-slate-200 dark:hover:bg-slate-800 dark:aria-[current=page]:bg-slate-800';
 
 interface MenuLine {
     href: string;
@@ -15,13 +16,15 @@ interface MenuLine {
 }
 
 export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
-    const { workspace, workspaces, last_workspace_id: lastId } = usePage<SharedProps>().props;
+    const { props, url } = usePage<SharedProps>();
+    const { workspace, workspaces, last_workspace_id: lastId } = props;
     const { t } = useTexts();
     const isPhone = useIsTouch();
     const books = workspace ?? workspaces.find(({ id }) => id === lastId) ?? workspaces[0];
     const bookkeeper = t('For the bookkeeper');
 
     const lines: MenuLine[] = [
+        ...(books ? [{ href: workspacePath(books.slug, '/today'), label: t('Today'), icon: CalendarDays }] : []),
         { href: '/account#language', label: t('Language'), icon: Languages },
         ...(isPhone ? [{ href: '/account#phone', label: t('This phone'), icon: Smartphone }] : []),
         ...(books
@@ -40,14 +43,19 @@ export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
             <ul className="space-y-1">
                 {lines.map(({ href, label, icon: Icon }) => (
                     <li key={href}>
-                        <Link href={href} onClick={onNavigate} className={LINE}>
+                        <Link
+                            href={href}
+                            onClick={onNavigate}
+                            aria-current={url.split(/[?#]/)[0] === href ? 'page' : undefined}
+                            className={LINE}
+                        >
                             <Icon className="h-5 w-5 shrink-0" />
                             {label}
                         </Link>
                     </li>
                 ))}
                 <li>
-                    <button type="button" onClick={() => router.post('/logout')} className={LINE}>
+                    <button type="button" onClick={() => signOut(props.auth.user?.id)} className={LINE}>
                         <LogOut className="h-5 w-5 shrink-0" />
                         {t('Sign out')}
                     </button>

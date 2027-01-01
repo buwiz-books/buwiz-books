@@ -635,11 +635,23 @@ pub async fn show(
         let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
             let journal = JournalService::get_journal(ws_id, id).await?;
             let saved_by_card = JournalService::is_door_entry(ws_id, id).await?;
+            let receipt_id: Option<Uuid> =
+                db::query!("SELECT receipt_id FROM entry_sources WHERE workspace_id = {ws_id} AND journal_id = {id}")
+                    .scalar()
+                    .await?;
             let (accounts, parties, tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
-            Ok((journal, saved_by_card, accounts, parties, tax_codes, dimensions))
+            Ok((
+                journal,
+                saved_by_card,
+                receipt_id,
+                accounts,
+                parties,
+                tax_codes,
+                dimensions,
+            ))
         })
         .await;
-        let (journal, saved_by_card, accounts, parties, tax_codes, dimensions) = map_domain_err(res)?;
+        let (journal, saved_by_card, receipt_id, accounts, parties, tax_codes, dimensions) = map_domain_err(res)?;
         let accounts_by_id: HashMap<Uuid, &Account> = accounts.iter().map(|a| (a.id, a)).collect();
         let parties_by_id: HashMap<Uuid, &Party> = parties.iter().map(|p| (p.id, p)).collect();
         let tax_codes_by_id: HashMap<Uuid, &TaxCode> = tax_codes.iter().map(|t| (t.id, t)).collect();
@@ -661,6 +673,7 @@ pub async fn show(
                     realtime => rt_prop,
                     entry => entry,
                     savedByCard => saved_by_card,
+                    receiptId => receipt_id,
                     accounts => accounts,
                     parties => parties,
                     taxCodes => tax_codes,

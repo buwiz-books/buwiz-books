@@ -122,7 +122,7 @@ function Card({
     children,
 }: {
     title: string;
-    description: ReactNode;
+    description?: ReactNode;
     action?: ReactNode;
     children: ReactNode;
 }) {
@@ -131,7 +131,7 @@ function Card({
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-slate-800">
                 <div>
                     <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{title}</h2>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</p>
+                    {description && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{description}</p>}
                 </div>
                 {action}
             </div>
@@ -223,7 +223,13 @@ function modelFormFrom(model: AiModelItem): ModelForm {
     };
 }
 
-export function AiSettingsTab({ slug }: { slug: string }) {
+interface AiSettingsTabProps {
+    slug: string;
+    /** Says why no connection can be added, in place of the button. */
+    noNewConnection?: ReactNode;
+}
+
+export function AiSettingsTab({ slug, noNewConnection }: AiSettingsTabProps) {
     const { showToast } = useToast();
     const [settings, setSettings] = useState<AiSettingsPayload | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -453,20 +459,22 @@ export function AiSettingsTab({ slug }: { slug: string }) {
 
     return (
         <section className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
-                <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
-                    <Sparkles className="h-3.5 w-3.5 text-[#2a9d8f]" /> AI is optional and only ever suggests.
-                </p>
-                <p className="mt-1">
-                    Connect your own provider keys, pick the models you trust for each job, and AI features turn on once
-                    a default model is set. People still review and post every entry. Keys are encrypted and never shown
-                    again.
-                </p>
-                <p className="mt-1 font-medium text-slate-700 dark:text-slate-200">
-                    When AI runs, the data for that job is sent to the provider you choose here, including statement
-                    images and transaction descriptions. That provider&apos;s data terms apply.
-                </p>
-            </div>
+            {!noNewConnection && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+                    <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                        <Sparkles className="h-3.5 w-3.5 text-[#2a9d8f]" /> AI is optional and only ever suggests.
+                    </p>
+                    <p className="mt-1">
+                        Connect your own provider keys, pick the models you trust for each job, and AI features turn on
+                        once a default model is set. People still review and post every entry. Keys are encrypted and
+                        never shown again.
+                    </p>
+                    <p className="mt-1 font-medium text-slate-700 dark:text-slate-200">
+                        When AI runs, the data for that job is sent to the provider you choose here, including statement
+                        images and transaction descriptions. That provider&apos;s data terms apply.
+                    </p>
+                </div>
+            )}
 
             <SwitchesCard switches={settings.switches} flipping={flipping} onFlip={flipSwitch} />
 
@@ -474,17 +482,19 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 title="Provider connections"
                 description="Anthropic, OpenAI, Google Gemini, or any server that speaks the OpenAI API."
                 action={
-                    <button
-                        type="button"
-                        className={PRIMARY}
-                        onClick={() => {
-                            setFormError(null);
-                            setEditingConnection(null);
-                            setConnectionForm(EMPTY_CONNECTION);
-                        }}
-                    >
-                        <Plus className="h-3.5 w-3.5" /> Add connection
-                    </button>
+                    noNewConnection || (
+                        <button
+                            type="button"
+                            className={PRIMARY}
+                            onClick={() => {
+                                setFormError(null);
+                                setEditingConnection(null);
+                                setConnectionForm(EMPTY_CONNECTION);
+                            }}
+                        >
+                            <Plus className="h-3.5 w-3.5" /> Add connection
+                        </button>
+                    )
                 }
             >
                 {settings.connections.length === 0 ? (
@@ -579,9 +589,15 @@ export function AiSettingsTab({ slug }: { slug: string }) {
 
             <Card
                 title="Models"
-                description="Tick what each model can do. Only ticked models are offered for that job; verify runs a small paid check call."
+                description={
+                    noNewConnection
+                        ? undefined
+                        : 'Tick what each model can do. Only ticked models are offered for that job; verify runs a small paid check call.'
+                }
             >
-                {settings.models.length === 0 ? (
+                {settings.models.length === 0 && noNewConnection ? (
+                    <div className="px-6 py-4">{noNewConnection}</div>
+                ) : settings.models.length === 0 ? (
                     <p className="px-6 py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                         Test a connection to pick from its models, or add a model ID by hand.
                     </p>

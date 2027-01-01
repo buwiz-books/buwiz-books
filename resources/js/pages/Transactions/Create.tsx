@@ -30,6 +30,7 @@ import { TransferForm } from '@/components/transactions/TransferForm';
 import { useToast } from '@/components/ui/Toast';
 import { AppLayout } from '@/layouts/AppLayout';
 import { getCurrencyMeta, parseDecimalInput } from '@/lib/money';
+import { randomKey } from '@/lib/randomKey';
 import {
     canDraftJournals,
     canPostJournals,
@@ -123,8 +124,7 @@ export default function TransactionsCreate({
     const [description, setDescription] = useState(() => urlPrefill?.description ?? '');
     const [currencyCode, setCurrencyCode] = useState(initialCurrency);
     const [exchangeRate, setExchangeRate] = useState(() => (initialCurrency === functionalCurrency ? '1' : ''));
-    // crypto.randomUUID is missing on plain http, where a self-hosted workspace can run.
-    const [entryKey] = useState(() => `entry-${crypto.getRandomValues(new Uint32Array(4)).join('-')}`);
+    const [entryKey] = useState(() => `entry-${randomKey()}`);
     const [isSubmitting, setIsSubmitting] = useState(false);
 
     const currencyOptions = useMemo(() => {

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::jobs::{DeliverWebhookJob, ProcessInboundWebhookJob};
 use crate::lock_order::lock_workspace_no_key_update;
-use crate::models::{WebhookDelivery, WebhookEndpoint, WorkspaceRole};
+use crate::models::{GoesOut, WebhookDelivery, WebhookEndpoint, Workspace, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 pub const DEFAULT_REPLAY_WINDOW_SECS: i64 = 300;
@@ -245,6 +245,7 @@ impl WebhookService {
         actor_user_id: i64,
         input: CreateWebhookEndpointInput,
     ) -> laravel::Result<CreatedWebhookEndpoint> {
+        Workspace::assert_may_send(workspace_id, GoesOut::Connection).await?;
         let parsed = validate_webhook_url(&input.url, false)?;
         let events = validate_events(&input.events)?;
         let events_csv = events.join(",");
@@ -712,6 +713,7 @@ impl WorkspaceApiTokenService {
         scopes: Vec<String>,
         lifetime: ApiTokenLifetime,
     ) -> laravel::Result<CreatedWorkspaceApiToken> {
+        Workspace::assert_may_send(workspace_id, GoesOut::Connection).await?;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err(laravel::Error::msg("API token name cannot be empty"));

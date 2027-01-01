@@ -54,6 +54,20 @@ pub(super) fn shop_today(timezone: &str, shop: &Shop) -> Date {
     }
 }
 
+/// What `shop_today` is now, and the seconds until it changes, rounded up.
+pub(crate) fn shop_today_and_its_end(timezone: &str, shop: &Shop) -> (Date, u64) {
+    let today = shop_today(timezone, shop);
+    let tomorrow = today.tomorrow().expect("a day follows the day of a clock");
+    let end = tomorrow.to_datetime(shop.day_ends_at);
+    // The same time zone as for `shop_today`.
+    let end = end
+        .in_tz(timezone.trim())
+        .or_else(|_| end.in_tz("UTC"))
+        .expect("UTC is a time zone");
+    let left = end.timestamp().as_millisecond() - laravel::now().timestamp().as_millisecond();
+    (today, left.max(0).unsigned_abs().div_ceil(1000))
+}
+
 /// Decided: a drawer moves only after the last saved day that counted it, because each such day stands on what was in it
 /// before. The price is that a forgotten cost takes the days back first. Other places are not in that count.
 pub(super) async fn assert_drawer_is_open(

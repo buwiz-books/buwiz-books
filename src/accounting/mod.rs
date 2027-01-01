@@ -79,6 +79,6 @@ pub use reconciliation_smart::{
 pub use reports::{
     BalanceSheetReport, CanonicalSubtype, CashFlowReport, CashFlowSection, GeneralLedgerReport, ProfitAndLossReport,
     ReportService, TaxExportService, TaxSummaryReport, TrialBalanceReport, classify_cash_flow_section,
-    date_in_timezone, is_cash_account, is_valid_timezone, mtd_range_in_timezone,
+    date_in_timezone, is_cash_account, is_valid_timezone, mtd_range_in_timezone, seconds_until_next_date,
 };
 pub use sequences::NumberSequenceService;
