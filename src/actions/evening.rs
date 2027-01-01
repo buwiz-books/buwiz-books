@@ -447,6 +447,11 @@ impl LineAccount {
         }
     }
 
+    /// Nothing for an account that is not made yet.
+    pub fn id(&self) -> Option<Uuid> {
+        self.account().map(|account| account.id)
+    }
+
     /// An account that every list of accounts or the shop has.
     pub async fn mapped(workspace_id: Uuid, source_key: &str) -> laravel::Result<Self> {
         let account = CategoryMappingService::find_account(workspace_id, source_key).await?;

@@ -122,9 +122,7 @@ pub(crate) async fn show(
     for Part { name, lines } in parts {
         let mut standing: Vec<&StandingLine> = standing.iter().filter(|line| line.part == name).collect();
         let wanted = net(lines);
-        let shown = net(standing.iter().map(|line| line.line()));
-        let same_lines = wanted.len() == shown.len() && wanted.iter().all(|line| shown.contains(line));
-        if same_lines && standing.iter().all(|line| line.counts_on() == record.day) {
+        if is_shown(&wanted, &standing, record.day) {
             continue;
         }
 
@@ -193,6 +191,34 @@ pub(crate) async fn show(
         .await?;
     }
     Ok(posted.into_iter().map(|(journal_id, ..)| journal_id).collect())
+}
+
+/// Whether these lines of a part stand already and count on this day.
+fn is_shown(wanted: &[DoorLine], standing: &[&StandingLine], day: Date) -> bool {
+    let shown = net(standing.iter().map(|line| line.line()));
+    wanted.len() == shown.len()
+        && wanted.iter().all(|line| shown.contains(line))
+        && standing.iter().all(|line| line.counts_on() == day)
+}
+
+/// Whether `show` with these lines as the only part of the record posts nothing. It only reads.
+pub(crate) async fn shows_already(
+    workspace_id: Uuid,
+    record: &Record<'_>,
+    lines: Vec<DoorLine>,
+) -> laravel::Result<bool> {
+    let standing = read_standing_lines(workspace_id, record).await?;
+    Ok(is_shown(&net(lines), &standing.iter().collect::<Vec<_>>(), record.day))
+}
+
+/// Locks what stands for all these records, in the order of the entries, before the first of them is taken back.
+pub(crate) async fn hold_entries(workspace_id: Uuid, records: &[Record<'_>]) -> laravel::Result<()> {
+    let mut journal_ids = Vec::new();
+    for record in records {
+        let standing = read_standing_lines(workspace_id, record).await?;
+        journal_ids.extend(standing.iter().map(|line| line.journal_id));
+    }
+    JournalService::lock_journals(workspace_id, &journal_ids).await
 }
 
 /// The entry date and the tax day that `show` gives a new entry on `day`. It only reads.

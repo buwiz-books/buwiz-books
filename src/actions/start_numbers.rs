@@ -184,7 +184,9 @@ impl Work for StartNumbers {
             return Err(laravel::Error::msg("This day is too long ago. Check the year."));
         }
         let old = Start::of(workspace_id, shop.id).await?;
-        let closed_month = self.closed_month(workspace_id, old.as_ref()).await?;
+        if old.is_none() {
+            self.closed_month(workspace_id, None).await?;
+        }
 
         let mut not_known_yet = Vec::new();
         let mut places = Vec::new();
@@ -252,10 +254,39 @@ impl Work for StartNumbers {
         let owed_by = owed_at_the_start(workspace_id, shop.id).await?;
         assert_nobody_paid_too_much(workspace_id, &owed_by, Without::StartOf(shop.id), &owed).await?;
 
+        let record = record(shop.id, self.first_day, "");
+        let is_written = match &old {
+            Some(old) if old.first_day == self.first_day => {
+                let wanted = lines.iter().map(|(account, person, amount)| {
+                    Some(DoorLine {
+                        account_id: account.id()?,
+                        party_id: person.as_ref().map(|person| person.id),
+                        tax_code_id: None,
+                        location_id: Some(shop.dimension_id),
+                        amount: amount.clone(),
+                    })
+                });
+                match wanted.collect() {
+                    Some(wanted) => books::shows_already(workspace_id, &record, wanted).await?,
+                    None => false,
+                }
+            }
+            Some(_) | None => false,
+        };
+        let (closed_month, takes_back) = if is_written {
+            (None, Vec::new())
+        } else {
+            (
+                self.closed_month(workspace_id, old.as_ref()).await?,
+                books::take_back_lines(workspace_id, &record).await?,
+            )
+        };
+
         let last = last_receipt(workspace_id, shop.id).await?;
         Ok(StartPlan {
             first_day: self.first_day,
-            takes_back: books::take_back_lines(workspace_id, &record(shop.id, self.first_day, "")).await?,
+            is_written,
+            takes_back,
             next_version: last.as_ref().map_or(1, |(_, version, _)| version + 1),
             before: last
                 .filter(|(action, ..)| action == "start.numbers")
@@ -509,6 +540,8 @@ pub(crate) struct StartPlan {
     currency: String,
     closed_month: Option<String>,
     next_version: i32,
+    /// The books show these first numbers already, so the save posts nothing.
+    is_written: bool,
     /// The first numbers that this change replaces.
     before: Option<Value>,
     takes_back: Vec<TakeBackLine>,
@@ -603,8 +636,8 @@ async fn set_state(workspace_id: Uuid, shop_id: Uuid, state: &str) -> laravel::R
 
 impl Plan for StartPlan {
     fn shown(&self) -> Value {
-        let lines: Vec<Value> = self
-            .lines
+        let new_lines = if self.is_written { &[][..] } else { &self.lines };
+        let lines: Vec<Value> = new_lines
             .iter()
             .map(|(account, person, amount)| account.shown("start", person.as_ref(), amount))
             .collect();

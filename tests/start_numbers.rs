@@ -200,9 +200,26 @@ async fn changing_a_start_number_takes_back_and_posts_again(app: Application) ->
     assert_eq!(rows_in_state(&jen, "counted").await?, [4, 3, 1]);
     jen.assert_lines_stay(&journal).await?;
 
-    // The same numbers again post nothing.
-    let answer = jen.press("start.numbers", "start-key-3", changed, json!({})).await?;
-    assert_eq!(answer["receipt"]["records"][0]["entries"], 0, "{answer}");
+    // The same numbers again post nothing, and nobody is asked about closed books.
+    for (key, closed_until) in [
+        ("start-key-3", "2026-12-31"),
+        ("start-key-4", "2027-01-18"),
+        ("start-key-5", "2027-01-20"),
+    ] {
+        jen.closed_until(closed_until).await?;
+        let body = json!({
+            "action": "start.numbers", "version": 1, "repeat_key": key, "save": false, "blanks": changed,
+        });
+        let look = jen.knock(&jen.owner, body).await.json();
+        assert_eq!(look["answer"], "ready", "{look}");
+        assert_eq!(
+            (&look["lines"], &look["takes_back"]),
+            (&json!([]), &json!([])),
+            "{look}"
+        );
+        let answer = jen.press("start.numbers", key, changed.clone(), json!({})).await?;
+        assert_eq!(answer["receipt"]["records"][0]["entries"], 0, "{answer}");
+    }
     Ok(())
 }
 

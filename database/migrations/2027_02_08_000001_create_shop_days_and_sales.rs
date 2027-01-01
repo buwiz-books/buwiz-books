@@ -118,6 +118,34 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     .statement()
     .await?;
 
+    db::query!(
+        tx,
+        "CREATE INDEX idx_sales_ws_shop_day_id ON sales (workspace_id, shop_day_id) WHERE shop_day_id IS NOT NULL"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE INDEX idx_costs_ws_shop_day_id ON costs (workspace_id, shop_day_id) WHERE shop_day_id IS NOT NULL"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE INDEX idx_money_lines_ws_shop_day_id ON money_lines (workspace_id, shop_day_id) WHERE shop_day_id IS NOT NULL"
+    )
+    .statement()
+    .await?;
+
+    db::query!(
+        tx,
+        "CREATE INDEX idx_money_lines_ws_person ON money_lines (workspace_id, person_id) WHERE person_id IS NOT NULL"
+    )
+    .statement()
+    .await?;
+
     db::query!(tx, "ALTER TABLE shop_days ENABLE ROW LEVEL SECURITY")
         .statement()
         .await?;

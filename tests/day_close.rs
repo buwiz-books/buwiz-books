@@ -248,6 +248,46 @@ async fn a_person_can_not_pay_more_than_owed(app: Application) -> laravel::Resul
     Ok(())
 }
 
+#[laravel::test]
+async fn a_person_is_in_one_list_of_an_evening(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    jen.done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+        .await?;
+    let id = jen.id;
+    let tess: Option<Uuid> = db::query!("SELECT id FROM parties WHERE workspace_id = {id} AND name = 'Tess'")
+        .scalar()
+        .await?;
+    let tess = tess.expect("Tess");
+    let evening = json!({ "shop": shop_id, "day": "2027-01-18", "drawer_now": "3,010" });
+    for (owes, pays, amount) in [
+        (json!("Tess"), json!("Tess"), "50"),
+        (json!("Tess"), json!("tess"), "400"),
+        (json!(tess), json!("Tess"), "50"),
+        (json!("Tess"), json!(tess), "50"),
+    ] {
+        // The ice is saved already, and nobody is asked about it first.
+        let both = json!({
+            "paid_out": [{ "what": "Ice", "amount": "90" }],
+            "not_paid": [{ "person": owes, "amount": "50" }],
+            "old_debts_paid": [{ "person": pays, "amount": amount }],
+        });
+        let refused = close(&jen, "day-key-1", with(evening.clone(), both), json!({})).await?;
+        assert_eq!(
+            (&refused["answer"], said(&refused)),
+            (
+                &json!("refused"),
+                "Tess is in 'not paid' and in 'paid an old debt' today. What she bought and paid today is a normal sale. Write only what she still owes, or only what she paid of her old debt."
+            )
+        );
+    }
+    let paid = json!({ "old_debts_paid": [{ "person": "Tess", "amount": "350" }] });
+    jen.done("day.close", "day-key-1", with(evening, paid), json!({}))
+        .await?;
+    // Kiko and Nene owe 445. The drawer has 50 more than it began with, the ice and the old debt.
+    assert_eq!(jen.balances([OWED_TO_US, SOLD]).await?, [445, -50]);
+    Ok(())
+}
+
 /// The Carinderia whose first numbers know the places and nothing about Tess.
 async fn without_debts(app: &Application, slug: &'static str) -> laravel::Result<(Business, Uuid)> {
     let (jen, shop_id) = Business::before_the_start(app, slug, "The Carinderia", json!({})).await?;
@@ -1090,6 +1130,16 @@ async fn only_a_person_who_may_book_closes_the_day(app: Application) -> laravel:
     jen.assert_the_evenings_fit().await
 }
 
+type DayAsText = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 #[laravel::test]
 async fn one_undo_takes_the_whole_day_back(app: Application) -> laravel::Result<()> {
     let accounts = [
@@ -1108,9 +1158,21 @@ async fn one_undo_takes_the_whole_day_back(app: Application) -> laravel::Result<
     let (jen, shop_id) = without_debts(&app, "carinderia").await?;
     let morning = jen.balances(accounts).await?;
     let evening = jen.evening_of_the_carinderia(shop_id).await?;
-    let from_before = json!({ "owed_before": { "tess": true } });
+    // The sheet says 150 more than the money.
+    let evening = with(evening, json!({ "said_total": "4,000" }));
+    let from_before = json!({ "owed_before": { "tess": true }, "gap": "Somebody left" });
     let receipt = jen.done("day.close", "day-key-1", evening.clone(), from_before).await?;
     let saved = jen.balances(accounts).await?;
+    let id = jen.id;
+    let day_as_it_was: Option<DayAsText> = db::query!(
+        "SELECT trim_scale(start_amount)::text, trim_scale(counted_amount)::text, trim_scale(stays_for_tomorrow)::text,
+                trim_scale(said_total)::text, trim_scale(should_be)::text, trim_scale(gap)::text, gap_answer
+         FROM shop_days WHERE workspace_id = {id} AND state = 'saved'"
+    )
+    .select_one_as()
+    .await?;
+    let day_as_it_was = <[Option<String>; 7]>::from(day_as_it_was.expect("the day"));
+    assert!(day_as_it_was.iter().all(Option::is_some), "{day_as_it_was:?}");
 
     let answer = jen.undo(&receipt, json!({})).await?;
     assert_eq!(answer["answer"], "done", "{answer}");
@@ -1118,6 +1180,23 @@ async fn one_undo_takes_the_whole_day_back(app: Application) -> laravel::Result<
     assert_eq!(
         entries.map(|record| record["entries"].clone()).collect::<Vec<_>>(),
         [5, 1]
+    );
+    let before: Option<Value> = db::query!("SELECT before FROM action_receipts WHERE repeat_key = {receipt}")
+        .scalar()
+        .await?;
+    let before = before.expect("the day as it was");
+    assert_eq!(
+        [
+            "start_amount",
+            "counted_amount",
+            "stays_for_tomorrow",
+            "said_total",
+            "should_be",
+            "gap",
+            "gap_answer"
+        ]
+        .map(|name| before[name].clone()),
+        day_as_it_was.map(|value| json!(value))
     );
     assert_eq!(jen.balances(accounts).await?, morning);
     jen.assert_the_evenings_fit().await?;
@@ -1140,7 +1219,7 @@ async fn one_undo_takes_the_whole_day_back(app: Application) -> laravel::Result<
             "day.close",
             "day-key-2",
             evening,
-            json!({ "owed_before": { tess: true } }),
+            json!({ "owed_before": { tess: true }, "gap": "Somebody left" }),
         )
         .await?;
     assert_eq!(jen.balances(accounts).await?, saved);

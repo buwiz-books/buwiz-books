@@ -208,7 +208,7 @@ impl Work for DayClose {
 
     async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
         let Some(saved) = evening::saved_day(workspace_id, self.shop_id, self.day).await? else {
-            return Ok(());
+            return self.assert_nobody_is_in_both_lists(workspace_id).await;
         };
         let (day_id, rev) = (saved.id, saved.rev);
         let receipt_id: Option<Uuid> = db::query!(
@@ -868,6 +868,29 @@ impl DayClose {
         }))
     }
 
+    /// Decided: in one evening a person is in "not paid" or in "paid an old debt", never in both, because what somebody
+    /// bought and paid on the same day is a normal sale. The price is that the person who closes works out the rest.
+    async fn assert_nobody_is_in_both_lists(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        if self.not_paid.is_empty() || self.old_debts_paid.is_empty() {
+            return Ok(());
+        }
+        let mut people = People::of(workspace_id).await?;
+        let mut not_paid = BTreeSet::new();
+        for (who, _) in &self.not_paid {
+            not_paid.insert(people.find(who)?.id);
+        }
+        for (who, ..) in &self.old_debts_paid {
+            let person = people.find(who)?;
+            if not_paid.contains(&person.id) {
+                return Err(laravel::Error::msg(format!(
+                    "{} is in 'not paid' and in 'paid an old debt' today. What she bought and paid today is a normal sale. Write only what she still owes, or only what she paid of her old debt.",
+                    person.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Looks at every person who paid an old debt, by the table "An old debt that is paid" in
     /// docs/plans/blueprint/steps/step-1.md. It gives the debts from before that nobody wrote down yet. A line that is no
     /// old debt is taken out of `old_debts`. Its money is in the number of its place already, or else it is given back as
@@ -1508,6 +1531,7 @@ pub(super) struct StandingDay {
     pub day: Date,
     pub currency: String,
     id: Uuid,
+    shop_id: Uuid,
     version: i32,
     debts: Vec<StandingDebt>,
 }
@@ -1591,6 +1615,7 @@ impl StandingDay {
             day,
             currency,
             id,
+            shop_id,
             version: rev,
             debts,
         })
@@ -1609,12 +1634,16 @@ impl StandingDay {
     /// Marks everything that was saved with the day, takes its entries back, and opens the day. A cost that was saved
     /// earlier that day stays.
     pub async fn take_back(self, save: &Save, undoes: Uuid) -> laravel::Result<Written> {
+        let plain = |amount: Option<Decimal>| amount.map(|amount| amount.normalized());
         let &Save {
             workspace_id,
             actor_user_id,
             receipt_id,
         } = save;
         let (id, version) = (self.id, self.version + 1);
+        let saved = evening::saved_day(workspace_id, self.shop_id, self.day)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("The day of this receipt is gone"))?;
         db::query!(
             "UPDATE sales SET state = 'taken_back', rev = rev + 1, updated_at = now()
              WHERE workspace_id = {workspace_id} AND shop_day_id = {id} AND state = 'counted'"
@@ -1644,14 +1673,28 @@ impl StandingDay {
         .await?;
         let versions = std::iter::once(version).chain(self.debts.iter().map(|debt| debt.rev + 1));
         let mut records = Vec::new();
-        for (record, version) in self.records().iter().zip(versions) {
+        let standing = self.records();
+        books::hold_entries(workspace_id, &standing).await?;
+        for (record, version) in standing.iter().zip(versions) {
             let entries = books::show(workspace_id, actor_user_id, receipt_id, record, version, Vec::new()).await?;
             records.push(json!({
                 "type": record.kind, "id": record.id, "version": version, "entries": entries.len(),
             }));
         }
         Ok(Written {
-            before: Some(json!({ "state": "saved", "version": self.version })),
+            before: Some(json!({
+                "state": saved.state,
+                "version": saved.rev,
+                "start_amount": plain(saved.start_amount),
+                "counted_amount": plain(saved.counted_amount),
+                "should_be": plain(saved.should_be),
+                "said_total": plain(saved.said_total),
+                "gap": plain(saved.gap),
+                "gap_answer": saved.gap_answer,
+                "stays_for_tomorrow": plain(saved.stays_for_tomorrow),
+                "saved_by": saved.saved_by,
+                "saved_at": saved.saved_at,
+            })),
             records: json!(records),
             undoes: Some(undoes),
         })
