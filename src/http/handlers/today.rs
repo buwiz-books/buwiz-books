@@ -52,6 +52,8 @@ struct Evening {
     state: Value,
     /// What the one invoice for the small sales of a saved day says, where the country of the business wants one.
     one_invoice: Option<Decimal>,
+    /// The save that this is the state of. Only a saved day has one.
+    receipt_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -154,15 +156,16 @@ async fn evening(current: &CurrentWorkspace, shop_id: Uuid, day: Date) -> larave
         answers: Answers::default(),
     };
     let answer = door::knock(current.workspace.id, current.member.user_id, current.role, look).await?;
-    let (state, one_invoice) = match answer {
+    let (state, one_invoice, receipt_id) = match answer {
         Answer::Shown { shown } => {
             let sold: Option<Decimal> = serde_json::from_value(shown["numbers"]["sold"].clone())?;
             let country = current.workspace.country_code.as_deref();
             let one_invoice = sold.filter(|sold| paper_rules::needs_one_invoice(country, day, sold));
-            (shown["state"].clone(), one_invoice)
+            let receipt_id = serde_json::from_value(shown["receipt_id"].clone())?;
+            (shown["state"].clone(), one_invoice, receipt_id)
         }
         // Somebody is changing the day, and the saved day on the page asks the door again and says so.
-        Answer::Refused { .. } => (json!("saved"), None),
+        Answer::Refused { .. } => (json!("saved"), None, None),
         Answer::Ready { .. }
         | Answer::Done { .. }
         | Answer::AlreadyDone { .. }
@@ -175,6 +178,7 @@ async fn evening(current: &CurrentWorkspace, shop_id: Uuid, day: Date) -> larave
         day,
         state,
         one_invoice,
+        receipt_id,
     })
 }
 

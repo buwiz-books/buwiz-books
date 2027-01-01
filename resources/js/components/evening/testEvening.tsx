@@ -42,8 +42,8 @@ export const SOFTWARE: OfferedShop = {
     has_box: false,
     places: [place('gcash', 'GCash', true, true)],
 };
-export const OPEN: Evening = { shop: 'shop-1', day: '2027-01-18', state: 'open', one_invoice: null };
-export const SAVED: Evening = { ...OPEN, state: 'saved', one_invoice: '3850' };
+export const OPEN: Evening = { shop: 'shop-1', day: '2027-01-18', state: 'open', one_invoice: null, receipt_id: null };
+export const SAVED: Evening = { ...OPEN, state: 'saved', one_invoice: '3850', receipt_id: 'receipt-1' };
 export const PAGE: TodayShowProps = {
     canSave: true,
     canClose: true,

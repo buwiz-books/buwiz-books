@@ -4,9 +4,9 @@ import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
 import { BIG_BUTTON, QUIET_BUTTON } from '@/components/act/QuestionCard';
 import { CARD, SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
-import { choicesOf, emptyEvening, type Evening, type Named, type OfferedShop } from '@/components/evening/Boxes';
+import { emptyEvening, isEmptyEvening, type Evening, type Named, type OfferedShop } from '@/components/evening/Boxes';
 import { DayCard } from '@/components/evening/DayCard';
-import { RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCard';
+import { GoOn, RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Filling } from '@/lib/act';
@@ -103,6 +103,10 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
  *
  * Decided: each shop keeps an evening of its own, and the address of another day too, because a count for one drawer must
  * never land in another. The price is that a locked evening shows only on the address of its shop.
+ *
+ * Decided: the card shows one day, every button is about that day, and only "Go on to …" leaves it, because an evening
+ * that ends after the day of the shop would else be written on the next day. The price is one tap on a page that stayed
+ * open. The table "What the page does when the day changes" has each state.
  */
 function EveningOfShop({
     evening,
@@ -123,98 +127,128 @@ function EveningOfShop({
 }) {
     const { t } = useTexts();
     const of = dayAsked ? `${shop.id}@${dayAsked}` : shop.id;
-    const empty = emptyEvening(evening, shop);
-    const emptyRest: Filling = { blanks: { shop: shop.id, day: evening.day, how_often: 'once' }, filledFrom: '' };
-    const card = useCard('day.close', empty, choicesOf(shop), of);
-    const rest = useCard('day.rest', emptyRest, {}, of);
-    useEffect(() => {
-        card.act.renew(empty);
-        rest.act.renew(emptyRest);
-    }, [evening, shop]);
+    /** The day that the card shows, with the newest that the page knows of it. */
+    const [known, setKnown] = useState(evening);
+    const card = useCard('day.close', emptyEvening(known, shop), {}, of);
+    const rest = useCard('day.rest', emptyRest(known), {}, of);
     const [isResting, setIsResting] = useState(false);
     /** The day whose boxes the person wants, whatever the page knows of it. */
     const [opened, setOpened] = useState('');
-    const [takenBack, setTakenBack] = useState('');
-    const leaveRest = () => {
-        setIsResting(false);
-        if (!rest.act.isUntouched) rest.act.load(emptyRest);
-    };
+    /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
+    const [undone, setUndone] = useState('');
 
     const closing = card.view.says?.kind === 'saved' ? card.view.says : null;
     const resting = rest.view.says?.kind === 'saved' ? rest.view.says : null;
     const isRestSaved = resting?.receipt.action === 'day.rest';
     const savedDay = closing ?? (isRestSaved ? null : resting);
+    const isEmpty = !card.view.isLocked && isEmptyEvening(card.view.blanks);
+
+    // A card that was kept or saved says itself which day it is.
+    const receipt = (closing ?? resting)?.receipt;
+    const ownDay = !rest.act.isUntouched ? rest.view.blanks.day : !isEmpty ? card.view.blanks.day : known.day;
+    const day = (receipt ? receipt.blanks.day : ownDay) as string;
+    const shown: Evening = [evening, known].find((one) => one.day === day) ?? {
+        ...evening,
+        day,
+        state: 'open',
+        one_invoice: null,
+        receipt_id: null,
+    };
+    useEffect(() => setKnown(shown), [evening, day]);
+
+    const empty = emptyEvening(shown, shop);
+    useEffect(() => {
+        card.act.renew(empty);
+        rest.act.renew(emptyRest(shown));
+        // Nothing is typed on it, so it is no reason to stay on its day.
+        // A kept card came after this drawing, so the card itself is asked.
+        const { blanks, says } = card.act.view;
+        if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) card.act.load(empty);
+    }, [evening, shop, day, card.view.blanks.day]);
     useEffect(() => {
         if (savedDay) void ask(PAGE_WAIT_MS);
     }, [savedDay]);
 
-    const isSavedByThePage = card.act.isUntouched && evening.state === 'saved' && opened !== evening.day;
-    const day = savedDay ? String(savedDay.receipt.blanks.day) : takenBack || (isSavedByThePage ? evening.day : '');
-    if (day) {
+    const leaveRest = (to: Evening) => {
+        setIsResting(false);
+        if (!rest.act.isUntouched) rest.act.load(emptyRest(to));
+    };
+    const openBoxes = () => {
+        setUndone('');
+        setOpened(day);
+        leaveRest(shown);
+    };
+    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
+    const next =
+        evening.day === day || isHeld
+            ? undefined
+            : {
+                  day: evening.day,
+                  go: () => {
+                      setKnown(evening);
+                      setUndone('');
+                      setOpened('');
+                      if (!card.act.isUntouched) card.act.load(emptyEvening(evening, shop));
+                      leaveRest(evening);
+                  },
+              };
+
+    const isOpened = opened === day || !isEmpty;
+    if (savedDay || undone === day || (shown.state === 'saved' && !isOpened)) {
         return (
             <SavedDay
                 key={day}
-                shopId={shop.id}
+                evening={shown}
                 shopName={shop.name}
-                day={day}
                 why={savedDay?.why}
-                oneInvoice={evening.day === day ? evening.one_invoice : null}
                 canUndo={canClose}
-                next={
-                    day === evening.day
-                        ? undefined
-                        : {
-                              day: evening.day,
-                              go: () => {
-                                  card.act.load(empty);
-                                  leaveRest();
-                              },
-                          }
-                }
-                onUndone={() => setTakenBack(day)}
+                next={next}
+                onUndone={() => {
+                    setUndone(day);
+                    return ask(PAGE_WAIT_MS);
+                }}
                 onOpen={() => {
-                    setTakenBack('');
-                    setOpened(day);
                     card.act.next(empty, undefined, true);
-                    leaveRest();
+                    openBoxes();
                     void ask(PAGE_WAIT_MS);
                 }}
             />
         );
     }
-
-    const closedDay = isRestSaved
-        ? String(resting?.receipt.blanks.day)
-        : evening.state === 'rest' && opened !== evening.day && card.act.isUntouched
-          ? evening.day
-          : '';
-    if (closedDay) {
-        const open = () => {
-            setOpened(closedDay);
-            leaveRest();
-        };
-        return <RestDay shopName={shop.name} day={closedDay} onOpen={canClose ? open : undefined} />;
+    if (isRestSaved || (shown.state === 'rest' && !isOpened)) {
+        return <RestDay shopName={shop.name} day={day} onOpen={canClose ? openBoxes : undefined} next={next} />;
     }
     if (!canClose) {
         return (
             <section className={CARD} aria-label={t('Today')}>
-                <ShopAndDay name={shop.name} day={evening.day} />
+                <ShopAndDay name={shop.name} day={day} />
                 <p className="text-2xl font-bold">{t('Not closed yet')}</p>
+                <GoOn next={next} />
             </section>
         );
     }
     if (isResting || !rest.act.isUntouched) {
-        return <RestCard card={rest} empty={emptyRest} canEveryWeek={canEveryWeek} onBack={leaveRest} />;
+        return (
+            <RestCard
+                card={rest}
+                empty={emptyRest(shown)}
+                canEveryWeek={canEveryWeek}
+                onBack={() => leaveRest(shown)}
+                next={next}
+            />
+        );
     }
     return (
         <div className="max-w-xl space-y-3">
-            <DayCard card={card} evening={evening} shop={shop} people={people} empty={empty} />
-            {card.act.isUntouched && (
+            {/* Above the boxes, so that nobody counts for the day before. */}
+            <GoOn next={next} />
+            <DayCard card={card} evening={shown} shop={shop} people={people} empty={empty} />
+            {isEmpty && (
                 <button
                     type="button"
                     onClick={() => {
                         setIsResting(true);
-                        rest.act.load(emptyRest);
+                        rest.act.load(emptyRest(shown));
                     }}
                     className={QUIET_BUTTON}
                 >
@@ -223,6 +257,10 @@ function EveningOfShop({
             )}
         </div>
     );
+}
+
+function emptyRest({ shop, day }: Evening): Filling {
+    return { blanks: { shop, day, how_often: 'once' }, filledFrom: '' };
 }
 
 function emptyCost({ today, shops }: TodayValues): Filling {

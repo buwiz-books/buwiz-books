@@ -10,6 +10,7 @@ import {
     READY,
     RECEIPT,
     save,
+    SAVED,
     settle,
     server,
     startServer,
@@ -225,13 +226,151 @@ it('each shop and each day of the address has an evening of its own', async () =
     expect(valueOf(today, 'drawer_now')).toBe('3,270');
 });
 
-it('an untouched evening follows the day of its shop, and a typed one stays', async () => {
-    const untouched = await open();
-    const typed = await openWithCount();
-    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(untouched.text()).toContain('January 19, 2027');
-    expect(typed.text()).toContain('January 18, 2027');
+describe('the table of the day that changes', () => {
+    const REST = { answer: 'done', receipt: { ...RECEIPT, action: 'day.rest' } };
+    const LOOK = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
+    const UNDONE = { answer: 'done', receipt: { ...RECEIPT, id: 'receipt-2', action: 'undo' } };
+    const OPEN_DAY = { ...DAY, state: 'open', numbers: null, receipt_id: undefined };
+    const FIXED = { ...DAY, receipt_id: 'fix-1' };
+    const undo = async (day: object, ...after: Reply[]) => {
+        const mounted = await open({ evening: SAVED }, day, LOOK);
+        server.page = PAGE;
+        await tap(mounted, 'Undo', UNDONE, ...after);
+        return mounted;
+    };
+    const viewer = { canSave: false, canClose: false, canSetUpShops: false };
+
+    /** What is shown, the button of that state and the action that it leads to. */
+    const states: Array<[string, () => ReturnType<typeof open>, string | null, string | null]> = [
+        ['open', () => open(), null, 'day.close'],
+        ['open, for a rest day', () => open(), 'We were closed', 'day.rest'],
+        ['typed', openWithCount, null, 'day.close'],
+        ['saved', () => open({ evening: SAVED }, DAY, LOOK), null, null],
+        ['a rest day', () => open({ evening: { ...OPEN, state: 'rest' } }), 'We were open', 'day.close'],
+        [
+            'a rest day that was saved here',
+            async () => {
+                const mounted = await open();
+                await tap(mounted, 'We were closed');
+                await look(LOOK);
+                await save(mounted, REST);
+                return mounted;
+            },
+            'We were open',
+            'day.close',
+        ],
+        [
+            'the card of a rest day',
+            async () => {
+                const mounted = await open();
+                await tap(mounted, 'We were closed');
+                await look(LOOK);
+                return mounted;
+            },
+            'We were open',
+            'day.close',
+        ],
+        ['taken back', () => undo(DAY, OPEN_DAY), 'Close the day', 'day.close'],
+        ['after the Undo of a fix', () => undo(FIXED, DAY, LOOK), null, null],
+        ['a person who may only look', () => open({ ...viewer }), null, null],
+        [
+            'a rest day for who may only look',
+            () => open({ ...viewer, evening: { ...OPEN, state: 'rest' } }),
+            null,
+            null,
+        ],
+        ['a saved day for who may only look', () => open({ ...viewer, evening: SAVED }, DAY), null, null],
+    ];
+    const rows = states.flatMap(([name, ...state]) => [
+        [name, false, ...state] as const,
+        [name, true, ...state] as const,
+    ]);
+    const moveOn = async (mounted: Awaited<ReturnType<typeof open>>) => {
+        server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+    const GO_ON = 'Go on to January 19, 2027';
+
+    it.each(rows)('%s, moved on: %s', async (_name, hasMoved, show, button, action) => {
+        const mounted = await show();
+        if (hasMoved) await moveOn(mounted);
+        expect(mounted.text()).toContain('January 18, 2027');
+        expect(mounted.text().includes(GO_ON)).toBe(hasMoved);
+
+        if (button) await tap(mounted, button);
+        if (action === 'day.close') mounted.change('drawer_now', '3,270');
+        if (action) {
+            await look(READY);
+            expect(server.sent.at(-1)).toMatchObject({ action, blanks: { day: '2027-01-18' } });
+        }
+        expect(mounted.text()).toContain('January 18, 2027');
+        if (!hasMoved) return;
+
+        const sent = server.sent.length;
+        await tap(mounted, GO_ON);
+        for (const old of ['January 18, 2027', 'Taken back', 'Saved at', GO_ON])
+            expect(mounted.text()).not.toContain(old);
+        expect(mounted.text()).toContain('January 19, 2027');
+        if (mounted.text().includes('You can look here.')) {
+            expect(mounted.text()).toContain('Not closed yet');
+            return;
+        }
+        expect(valueOf(mounted, 'drawer_now')).toBe('');
+        mounted.change('drawer_now', '90');
+        await look(READY);
+        expect(server.sent.slice(sent).map(({ blanks }) => blanks.day)).toEqual(['2027-01-19']);
+    });
+
+    it('a kept evening comes back on its own day', async () => {
+        await openWithCount();
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19' } }, READY);
+        expect(again.text()).toContain('January 18, 2027');
+        expect(valueOf(again, 'drawer_now')).toBe('3,270');
+        expect(again.text()).toContain(GO_ON);
+    });
+
+    it('a kept evening without a number comes back on the day of the shop', async () => {
+        const first = await openWithCount();
+        first.change('drawer_now', '');
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19' } }, READY);
+        expect(again.text()).not.toContain('January 18, 2027');
+        again.change('drawer_now', '90');
+        await look(READY);
+        expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
+    });
+
+    it('a locked evening has no way to another day', async () => {
+        const mounted = await openWithCount();
+        await save(mounted, 'lost');
+        await moveOn(mounted);
+        expect(mounted.text()).not.toContain(GO_ON);
+    });
+});
+
+it.each<[string, (mounted: Awaited<ReturnType<typeof open>>) => Promise<void>]>([
+    ['a press on Save', (mounted) => save(mounted, { answer: 'needs_blank', blanks: [] })],
+    [
+        'a number that is typed and cleared',
+        async (mounted) => {
+            mounted.change('drawer_now', '3');
+            mounted.change('drawer_now', '');
+            await look(READY);
+        },
+    ],
+    ['a line without anything in it', async (mounted) => tap(mounted, 'Not paid yet').then(() => look(READY))],
+])('an empty evening offers "We were closed" after %s, also after a reload', async (_name, touch) => {
+    const mounted = await open();
+    await touch(mounted);
+    expect(mounted.text()).toContain('We were closed');
+    const again = await open({}, READY);
+    expect(again.text()).toContain('We were closed');
+    again.change('drawer_now', '3');
+    expect(again.text()).not.toContain('We were closed');
+
+    again.change('drawer_now', '');
+    const saved = await open({ evening: SAVED }, READY, DAY, { answer: 'ready', lines: [], seen_hash: 'undo-1' });
+    expect(saved.text()).toContain('Saved at 8:41 pm.');
 });
 
 it('of two shops the address names one', async () => {

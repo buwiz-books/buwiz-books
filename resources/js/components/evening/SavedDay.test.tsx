@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DAY,
     DONE,
@@ -16,6 +16,7 @@ import {
     startServer,
     stopServer,
     tap,
+    type Reply,
 } from './testEvening';
 
 const page = vi.hoisted(() => ({ url: '', locale: 'en' }));
@@ -104,6 +105,7 @@ it('after Save the page asks for the invoice line', async () => {
 it('an Undo says so, and then the typed numbers are there again under a new key', async () => {
     const mounted = await openWithCount();
     await save(mounted, DONE, DAY, LOOK_AT_UNDO);
+    server.page = PAGE;
     await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
     await settle(mounted);
     expect(mounted.text()).toContain('Taken back');
@@ -115,19 +117,51 @@ it('an Undo says so, and then the typed numbers are there again under a new key'
     expect(new Set(closings.map((request) => request.repeat_key)).size).toBe(2);
 });
 
-it('the Undo of a fix shows the day before it, with its own Undo', async () => {
-    const fixed = { ...DAY, numbers: { ...DAY.numbers, sold: '3750' }, receipt_id: 'fix-1' };
-    const mounted = await open({ evening: SAVED }, fixed, LOOK_AT_UNDO);
-    expect(mounted.text()).toContain('₱3,750');
-    await tap(mounted, 'Undo', UNDONE, DAY, LOOK_AT_UNDO);
-    await settle(mounted);
-    expect(mounted.text()).toContain('₱3,850');
-    expect(mounted.text()).not.toContain('Taken back');
-    expect(server.sent.filter(({ action }) => action === 'undo').map(({ blanks }) => blanks.receipt)).toEqual([
-        'fix-1',
-        'fix-1',
-        'receipt-1',
-    ]);
+describe('the Undo of a fix', () => {
+    const FIXED = { ...DAY, numbers: { ...DAY.numbers, sold: '3750' }, receipt_id: 'fix-1' };
+    const FIXED_PAGE = { ...SAVED, one_invoice: '3750', receipt_id: 'fix-1' };
+    const INVOICE = 'One invoice for all small sales of today: ';
+
+    it('shows the day before it, with its own Undo and its own invoice line', async () => {
+        const mounted = await open({ evening: FIXED_PAGE }, FIXED, LOOK_AT_UNDO);
+        expect(mounted.text()).toContain(`${INVOICE}₱3,750`);
+        // The page still has the amount of the fix.
+        server.page = { ...PAGE, evening: FIXED_PAGE };
+        await tap(mounted, 'Undo', UNDONE, DAY, LOOK_AT_UNDO);
+        expect(mounted.text()).toContain('Sold₱3,850');
+        expect(mounted.text()).not.toContain(INVOICE);
+        expect(mounted.text()).not.toContain('Taken back');
+        server.page = { ...PAGE, evening: SAVED };
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        expect(mounted.text()).toContain(`${INVOICE}₱3,850`);
+        expect(server.sent.filter(({ action }) => action === 'undo').map(({ blanks }) => blanks.receipt)).toEqual([
+            'fix-1',
+            'fix-1',
+            'receipt-1',
+        ]);
+    });
+});
+
+describe('an Undo whose day is not read', () => {
+    const CHANGING = { answer: 'refused', why: 'Someone is changing this day. Load it again.' };
+    it.each<[string, Reply, boolean, string]>([
+        ['the day has no answer', 'lost', true, 'No answer yet.'],
+        ['the day is refused', CHANGING, true, 'No answer yet.'],
+        ['the page has no answer', OPEN_DAY, false, 'No answer yet.'],
+        ['the person is signed out', 'signed out', true, 'You are signed out.'],
+    ])('says so and reads again: %s', async (_name, reply, hasPage, words) => {
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        server.page = hasPage ? PAGE : null;
+        await tap(mounted, 'Undo', UNDONE, reply);
+        expect(mounted.text()).toContain(words);
+        expect(mounted.text()).toContain('Load again');
+        for (const unread of ['Taken back', 'Sold', 'One invoice', 'Close the day', 'In the drawer now'])
+            expect(mounted.text()).not.toContain(unread);
+        server.page = PAGE;
+        await tap(mounted, 'Load again', OPEN_DAY);
+        expect(mounted.text()).toContain('Taken back');
+        expect(mounted.text()).not.toContain(words);
+    });
 });
 
 it('an Undo that is refused says why, and the day stays', async () => {

@@ -11,11 +11,13 @@ export function RestCard({
     empty,
     canEveryWeek,
     onBack,
+    next,
 }: {
     card: Card;
     empty: Filling;
     canEveryWeek: boolean;
     onBack: () => void;
+    next?: NextDay;
 }) {
     const { t, locale } = useTexts();
     const { blanks, busy, isLocked } = card.view;
@@ -43,6 +45,7 @@ export function RestCard({
                     {t('We were open')}
                 </button>
             )}
+            <GoOn next={next} />
         </div>
     );
 }
@@ -58,8 +61,34 @@ export function ShopAndDay({ name, day }: { name: string; day: string }) {
     );
 }
 
+/** The day that the shop has by now, when the card shows another one. */
+export interface NextDay {
+    day: string;
+    go: () => void;
+}
+
+export function GoOn({ next }: { next?: NextDay }) {
+    const { t, locale } = useTexts();
+    if (!next) return null;
+    return (
+        <button type="button" onClick={next.go} className={QUIET_BUTTON}>
+            {t('Go on to :day', { day: dayInWords(next.day, locale, 'long') })}
+        </button>
+    );
+}
+
 /** A day on which the shop is closed. A closing wins over it, so the boxes are one tap away. */
-export function RestDay({ shopName, day, onOpen }: { shopName: string; day: string; onOpen?: () => void }) {
+export function RestDay({
+    shopName,
+    day,
+    onOpen,
+    next,
+}: {
+    shopName: string;
+    day: string;
+    onOpen?: () => void;
+    next?: NextDay;
+}) {
     const { t } = useTexts();
     return (
         <section className={CARD} aria-label={t('Closed')}>
@@ -70,6 +99,7 @@ export function RestDay({ shopName, day, onOpen }: { shopName: string; day: stri
                     {t('We were open')}
                 </button>
             )}
+            <GoOn next={next} />
         </section>
     );
 }

@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
 import { usePage } from '@inertiajs/react';
-import { Note, QUIET_BUTTON } from '@/components/act/QuestionCard';
+import { Note, NotLoaded, QUIET_BUTTON } from '@/components/act/QuestionCard';
 import { CARD } from '@/components/act/SaveCard';
 import { UndoButton } from '@/components/act/SavedCard';
+import type { Evening } from '@/components/evening/Boxes';
 import { useDay } from '@/lib/act';
-import { dayInWords } from '@/lib/dayInWords';
+import type { PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
-import { ShopAndDay } from '@/components/evening/RestCard';
+import { GoOn, ShopAndDay, type NextDay } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
 import type { DayShown } from '@/types/act';
 import type { SharedProps } from '@/types/books';
@@ -17,51 +18,71 @@ import type { SharedProps } from '@/types/books';
  *
  * Decided: the page asks the door for the day and does not show what is on the card, because another person can have
  * changed it since. The price is one more request after each save.
+ *
+ * Decided: after an Undo the card says nothing of the day until the door has given it again, and the page asks for its
+ * newest values too, because what was there before the Undo is not true any more. The price is a card without a number
+ * while the network is slow.
  */
 export function SavedDay({
-    shopId,
+    evening,
     shopName,
-    day,
     why,
-    oneInvoice,
     canUndo,
     next,
     onUndone,
     onOpen,
 }: {
-    shopId: string;
+    /** What the page knows of this day. */
+    evening: Evening;
     shopName: string;
-    day: string;
     /** The sentence of the door, when the day was saved before with another card. */
     why?: string;
-    oneInvoice: string | null;
     canUndo: boolean;
-    /** The day that the page has by now, when it is another one. */
-    next?: { day: string; go: () => void };
-    onUndone: () => void;
+    next?: NextDay;
+    /** Asks for the newest values of the page. */
+    onUndone: () => Promise<PageAnswer<object>>;
     /** Shows the boxes of the day that was taken back. */
     onOpen: () => void;
 }) {
-    const card = useDay(shopId, day);
+    const { day } = evening;
+    const card = useDay(evening.shop, day);
     const { workspace } = usePage<SharedProps>().props;
     const { t, said, locale } = useTexts();
-    const now = card.view.day;
-    const [saved, setSaved] = useState<DayShown>();
-    const [undone, setUndone] = useState<string>();
+    const { busy, says } = card.view;
+    /** Nothing while the door has not answered the newest question. */
+    const now = busy || says ? undefined : card.view.day;
+    /** The day as it was before the Undo on this card. */
+    const [before, setBefore] = useState<DayShown>();
+    /** The newest values of the page, which an Undo asks for. */
+    const [pageAnswer, setPageAnswer] = useState<'here' | 'asked' | 'none' | 'signed_out'>('here');
     const [isUndoing, setIsUndoing] = useState(false);
     const heading = useRef<HTMLHeadingElement>(null);
-    useEffect(() => {
-        if (now?.state === 'saved') setSaved(now);
-    }, [now]);
 
-    const { receipt_id: receipt, saved_at: savedAt, numbers } = saved ?? {};
     // After the Undo of a fix the day is saved as it was before it, with another receipt.
-    const isTakenBack = receipt !== undefined && undone === receipt;
-    const isGone = now !== undefined && now.state !== 'saved' && !saved;
+    const saved = now?.state === 'saved' ? now : undefined;
+    const isTakenBack = now !== undefined && !saved && before !== undefined && pageAnswer === 'here';
+    const isGone = now !== undefined && !saved && !before;
+    const shown = saved ?? (isTakenBack ? before : undefined);
+    const { receipt_id: receipt, saved_at: savedAt, numbers } = shown ?? {};
+    const dayFailure = before && says ? (says.kind === 'signed_out' ? 'signed_out' : 'none') : null;
+    const failure = dayFailure ?? (pageAnswer === 'none' || pageAnswer === 'signed_out' ? pageAnswer : null);
+    const isReading = busy || (!saved && pageAnswer === 'asked');
+    // The amount of the page can be the one of another save.
+    const oneInvoice = evening.receipt_id === receipt ? evening.one_invoice : null;
+    const askPage = async () => {
+        setPageAnswer('asked');
+        const answer = await onUndone();
+        setPageAnswer(answer.kind === 'values' ? 'here' : answer.kind);
+    };
+    /** After an Undo both are asked again, whichever had no answer. */
+    const readAgain = () => {
+        void card.act.press();
+        if (before) void askPage();
+    };
     // The Save button is gone, so the keyboard and the screen reader go on from here.
     useEffect(() => heading.current?.focus(), [isTakenBack, receipt]);
 
-    const money = (amount = '') => formatMoney(amount, saved?.currency, { everyDigit: true, hideZeroCentavos: true });
+    const money = (amount = '') => formatMoney(amount, shown?.currency, { everyDigit: true, hideZeroCentavos: true });
     const at = (time: string) =>
         new Intl.DateTimeFormat(locale ?? 'en', {
             hour: 'numeric',
@@ -78,7 +99,7 @@ export function SavedDay({
             {why && (
                 <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">{said(why)}</p>
             )}
-            {saved && (
+            {shown && (
                 <>
                     <h2
                         ref={heading}
@@ -102,7 +123,7 @@ export function SavedDay({
                     </div>
                 </>
             )}
-            {saved && !isTakenBack && (
+            {saved && (
                 <div className="space-y-1 text-base">
                     {stays != null && (
                         <p>
@@ -117,22 +138,28 @@ export function SavedDay({
                     )}
                 </div>
             )}
-            {!saved && <Note says={card.view.says} />}
+            {isReading && (
+                <p role="status" className="text-base">
+                    {t('One moment…')}
+                </p>
+            )}
+            {failure ? <NotLoaded failure={failure} /> : <Note says={says} />}
             {isGone && <p className="text-2xl font-bold">{t('Not closed yet')}</p>}
-            {!saved && !isGone && card.view.says && (
-                <button type="button" onClick={() => void card.act.press()} className={QUIET_BUTTON}>
+            {(failure || says) && (
+                <button type="button" onClick={readAgain} className={QUIET_BUTTON}>
                     {t('Load again')}
                 </button>
             )}
-            {saved && canUndo && !isTakenBack && receipt && (
+            {saved && canUndo && receipt && (
                 <UndoButton
                     key={receipt}
                     receiptId={receipt}
                     onWaiting={setIsUndoing}
                     onUndone={() => {
-                        setUndone(receipt);
+                        setBefore(saved);
+                        setIsUndoing(false);
                         void card.act.press();
-                        onUndone();
+                        void askPage();
                     }}
                 />
             )}
@@ -141,11 +168,7 @@ export function SavedDay({
                     {t('Close the day')}
                 </button>
             )}
-            {next && !isTakenBack && !isUndoing && (
-                <button type="button" onClick={next.go} className={QUIET_BUTTON}>
-                    {t('Go on to :day', { day: dayInWords(next.day, locale, 'long') })}
-                </button>
-            )}
+            {!isReading && !isUndoing && <GoOn next={next} />}
         </section>
     );
 }

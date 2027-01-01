@@ -29,7 +29,7 @@ export interface Filling {
 }
 
 export interface Offered {
-    /** The IDs that a choice offers, for the blanks as they are. A choice in the lines of a list is `list.blank`. */
+    /** The IDs that a choice offers, for the blanks as they are. */
     choices?: (blanks: Blanks) => Record<string, string[]>;
 }
 
@@ -39,6 +39,8 @@ interface Kept extends Filling {
     /** Of a save without an answer: the card comes back locked, with what the same request needs. */
     isLocked: boolean;
     shown: Shown | null;
+    /** The boxes that stay on the card, also when they are empty again. */
+    boxes?: string[];
     at: number;
 }
 
@@ -78,6 +80,7 @@ export class Act {
     private isTouched = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
+    private boxes = new Set<string>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private show: (view: ActView) => void = () => {};
 
@@ -91,6 +94,17 @@ export class Act {
     /** Whether the tab or the phone really holds this card, so that a page that is left does not lose it. */
     get isKept(): boolean {
         return this.inTab()?.key === this.key || this.onPhone().some(({ key }) => key === this.key);
+    }
+
+    /**
+     * Whether the door asked this card for the blank, or the blank held something on it. A blank of a line is
+     * `list.position.blank`.
+     *
+     * Decided: such a box stays for the life of the card, because a box that goes while a person types takes the focus and
+     * the keyboard with it. The price is an empty box that is not needed.
+     */
+    hasBox(name: string): boolean {
+        return this.boxes.has(name);
     }
 
     get isUntouched(): boolean {
@@ -256,6 +270,7 @@ export class Act {
     private replace(card: Partial<Kept> & { blanks: Blanks; says?: Says }) {
         this.newest++;
         clearTimeout(this.timer);
+        if (card.key !== undefined) this.boxes = new Set(card.boxes);
         this.key = card.key ?? this.key;
         this.answers = card.answers ?? {};
         this.filledFrom = card.filledFrom ?? this.filledFrom;
@@ -325,6 +340,7 @@ export class Act {
                     this.set({ busy: false, says: { kind: 'no_answer' } });
                 } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'needs_blank', blanks: outcome.blanks } });
+                    this.keepInTab();
                 }
                 return;
             case 'question':
@@ -371,6 +387,9 @@ export class Act {
 
     private set(changes: Partial<ActView>) {
         this.view = { ...this.view, ...changes };
+        const { blanks, says } = this.view;
+        const asked = says?.kind === 'needs_blank' ? says.blanks.map(({ name }) => name) : [];
+        for (const name of [...asked, ...filledBlanks(blanks)]) this.boxes.add(name);
         this.show(this.view);
     }
 
@@ -395,6 +414,7 @@ export class Act {
             filledFrom,
             isLocked,
             shown: isLocked ? shown : null,
+            boxes: [...this.boxes],
             at: Date.now(),
         };
         // While a locked card of another tab is shown, the card of this tab waits.
@@ -433,15 +453,17 @@ export class Act {
 function withoutGone(blanks: Blanks, { choices }: Offered): Blanks {
     const now = { ...blanks };
     for (const [name, ids] of Object.entries(choices?.(now) ?? {})) {
-        const [list, blank] = name.split('.');
-        const lines = now[list];
-        if (Array.isArray(lines)) {
-            now[list] = lines.map((line) => (ids.includes(line[blank]) ? line : { ...line, [blank]: '' }));
-        } else if (!ids.includes(now[name] as string)) {
-            now[name] = '';
-        }
+        if (!ids.includes(now[name] as string)) now[name] = '';
     }
     return now;
+}
+
+/** The names of the blanks that hold something, also those in the lines of a list. */
+export function filledBlanks(blanks: Blanks): string[] {
+    return Object.entries(blanks).flatMap(([name, value]) => {
+        if (!Array.isArray(value)) return value === '' ? [] : [name];
+        return value.flatMap((line, at) => filledBlanks(line).map((blank) => `${name}.${at}.${blank}`));
+    });
 }
 
 /**

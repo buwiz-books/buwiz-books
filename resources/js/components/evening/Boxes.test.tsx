@@ -1,6 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { emptyEvening } from '@/components/evening/Boxes';
 import type { Line } from '@/types/act';
-import { CARINDERIA, look, open, PAGE, READY, save, server, SOFTWARE, startServer, stopServer } from './testEvening';
+import {
+    CARINDERIA,
+    look,
+    open,
+    OPEN,
+    PAGE,
+    READY,
+    save,
+    server,
+    SOFTWARE,
+    startServer,
+    stopServer,
+} from './testEvening';
 
 const page = vi.hoisted(() => ({ url: '', locale: 'en' }));
 
@@ -138,19 +151,74 @@ it('without a drawer each line names its place', async () => {
     await look(READY);
 });
 
-it('a place that is not offered any more is taken out of its line with the next change', async () => {
-    const mounted = await open();
-    mounted.change('paid_out.0.what', 'Ice');
-    (mounted.find((props) => props['aria-label'] === 'More: Paid out').onClick as () => void)();
-    mounted.change('paid_out.0.from', 'box');
+const KEPT_AS = 'books.act.1:1:carinderia:day.close:shop-1';
+
+it.each<[string, Line, string]>([
+    ['paid_out', { what: 'Ice', amount: '90', person: '', from: 'box' }, 'from'],
+    ['wallet_in', { place: 'box', amount: '90' }, 'place'],
+    ['not_paid', { person: 'Dodong', amount: '90' }, 'person'],
+    ['old_debts_paid', { person: 'Tess', amount: '90', place: 'box' }, 'place'],
+    ['money_in_no_sale', { why: 'deposit', amount: '90', person: 'Tess', place: 'box' }, 'place'],
+    ['money_in_no_sale', { why: 'deposit', amount: '90', person: 'Tess', place: 'box' }, 'person'],
+])('a line keeps what is not offered any more, and its field: %s', async (list, line, blank) => {
+    const { blanks } = emptyEvening(OPEN, CARINDERIA);
+    server.tab.set(
+        KEPT_AS,
+        JSON.stringify({
+            key: 'card-1',
+            blanks: { ...blanks, [list]: [line] },
+            answers: {},
+            filledFrom: '',
+            isLocked: false,
+            shown: null,
+            at: 1,
+        }),
+    );
+    const mounted = await open({}, READY);
     const places = CARINDERIA.places.filter(({ id }) => id !== 'box');
-    server.page = { ...PAGE, shops: [{ ...CARINDERIA, places }] };
-    await look(READY);
-    // The page asks again after a minute, because its first request had no answer.
+    server.page = { ...PAGE, people: [], shops: [{ ...CARINDERIA, places }] };
     await vi.advanceTimersByTimeAsync(60_000);
-    expect((server.sent[0].blanks.paid_out as Line[])[0].from).toBe('box');
-    expect(mounted.find((props) => props.id === 'paid_out.0.from').value).toBe('box');
-    mounted.change('paid_out.0.amount', '90');
+    mounted.change('drawer_now', '3,270');
     await look(READY);
-    expect((server.sent[1].blanks.paid_out as Line[])[0]).toEqual({ what: 'Ice', amount: '90', person: '', from: '' });
+    expect(server.sent.at(-1)?.blanks[list]).toEqual([line]);
+    expect(mounted.find((props) => props.id === `${list}.0.${blank}`).value).toBe(line[blank]);
+    expect(mounted.text().includes('—')).toBe(line[blank] === 'box' || list === 'money_in_no_sale');
+});
+
+it('a box that the door asked for, or that held something, stays on the card', async () => {
+    const mounted = await open();
+    const why = 'Write what was in the drawer in the morning.';
+    await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why }] });
+    // The answer came after the press, and a reload still knows it.
+    expect(has(await open({}, READY), 'drawer_start')).toBe(true);
+    for (const value of ['2', '']) {
+        mounted.change('drawer_start', value);
+        expect(mounted.find((props) => props.id === 'drawer_start').value).toBe(value);
+    }
+
+    mounted.click('Something else');
+    mounted.click('Total by the register');
+    (mounted.find((props) => props['aria-label'] === 'More: Paid out').onClick as () => void)();
+    mounted.change('said_total', '4');
+    mounted.change('paid_out.0.person', 'Dodong');
+    await look(READY);
+    const again = await open({}, READY);
+    for (const id of ['said_total', 'paid_out.0.person']) {
+        again.change(id, '');
+        expect(has(again, id)).toBe(true);
+    }
+    expect(has(again, 'paid_out.0.from')).toBe(false);
+    await look(READY);
+    const third = await open({}, READY);
+    for (const id of ['drawer_start', 'said_total', 'paid_out.0.person']) expect(has(third, id)).toBe(true);
+});
+
+it('another card does not keep the boxes of the one before', async () => {
+    const mounted = await open();
+    await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why: 'Fill this in.' }] });
+    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
+    await vi.advanceTimersByTimeAsync(60_000);
+    mounted.click('Go on to January 19, 2027');
+    expect(has(mounted, 'drawer_start')).toBe(false);
+    await look(READY);
 });

@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { BOX, EDGE, EDGE_WRONG, Group, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
-import type { Card, Filling, Offered } from '@/lib/act';
+import { filledBlanks, type Card, type Filling } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
-import type { Line } from '@/types/act';
+import type { Blanks, Line } from '@/types/act';
 
 export interface Named {
     id: string;
@@ -29,6 +29,8 @@ export interface Evening {
     state: 'open' | 'saved' | 'rest';
     /** What the one invoice for the small sales of a saved day says, where the country wants one. */
     one_invoice: string | null;
+    /** The save that this is the state of. Only a saved day has one. */
+    receipt_id: string | null;
 }
 
 const NEW_LINE = {
@@ -61,19 +63,12 @@ export function emptyEvening({ shop, day }: Evening, { has_drawer: hasDrawer }: 
     };
 }
 
-const ids = (places: OfferedPlace[]) => places.map(({ id }) => id);
 const moneyPlaces = ({ places, drawer_id: drawerId }: OfferedShop) =>
     places.filter((place) => place.takes_money || place.id === drawerId);
 
-export function choicesOf(shop: OfferedShop): Offered {
-    return {
-        choices: () => ({
-            'paid_out.from': ids(shop.places),
-            'wallet_in.place': ids(shop.places.filter((place) => place.takes_money)),
-            'old_debts_paid.place': ids(moneyPlaces(shop)),
-            'money_in_no_sale.place': ids(moneyPlaces(shop)),
-        }),
-    };
+/** Whether nobody filled in a box. A line without anything in it is no line. */
+export function isEmptyEvening(blanks: Blanks): boolean {
+    return filledBlanks(blanks).every((name) => name === 'shop' || name === 'day');
 }
 
 const ADD =
@@ -87,6 +82,9 @@ const ADD =
  *
  * Decided: the box for what stays is empty and has no number filled in, because that number is often what the drawer began
  * with, and the person counts first. The price is that Jen types it each evening.
+ *
+ * Decided: a line keeps its place when that place is not offered any more, and the door says what is wrong with it, because
+ * an empty place means the drawer. The price is that the person picks another one.
  */
 export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: Named[] }) {
     const { t } = useTexts();
@@ -96,7 +94,6 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
     /** The line that was just added takes the focus. */
     const added = useRef('');
     const lines = (list: List) => blanks[list] as Line[];
-    const holds = (name: string) => blanks[name] !== '' || whyOf(card, name) !== undefined;
 
     const wallets = shop.places.filter((place) => place.is_wallet);
     const otherPlaces = shop.places.filter((place) => place.takes_money && !place.is_wallet);
@@ -140,10 +137,10 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
                     <option key={id} value={name} />
                 ))}
             </datalist>
-            {holds('drawer_start') && (
+            {card.act.hasBox('drawer_start') && (
                 <TextBlank card={card} name="drawer_start" label={t('In the drawer this morning')} kind="money" />
             )}
-            {(shop.has_drawer || holds('drawer_now')) && (
+            {(shop.has_drawer || card.act.hasBox('drawer_now')) && (
                 <TextBlank card={card} name="drawer_now" label={t('In the drawer now')} kind="money" isBig />
             )}
             <div>
@@ -151,13 +148,13 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
                     {wallets.map((place) => (
                         <WalletBox key={place.id} card={card} place={place} />
                     ))}
-                    {(shop.has_drawer || holds('i_took')) && (
+                    {(shop.has_drawer || card.act.hasBox('i_took')) && (
                         <TextBlank card={card} name="i_took" label={t('I took')} kind="money" />
                     )}
-                    {((shop.has_drawer && shop.has_box) || holds('stays_for_tomorrow')) && (
+                    {((shop.has_drawer && shop.has_box) || card.act.hasBox('stays_for_tomorrow')) && (
                         <TextBlank card={card} name="stays_for_tomorrow" label={t('Stays for tomorrow')} kind="money" />
                     )}
-                    {(hasTotal || holds('said_total')) && (
+                    {(hasTotal || card.act.hasBox('said_total')) && (
                         <TextBlank card={card} name="said_total" label={t('Total by the register')} kind="money" />
                     )}
                 </div>
@@ -224,7 +221,7 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
                             </button>
                         ),
                 )}
-                {showsRare && !hasTotal && !holds('said_total') && (
+                {showsRare && !hasTotal && !card.act.hasBox('said_total') && (
                     <button type="button" onClick={() => setHasTotal(true)} className={ADD}>
                         <Plus aria-hidden className="size-4" />
                         {t('Total by the register')}
@@ -335,7 +332,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
                 {lines.map((line, position) => {
                     if (isHidden?.(line)) return null;
                     const others = more.filter(
-                        (blank) => isWide || isNeeded(blank) || (line[blank.blank] ?? '') !== '',
+                        (blank) => isWide || isNeeded(blank) || card.act.hasBox(`${name}.${position}.${blank.blank}`),
                     );
                     return (
                         <li key={position} className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">

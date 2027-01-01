@@ -98,6 +98,7 @@ async fn jen_closes_with_boxes(app: Application) -> laravel::Result<()> {
         assert_eq!(day["numbers"]["sold"], "3850");
         assert_eq!(day["saved_at"], "2027-01-18T12:41:00Z");
         assert_eq!(day["receipt_id"], saved["receipt"]["id"]);
+        assert_eq!(page["evening"]["receipt_id"], saved["receipt"]["id"]);
         let (left, to_box) = if stays.is_empty() {
             ("3270", "0")
         } else {
@@ -375,8 +376,7 @@ async fn the_address_names_the_shop_and_the_day(app: Application) -> laravel::Re
     let (jen, carinderia) = Business::with_shop(&app, "carinderia").await?;
     let evening =
         async |query: &str| -> laravel::Result<Value> { Ok(jen.today(&jen.owner, query).await?["evening"].clone()) };
-    let on =
-        |shop: Uuid, day: &str, state: &str| json!({ "shop": shop, "day": day, "state": state, "one_invoice": null });
+    let on = |shop: Uuid, day: &str, state: &str| json!({ "shop": shop, "day": day, "state": state, "one_invoice": null, "receipt_id": null });
     assert_eq!(evening("").await?, on(carinderia, "2027-01-20", "open"));
     assert_eq!(evening("?day=2027-01-18").await?, on(carinderia, "2027-01-18", "open"));
     // A Sunday, on which the shop is closed.
