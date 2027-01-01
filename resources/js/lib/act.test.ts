@@ -226,12 +226,10 @@ describe('the table of the answers', () => {
             const requests = sent.length;
             card.change({ amount: '95' });
             card.load({ blanks: EMPTY, filledFrom: '' });
-            card.follow({ choices: () => ({ what: [] }) });
             card.renew(NEXT);
             await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
             expect(sent).toHaveLength(requests);
             expect(card.view).toMatchObject({ blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } });
-            card.follow({});
             assertOneCard(card);
         }
         const card = await reload(again, 'lost');
@@ -501,7 +499,6 @@ describe('what the page has now', () => {
     const MONDAY = '2027-01-18';
     const TUESDAY = '2027-01-19';
     const typed = { ...TYPED, day: MONDAY, who_got_it: 'dodong' };
-    const people = (...ids: string[]) => ({ choices: () => ({ who_got_it: ids }) });
     const look = () => vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
 
     it('only an untouched card follows the day, and the next one is untouched again', async () => {
@@ -534,7 +531,6 @@ describe('what the page has now', () => {
         expect(act.view.says).toEqual({ kind: 'signed_out' });
 
         const again = await reload(act, READY);
-        again.follow(people());
         again.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
         expect(again.view.blanks).toEqual({ ...TYPED, day: MONDAY });
         replies.push(READY);
@@ -551,7 +547,6 @@ describe('what the page has now', () => {
         act.change(TYPED);
         await look();
         await press(act, 'lost');
-        act.follow(people());
         expect(act.view.blanks).toEqual(typed);
         await press(act, ALREADY_DONE);
         expect(sent.at(-1)).toEqual(sent[1]);
@@ -574,16 +569,12 @@ describe('what the page has now', () => {
             ['needs a blank', NEEDS_BLANK, which === 'Save again' ? 'no_answer' : 'needs_blank'],
         ])('%s', async (_name, answer, says) => {
             const act = open({ blanks: { ...typed, ...EMPTY } });
-            act.follow(people('dodong'));
             replies.push(READY);
             act.change(TYPED);
             await look();
             if (which === 'Save again') await press(act, 'lost');
-            // The day is over, and the person is not in the business any more.
-            const arrives = () => {
-                act.follow(people('nena'));
-                act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
-            };
+            // The day is over.
+            const arrives = () => act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
             arrives();
             await press(act, answer);
             arrives();
@@ -596,24 +587,26 @@ describe('what the page has now', () => {
             if (says !== 'question' && says !== 'refused') return;
             replies.push(READY);
             act.change({ amount: '95' });
-            expect(act.view.blanks).toEqual({ ...typed, amount: '95', who_got_it: '' });
+            expect(act.view.blanks).toEqual({ ...typed, amount: '95' });
             await look();
         });
     });
 
-    it('a kept choice that is gone stays until the person changes a blank', async () => {
+    it('a choice that the door refuses stays until the person takes another one', async () => {
         const gone: Answer = { answer: 'refused', why: 'The person who got it is not in this business.' };
         const act = open({ blanks: typed });
         await press(act, 'lost');
         const again = await reload(act, gone);
-        again.follow(people('nena'));
         expect(again.view.blanks).toEqual(typed);
         await press(again, gone);
         expect(again.view.says).toMatchObject({ kind: 'refused' });
         replies.push(READY);
         again.change(TYPED);
         await look();
-        expect(again.view.blanks).toEqual({ ...typed, who_got_it: '' });
+        expect(again.view.blanks).toEqual(typed);
+        replies.push(READY);
+        again.change({ who_got_it: '' });
+        await look();
         await press(again, DONE);
         assertOneCard(again);
     });

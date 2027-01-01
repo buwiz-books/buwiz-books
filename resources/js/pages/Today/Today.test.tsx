@@ -911,8 +911,13 @@ it('a person who is not offered any more stands on the kept card, and can be cle
     await vi.advanceTimersByTimeAsync(0);
     expect(again.text()).toContain('Who got it?—');
     again.change('who_got_it', '');
-    expect(again.text()).not.toContain('Who got it?');
+    expect(again.text()).toContain('Who got it?');
+    expect(again.text()).not.toContain('—');
     await look(READY);
+    replies.push(READY);
+    const third = mount(<TodayShow {...TODAY} people={[]} />);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(third, 'who_got_it')).toBe('');
     await save(again, { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', day: '2027-01-18' } } });
     expect(sent.at(-1)).toMatchObject({ save: true, blanks: { amount: '90', who_got_it: '' } });
     expect(again.text()).toContain('Saved');
@@ -954,7 +959,7 @@ it.each([
         { shops: [{ ...TODAY.shops[0], drawer_id: null, has_drawer: false, has_box: false, places: [] }] },
     ],
     ['a shop', 'shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }],
-])('a kept choice that is gone is empty after the next change: %s', async (_name, blank, now) => {
+])('a choice that is not offered any more stays on a cost, and the door refuses it: %s', async (_name, blank, now) => {
     const first = mount(<TodayShow {...TODAY} />);
     first.change('who_got_it', 'dodong');
     await save(first, 'lost');
@@ -962,16 +967,18 @@ it.each([
 
     const again = mount(<TodayShow {...TODAY} {...now} />);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)?.blanks[blank]).not.toBe('');
+    const kept = sent[0].blanks[blank];
+    expect(kept).not.toBe('');
+    await save(again, { answer: 'refused', why: 'It is not in this business.' });
     again.change('amount', '90');
-    await look(READY);
-    expect(sent.at(-1)?.blanks[blank]).toBe('');
-    expect(again.text()).not.toMatch(/not in this business|No answer/);
-    expect(again.text()).toContain('Save');
-    if (blank === 'shop') expect(again.text()).toContain('Which shop?');
+    await look({ answer: 'refused', why: 'It is not in this business.' });
+    expect(sent.at(-1)?.blanks[blank]).toBe(kept);
+    expect(again.text()).toContain('—');
+    await save(again, { answer: 'refused', why: 'It is not in this business.' });
+    expect(again.text()).toContain('It is not in this business.');
 });
 
-it('a kept person who does not close the shop any more is empty after the next change', async () => {
+it('a person who does not close the shop any more stays on its card, and the door refuses them', async () => {
     const first = mount(shopPage({ ...CARWASH, who_closes: '1' }));
     await save(first, 'lost');
     replies.push({ answer: 'refused', why: 'The person who closes is not in this business.' });
@@ -979,10 +986,17 @@ it('a kept person who does not close the shop any more is empty after the next c
     await vi.advanceTimersByTimeAsync(0);
     const names = () => JSON.stringify(again.find((props) => props.id === 'who_closes').children);
     expect(names()).toContain('"—"');
+    const why = 'The person who closes is not in this business.';
+    await save(again, { answer: 'refused', why });
     again.change('name', 'Carwash');
+    expect(names()).toContain('"—"');
+    await look({ answer: 'refused', why });
+    expect(sent.at(-1)?.blanks.who_closes).toBe('1');
+    await save(again, { answer: 'refused', why });
+    expect(again.text()).toContain(why);
+    again.change('who_closes', '');
     expect(names()).not.toContain('"—"');
     await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
-    expect(sent.at(-1)?.blanks.who_closes).toBe('');
 });
 
 it('a new shop whose answer was lost locks the card, and the next one is another shop', async () => {

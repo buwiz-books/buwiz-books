@@ -104,9 +104,9 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
  * Decided: each shop keeps an evening of its own, and the address of another day too, because a count for one drawer must
  * never land in another. The price is that a locked evening shows only on the address of its shop.
  *
- * Decided: the card shows one day, every button is about that day, and only "Go on to …" leaves it, because an evening
- * that ends after the day of the shop would else be written on the next day. The price is one tap on a page that stayed
- * open. The table "What the page does when the day changes" has each state.
+ * Decided: the card shows one day and every button is about that day. An open evening without a number follows the day of
+ * the shop, like every untouched card, and every other one leaves its day only with "Go on to …", because what was typed
+ * or saved belongs to that day. The price is one tap on a page that stayed open. The table "What the page does when the day changes" has each state.
  */
 function EveningOfShop({
     evening,
@@ -129,8 +129,8 @@ function EveningOfShop({
     const of = dayAsked ? `${shop.id}@${dayAsked}` : shop.id;
     /** The day that the card shows, with the newest that the page knows of it. */
     const [known, setKnown] = useState(evening);
-    const card = useCard('day.close', emptyEvening(known, shop), {}, of);
-    const rest = useCard('day.rest', emptyRest(known), {}, of);
+    const card = useCard('day.close', emptyEvening(known, shop), of);
+    const rest = useCard('day.rest', emptyRest(known), of);
     const [isResting, setIsResting] = useState(false);
     /** The day whose boxes the person wants, whatever the page knows of it. */
     const [opened, setOpened] = useState('');
@@ -154,7 +154,10 @@ function EveningOfShop({
         one_invoice: null,
         receipt_id: null,
     };
-    useEffect(() => setKnown(shown), [evening, day]);
+    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
+    const isUnused = shown.state === 'open' && isEmpty && !isHeld && !receipt && !isResting && rest.act.isUntouched;
+    // Only when the page brings a day, so that the day stays while the person clears a number to type it again.
+    useEffect(() => setKnown(isUnused && opened !== day && undone !== day ? evening : shown), [evening, day]);
 
     const empty = emptyEvening(shown, shop);
     useEffect(() => {
@@ -178,12 +181,12 @@ function EveningOfShop({
         setOpened(day);
         leaveRest(shown);
     };
-    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
     const next =
         evening.day === day || isHeld
             ? undefined
             : {
                   day: evening.day,
+                  unsaved: isEmpty ? undefined : day,
                   go: () => {
                       setKnown(evening);
                       setUndone('');
@@ -283,13 +286,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
-    const card = useCard('cost.save', emptyCost(newest), {
-        choices: (blanks) => ({
-            shop: shops.map(({ id }) => id),
-            paid_from: placesOf(shops, blanks.shop)?.map(({ id }) => id) ?? [],
-            who_got_it: people.map(({ id }) => id),
-        }),
-    });
+    const card = useCard('cost.save', emptyCost(newest));
     useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
     const { blanks, says } = card.view;
     // Under an evening it is one button, and opens by itself when it holds something.
@@ -345,7 +342,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
             )}
             <div className="grid gap-5 sm:grid-cols-2">
                 <TextBlank card={card} name="day" label={t('Day')} kind="day" />
-                {(people.length > 0 || blanks.who_got_it !== '') && (
+                {(people.length > 0 || card.act.hasBox('who_got_it')) && (
                     <PickBlank
                         card={card}
                         name="who_got_it"

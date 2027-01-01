@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { BOX, EDGE, EDGE_WRONG, Group, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
+import { BOX, EDGE, EDGE_WRONG, Group, isGone, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
 import { filledBlanks, type Card, type Filling } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
 import type { Blanks, Line } from '@/types/act';
@@ -82,9 +82,6 @@ const ADD =
  *
  * Decided: the box for what stays is empty and has no number filled in, because that number is often what the drawer began
  * with, and the person counts first. The price is that Jen types it each evening.
- *
- * Decided: a line keeps its place when that place is not offered any more, and the door says what is wrong with it, because
- * an empty place means the drawer. The price is that the person picks another one.
  */
 export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: Named[] }) {
     const { t } = useTexts();
@@ -387,7 +384,6 @@ function Cell({
 }) {
     const look = `${BOX} text-base ${isWrong ? EDGE_WRONG : EDGE}`;
     if (blank.options) {
-        const isGone = value !== '' && !blank.options.some((option) => option.id === value);
         return (
             <select
                 id={id}
@@ -397,8 +393,7 @@ function Cell({
                 onChange={(event) => onChange(event.target.value)}
                 className={look}
             >
-                {/* A kept card shows that it holds something that is not offered any more. */}
-                {isGone && <option value={value}>—</option>}
+                {isGone(value, blank.options) && <option value={value}>—</option>}
                 <option value="">{none}</option>
                 {blank.options.map((option) => (
                     <option key={option.id} value={option.id}>

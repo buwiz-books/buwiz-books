@@ -1,5 +1,6 @@
+import { useState } from 'react';
 import { ChipsBlank } from '@/components/act/Blank';
-import { QUIET_BUTTON } from '@/components/act/QuestionCard';
+import { Asked, QUIET_BUTTON, useFocusBack } from '@/components/act/QuestionCard';
 import { CARD, SaveCard } from '@/components/act/SaveCard';
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
@@ -64,14 +65,47 @@ export function ShopAndDay({ name, day }: { name: string; day: string }) {
 /** The day that the shop has by now, when the card shows another one. */
 export interface NextDay {
     day: string;
+    /** The day on the card, when it has numbers that are not saved. */
+    unsaved?: string;
     go: () => void;
 }
 
 export function GoOn({ next }: { next?: NextDay }) {
     const { t, locale } = useTexts();
+    const [isAsking, setIsAsking] = useState(false);
+    const focusBack = useFocusBack();
     if (!next) return null;
+    const { unsaved } = next;
+    if (isAsking && unsaved) {
+        return (
+            <Asked
+                words={t('Your numbers for :day are not saved. Leave them?', {
+                    day: dayInWords(unsaved, locale, 'long'),
+                })}
+            >
+                <button type="button" onClick={next.go} className={QUIET_BUTTON}>
+                    {t('Leave them')}
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        focusBack.close();
+                        setIsAsking(false);
+                    }}
+                    className={QUIET_BUTTON}
+                >
+                    {t('Keep')}
+                </button>
+            </Asked>
+        );
+    }
     return (
-        <button type="button" onClick={next.go} className={QUIET_BUTTON}>
+        <button
+            ref={focusBack.button}
+            type="button"
+            onClick={() => (unsaved ? setIsAsking(true) : next.go())}
+            className={QUIET_BUTTON}
+        >
             {t('Go on to :day', { day: dayInWords(next.day, locale, 'long') })}
         </button>
     );

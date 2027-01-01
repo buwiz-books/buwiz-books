@@ -168,7 +168,7 @@ export function SavedDay({
                     {t('Close the day')}
                 </button>
             )}
-            {!isReading && !isUndoing && <GoOn next={next} />}
+            {!isReading && !isUndoing && <GoOn next={next && saved ? { ...next, unsaved: undefined } : next} />}
         </section>
     );
 }

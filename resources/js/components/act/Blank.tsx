@@ -73,10 +73,13 @@ interface OptionsProps extends BlankProps {
     alsoChange?: (id: string) => Record<string, string | boolean>;
 }
 
-/** A kept card shows that it holds something that is not offered any more. */
+/** Whether a choice holds something that is not offered any more. Then its card shows it as "—". */
+export function isGone(value: unknown, options: Array<{ id: string }>): boolean {
+    return value !== '' && !options.some(({ id }) => id === value);
+}
+
 export function GoneChip({ card, name, options }: Pick<OptionsProps, 'card' | 'name' | 'options'>) {
-    const value = card.view.blanks[name];
-    if (value === '' || options.some(({ id }) => id === value)) return null;
+    if (!isGone(card.view.blanks[name], options)) return null;
     return (
         <label className={`${CHIP} ${EDGE}`}>
             <input id={`${name}-gone`} type="radio" name={name} checked readOnly className={CHIP_INPUT} />—
@@ -129,7 +132,6 @@ export function Group({
 export function PickBlank({ card, name, label, options, none }: BlankProps & { options: Option[]; none: string }) {
     const why = whyOf(card, name);
     const value = card.view.blanks[name] as string;
-    const isGone = value !== '' && !options.some(({ id }) => id === value);
     return (
         <div>
             <label htmlFor={name} className={LABEL}>
@@ -143,8 +145,7 @@ export function PickBlank({ card, name, label, options, none }: BlankProps & { o
                 aria-describedby={why ? `${name}-why` : undefined}
                 className={`${BOX} text-base ${why ? EDGE_WRONG : EDGE}`}
             >
-                {/* A kept card shows that it holds something that is not offered any more. */}
-                {isGone && <option value={value}>—</option>}
+                {isGone(value, options) && <option value={value}>—</option>}
                 <option value="">{none}</option>
                 {options.map((option) => (
                     <option key={option.id} value={option.id}>

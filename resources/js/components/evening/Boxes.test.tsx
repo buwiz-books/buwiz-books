@@ -218,7 +218,7 @@ it('another card does not keep the boxes of the one before', async () => {
     await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why: 'Fill this in.' }] });
     server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
     await vi.advanceTimersByTimeAsync(60_000);
-    mounted.click('Go on to January 19, 2027');
+    expect(mounted.text()).toContain('January 19, 2027');
     expect(has(mounted, 'drawer_start')).toBe(false);
     await look(READY);
 });

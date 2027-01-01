@@ -4,7 +4,7 @@ import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip, GoneCh
 import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { useCard, type Card, type Filling, type Offered } from '@/lib/act';
+import { useCard, type Card, type Filling } from '@/lib/act';
 import { useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
@@ -49,10 +49,6 @@ function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
     return { blanks, filledFrom };
 }
 
-function offeredOf(people: TodayShopProps['people']): Offered {
-    return { choices: () => ({ who_closes: people.map(({ id }) => id) }) };
-}
-
 export default function TodayShop({ canSave, ...given }: TodayShopProps) {
     const { newest, ask } = useNewest<ShopValues>('/shop', given, isWhole);
     const { workspace } = usePage<SharedProps>().props;
@@ -85,7 +81,7 @@ function useNewestShop({ act }: Card, shops: LoadedShop[]) {
 function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) => Promise<PageAnswer<ShopValues>> }) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), offeredOf(people));
+    const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP));
     useNewestShop(card, shops);
     const { blanks, says } = card.view;
 

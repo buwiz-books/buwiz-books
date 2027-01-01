@@ -28,11 +28,6 @@ export interface Filling {
     filledFrom: string;
 }
 
-export interface Offered {
-    /** The IDs that a choice offers, for the blanks as they are. */
-    choices?: (blanks: Blanks) => Record<string, string[]>;
-}
-
 interface Kept extends Filling {
     key: string;
     answers: Answers;
@@ -75,7 +70,6 @@ export class Act {
     private key: string;
     private answers: Answers = {};
     private filledFrom: string;
-    private offered: Offered = {};
     /** Somebody typed or pressed on it, or it was kept. */
     private isTouched = false;
     /** Only the answer to the newest request counts. */
@@ -126,17 +120,17 @@ export class Act {
         this.show = () => {};
     }
 
+    /**
+     * Decided: a choice that is not offered any more stays on the card until the person takes another one, and the door
+     * says what is wrong with it, because an empty choice would say that the person named nobody. The price is a refusal.
+     */
     change(blanks: Blanks) {
         if (this.view.busy || this.view.isLocked) return;
-        const all = withoutGone({ ...this.view.blanks, ...blanks }, this.offered);
+        const all = { ...this.view.blanks, ...blanks };
         if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
         else this.refill({ blanks: all });
         this.isTouched = true;
         this.keepInTab();
-    }
-
-    follow(offered: Offered) {
-        this.offered = offered;
     }
 
     /**
@@ -240,7 +234,7 @@ export class Act {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
         if (isSaveOfTheCard(says) && !isTakenBack) return this.start(empty);
-        const typed = withoutGone({ ...this.view.blanks, ...saved.blanks }, this.offered);
+        const typed = { ...this.view.blanks, ...saved.blanks };
         this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
         this.isTouched = true;
         this.keepInTab();
@@ -450,14 +444,6 @@ export class Act {
     }
 }
 
-function withoutGone(blanks: Blanks, { choices }: Offered): Blanks {
-    const now = { ...blanks };
-    for (const [name, ids] of Object.entries(choices?.(now) ?? {})) {
-        if (!ids.includes(now[name] as string)) now[name] = '';
-    }
-    return now;
-}
-
 /** The names of the blanks that hold something, also those in the lines of a list. */
 export function filledBlanks(blanks: Blanks): string[] {
     return Object.entries(blanks).flatMap(([name, value]) => {
@@ -540,10 +526,10 @@ export function cardsOf(userId: string | undefined): string {
 }
 
 /** `of` is what the card is about, when each has a card of its own: an evening is kept for its shop. */
-export function useCard(action: string, { blanks, filledFrom }: Filling, offered: Offered, of?: string): Card {
+export function useCard(action: string, { blanks, filledFrom }: Filling, of?: string): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
     const slug = workspace?.slug ?? '';
-    const card = useAct({
+    return useAct({
         url: workspacePath(slug, '/act'),
         action,
         blanks,
@@ -551,9 +537,6 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
         keepAs: `${cardsOf(auth.user?.id)}${slug}:${action}${of ? `:${of}` : ''}`,
         userId: auth.user?.id,
     });
-    // After each drawing, because the page can have something new.
-    useEffect(() => card.act.follow(offered));
-    return card;
 }
 
 /** A day of a shop as the door has it now. A press asks again. */

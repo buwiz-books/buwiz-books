@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Act, Filling, Offered } from '@/lib/act';
+import type { Act, Filling } from '@/lib/act';
 import type { Blanks, Receipt } from '@/types/act';
 import TodayShop, { type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
@@ -24,9 +24,8 @@ vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { childr
 // The page is drawn once for each answer, so the card stays the same between two drawings.
 vi.mock('@/lib/act', async (load) => {
     const real = await load<typeof import('@/lib/act')>();
-    const useCard = (action: string, filling: Filling, offered: Offered) => {
+    const useCard = (action: string, filling: Filling) => {
         page.act ??= new real.Act({ url: '/w/carinderia/act', action, ...filling });
-        page.act.follow(offered);
         return { view: page.act.view, act: page.act };
     };
     return { ...real, useCard };
