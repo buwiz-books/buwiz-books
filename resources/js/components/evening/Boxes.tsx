@@ -1,6 +1,17 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { BOX, EDGE, EDGE_WRONG, GoneMark, Group, LABEL, Options, TextBlank, Why, whyOf } from '@/components/act/Blank';
+import {
+    BOX,
+    EDGE,
+    EDGE_WRONG,
+    GoneMark,
+    Group,
+    LABEL,
+    Options,
+    TextBlank,
+    Why,
+    whyOfLines,
+} from '@/components/act/Blank';
 import { filledBlanks, type Card, type Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { nameKey } from '@/lib/nameKey';
@@ -177,7 +188,7 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
                 <TextBlank card={card} name="drawer_now" label={t('In the drawer now')} kind="money" isBig />
             )}
             <div>
-                <div className="grid grid-cols-2 items-end gap-3">
+                <div className="grid grid-cols-2 items-end gap-3 has-[[role=alert]]:items-start">
                     {wallets.map((place) => (
                         <WalletBox key={place.id} card={card} place={place} />
                     ))}
@@ -191,7 +202,7 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
                         <TextBlank card={card} name="said_total" label={t('Total by the register')} kind="money" />
                     )}
                 </div>
-                {!isPaidElsewhere && <Why id="wallet_in" why={whyOf(card, 'wallet_in')} />}
+                {!isPaidElsewhere && <Why id="wallet_in" why={whyOfLines(card, 'wallet_in').whole} />}
             </div>
             {lines('paid_out').length > 0 && (
                 <LinesBlank
@@ -302,13 +313,17 @@ export function useFullNames() {
 function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
     const { blanks, busy } = card.view;
     const lines = blanks.wallet_in as Line[];
-    const line = lines.find((line) => line.place === place.id);
+    const position = lines.findIndex((line) => line.place === place.id);
+    const line = lines.at(position === -1 ? lines.length : position);
     const change = (amount: string) => {
         const filled = { place: place.id, amount };
         const all = line ? lines.map((other) => (other === line ? filled : other)) : [...lines, filled];
         card.act.change({ wallet_in: all.filter((other) => other !== filled || amount !== '') });
     };
-    const why = whyOf(card, 'wallet_in');
+    const { whole, at } = whyOfLines(card, 'wallet_in');
+    // The box is its line, whatever the door says of that line.
+    const why = line && at(position);
+    const isWrong = Boolean(why ?? whole);
     return (
         <div>
             <label htmlFor={`wallet-${place.id}`} className={`${LABEL} wrap-anywhere`}>
@@ -321,9 +336,11 @@ function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
                 value={line?.amount ?? ''}
                 readOnly={busy}
                 onChange={(event) => change(event.target.value)}
-                aria-invalid={Boolean(why)}
-                className={`${BOX} ${why ? EDGE_WRONG : EDGE} text-base`}
+                aria-invalid={isWrong}
+                aria-describedby={why ? `wallet-${place.id}-why` : undefined}
+                className={`${BOX} ${isWrong ? EDGE_WRONG : EDGE} text-base`}
             />
+            <Why id={`wallet-${place.id}`} why={why} />
         </div>
     );
 }
@@ -360,7 +377,7 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
     const { t } = useTexts();
     const [isWide, setIsWide] = useState(false);
     const lines = card.view.blanks[name] as Line[];
-    const why = whyOf(card, name);
+    const { whole, at } = whyOfLines(card, name);
     const isShown = (line: Line, position: number, { blank }: Blank) =>
         isWide || isRequired(name, blank, line, hasDrawer) || card.act.hasBox(`${name}.${position}.${blank}`);
     const change = (position: number, blank: string, value: string) =>
@@ -377,7 +394,8 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
                 people={people}
                 value={line[blank.blank] ?? ''}
                 isReadOnly={card.view.busy}
-                isWrong={why !== undefined}
+                why={at(position, blank.blank)}
+                isWrong={whole !== undefined}
                 none={blank.isPlace && hasDrawer ? t('The drawer') : blank.label}
                 focusWhenAdded={(element) => {
                     if (!element || added.current !== `${name}.${position}` || blank !== first) return;
@@ -389,7 +407,7 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
         );
     };
     return (
-        <Group name={name} label={label} why={why}>
+        <Group name={name} label={label} why={whole}>
             <ul className="w-full space-y-2">
                 {lines.map((line, position) => {
                     if (isHidden?.(line)) return null;
@@ -425,17 +443,19 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
     );
 }
 
-function Cell({
-    id,
-    blank,
-    people,
-    value,
-    none,
-    isReadOnly,
-    isWrong,
-    focusWhenAdded,
-    onChange,
-}: {
+/** One field of a line, and the sentence of the door about it. */
+function Cell({ why, isWrong, ...field }: Omit<FieldProps, 'look'> & { why?: string; isWrong: boolean }) {
+    const id = field.id;
+    const look = `${BOX} text-base ${why || isWrong ? EDGE_WRONG : EDGE}`;
+    return (
+        <div className="min-w-0">
+            <Field {...field} look={look} whyId={why && `${id}-why`} />
+            <Why id={id} why={why} />
+        </div>
+    );
+}
+
+interface FieldProps {
     id: string;
     blank: Blank;
     people: NamedPerson[];
@@ -443,19 +463,23 @@ function Cell({
     /** What an empty choice says. */
     none: string;
     isReadOnly: boolean;
-    isWrong: boolean;
+    look: string;
+    whyId?: string;
     focusWhenAdded: (element: HTMLElement | null) => void;
     onChange: (value: string) => void;
-}) {
+}
+
+function Field({ id, blank, people, value, none, isReadOnly, look, whyId, focusWhenAdded, onChange }: FieldProps) {
     const { t } = useTexts();
     const nameFully = useFullNames();
-    const look = `${BOX} text-base ${isWrong ? EDGE_WRONG : EDGE}`;
     if (blank.options) {
         return (
             <select
                 id={id}
                 ref={focusWhenAdded}
                 aria-label={blank.label}
+                aria-invalid={Boolean(whyId)}
+                aria-describedby={whyId}
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
                 className={look}
@@ -472,7 +496,8 @@ function Cell({
             id={id}
             ref={focusWhenAdded}
             aria-label={blank.label}
-            aria-describedby={isGone ? `${id}-gone` : undefined}
+            aria-invalid={Boolean(whyId)}
+            aria-describedby={[isGone && `${id}-gone`, whyId].filter(Boolean).join(' ') || undefined}
             placeholder={isGone ? undefined : blank.label}
             inputMode={isMoney ? 'decimal' : undefined}
             list={isPerson ? 'people' : undefined}

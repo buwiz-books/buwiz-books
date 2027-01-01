@@ -14,6 +14,8 @@ export interface Answers {
 export interface NeedsBlank {
     name: string;
     why: string;
+    /** Everything that `why` says, when it is about lines of a list: the position from 1 on, and the blank of the line. */
+    lines?: Array<{ line: number; blank: string; why: string }>;
 }
 
 export interface ShownLine {
@@ -130,5 +132,13 @@ export interface ActView {
     day?: DayShown;
     says: Says | null;
     /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
-    heard?: { day: unknown; receipt: Receipt | null; turn: number };
+    heard?: Heard;
+}
+
+/** What the door said of a day, and in which turn it was asked. `state` is there when the door was asked for the day itself. */
+export interface Heard {
+    day: unknown;
+    state?: DayShown['state'];
+    receipt: Pick<Receipt, 'id' | 'action'> | null;
+    turn: number;
 }

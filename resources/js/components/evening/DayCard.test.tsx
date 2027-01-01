@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import {
+    CARINDERIA,
     DAY,
     DONE,
     look,
@@ -20,7 +21,8 @@ import {
     type Mounted,
     type Reply,
 } from './testEvening';
-import type { Evening } from './Boxes';
+import { emptyEvening, NEW_LINE, type Evening } from './Boxes';
+import type { Line } from '@/types/act';
 
 const page = vi.hoisted(() => ({
     url: '',
@@ -58,6 +60,13 @@ const isLocked = (mounted: Awaited<ReturnType<typeof open>>) => mounted.find((pr
 const valueOf = (mounted: Awaited<ReturnType<typeof open>>, id: string) =>
     mounted.find((props) => props.id === id).value;
 const keptInTab = () => [...server.tab.keys()];
+/** The page asks for its newest values, and gets this evening. */
+const comes = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+    server.page = { ...PAGE, evening };
+    server.replies.push(...replies);
+    await vi.advanceTimersByTimeAsync(86_401_000);
+    await settle(mounted);
+};
 const question = (kind: string, words: string, more = {}) => ({ answer: 'question', question: kind, words, ...more });
 const refused = (why: string, more = {}) => ({ answer: 'refused', why, ...more });
 const GAP = question('gap', 'The money says 3850 and the other number says 4000: 150 is missing. What happened?');
@@ -89,6 +98,29 @@ it('the card says what the door knows beside the sum', async () => {
     expect(link.href).toBe('/w/carinderia/today?shop=shop-1&day=2027-01-16');
 });
 
+it('a card that comes back with its sentence, because the day is open again, leaves the focus where it is', async () => {
+    const mounted = await open();
+    server.page = PAGE;
+    await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_now', why: 'Fill this in.' }] });
+    expect(server.focused).toEqual(['drawer_now']);
+    await comes(mounted, { ...OPEN, state: 'rest' });
+    expect(mounted.text()).toContain('Closed');
+    await comes(mounted, { ...OPEN });
+    expect(mounted.text()).toContain('Fill this in.');
+    expect(server.focused).toEqual(['drawer_now']);
+});
+
+it('the saved day reads itself again when the door said to the card behind it that nothing is saved', async () => {
+    const mounted = await open();
+    await tap(mounted, 'We were closed');
+    await tap(mounted, 'We were open');
+    await save(mounted, refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY);
+    expect(mounted.text()).toContain('Saved at 8:41 pm.');
+    await look({ ...READY, lines: [] }, { ...DAY, state: 'open', numbers: null, receipt_id: undefined });
+    await settle(mounted);
+    expect(mounted.text()).not.toContain('Saved at');
+});
+
 describe('the table of the evening', () => {
     it.each<[string, Reply[], string, 'open' | 'locked' | 'gone', 'kept' | 'dropped']>([
         ['done', [DONE, DAY], 'Saved at 8:41 pm.', 'gone', 'dropped'],
@@ -101,15 +133,9 @@ describe('the table of the evening', () => {
             ],
             'Not closed yet',
             'gone',
-            'dropped',
+            'kept',
         ],
-        [
-            'saved with another card',
-            [refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY],
-            SAVED_ALREADY,
-            'gone',
-            'dropped',
-        ],
+        ['saved with another card', [refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY], SAVED_ALREADY, 'gone', 'kept'],
         [
             'needs a blank',
             [{ answer: 'needs_blank', blanks: [{ name: 'paid_out', why: 'Line 2, amount: Fill this in.' }] }],
@@ -508,12 +534,6 @@ describe('a card is emptied only when what replaces it is there', () => {
     const GO_ON = 'Go on to January 19, 2027';
     const ON_THE_19TH = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
     const NO_ANSWER = 'No answer yet. Try again.';
-    const comes = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
-        server.page = { ...PAGE, evening };
-        server.replies.push(...replies);
-        await vi.advanceTimersByTimeAsync(86_401_000);
-        await settle(mounted);
-    };
     const byRequest = {
         show: async () => {
             const mounted = await openWithCount();
@@ -540,6 +560,7 @@ describe('a card is emptied only when what replaces it is there', () => {
         button: 'Load again',
         again: () => open({ evening: SAVED }, refused(SAVED_ALREADY, { receipt: RECEIPT })),
     };
+    const OF_SHOP = { component: 'Today/Show', props: { evening: ON_THE_19TH } } as never;
     const noPage = () => (server.page = null);
     const answers = (how: (options: VisitOptions) => unknown) => () =>
         page.visit.mockImplementation((_url, options) => void how(options));
@@ -562,7 +583,7 @@ describe('a card is emptied only when what replaces it is there', () => {
         [
             'a visit that leads to the sign-in page',
             byVisit,
-            answers((to) => to.onSuccess?.({ component: 'auth/Login' } as never)),
+            answers((to) => to.onSuccess?.({ component: 'auth/Login', props: {} } as never)),
             NO_ANSWER,
         ],
         ['a visit that is stopped', byVisit, answers((to) => to.onFinish?.({} as never)), NO_ANSWER],
@@ -580,7 +601,7 @@ describe('a card is emptied only when what replaces it is there', () => {
 
     it.each<[string, typeof byRequest, () => unknown, Reply[]]>([
         ['"Go on" by a request', byRequest, () => {}, []],
-        ['"Go on" by a visit', byVisit, answers((to) => to.onSuccess?.({ component: 'Today/Show' } as never)), []],
+        ['"Go on" by a visit', byVisit, answers((to) => to.onSuccess?.(OF_SHOP)), []],
         ['"Load again"', loadAgain, () => {}, [DAY, { answer: 'ready', lines: [], seen_hash: 'undo-1' }]],
     ])('it arrives, and nothing of the card is kept: %s', async (_name, way, arrives, replies) => {
         const mounted = await way.show();
@@ -592,13 +613,65 @@ describe('a card is emptied only when what replaces it is there', () => {
         expect(mounted.text()).not.toContain(NO_ANSWER);
     });
 
+    it.each<[string, Evening]>([
+        ['open again', OPEN],
+        ['a rest day', { ...OPEN, state: 'rest' }],
+    ])('"Load again" leads to the saved day, and the card stays when it is %s', async (_name, evening) => {
+        const mounted = await loadAgain.show();
+        server.page = { ...PAGE, evening };
+        await tap(mounted, 'Load again');
+        await tap(mounted, 'Leave them', READY);
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+        expect(keptInTab()).toHaveLength(1);
+        expect(mounted.text()).not.toContain('is saved already');
+        expect(mounted.text()).not.toContain(NO_ANSWER);
+        expect(server.sent.at(-1)).toMatchObject({ action: 'day.close', save: false });
+        expect(mounted.text()).toContain('Sold₱3,850');
+    });
+
+    it('"Go on" leads to the day of the shop, and the card stays when that is another one by now', async () => {
+        const mounted = await byRequest.show();
+        server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-20', shop_today: '2027-01-20' } };
+        await tap(mounted, GO_ON);
+        await tap(mounted, 'Leave them');
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+        await settle(mounted);
+        await tap(mounted, 'Go on to January 20, 2027');
+        await tap(mounted, 'Leave them');
+        expect(mounted.text()).toContain('Wednesday, January 20, 2027');
+        expect(keptInTab()).toEqual([]);
+    });
+
+    it('"Go on" asks about the numbers behind a rest day that was saved here', async () => {
+        await openWithCount();
+        const shop = 'books.act.1:1:carinderia:day.rest:shop-1';
+        const locked = {
+            key: 'rest-key-1',
+            blanks: { shop: 'shop-1', day: '2027-01-18', how_often: 'once' },
+            answers: {},
+            filledFrom: '',
+            isLocked: true,
+            shown: { ...READY, lines: [] },
+            at: 1,
+        };
+        server.phone.set(`${shop}:rest-key-1`, JSON.stringify(locked));
+        const rested = { ...DONE, receipt: { ...RECEIPT, action: 'day.rest', blanks: locked.blanks } };
+        const mounted = await open({}, READY, rested);
+        await comes(mounted, { ...ON_THE_19TH });
+        expect(mounted.text()).toContain('Closed');
+        await tap(mounted, GO_ON);
+        expect(mounted.text()).toContain('Your numbers for January 18, 2027 are not saved. Leave them?');
+        await tap(mounted, 'Keep');
+        expect(keptInTab()).toEqual(['books.act.1:1:carinderia:day.close:shop-1']);
+    });
+
     it('a number that is typed while the page is on its way stays', async () => {
         const mounted = await byVisit.show();
         await tap(mounted, GO_ON);
         await tap(mounted, 'Leave them');
         expect(keptInTab()).toHaveLength(1);
         mounted.change('drawer_now', '3,280');
-        page.visit.mock.calls[0][1].onSuccess?.({ component: 'Today/Show' } as never);
+        page.visit.mock.calls[0][1].onSuccess?.(OF_SHOP);
         await look(READY);
         expect(keptInTab()).toHaveLength(1);
         expect(valueOf(mounted, 'drawer_now')).toBe('3,280');
@@ -610,6 +683,104 @@ describe('a card is emptied only when what replaces it is there', () => {
         const other = await open({ shops, evening: { ...OPEN, shop: 'shop-2' } });
         expect(valueOf(other, 'drawer_now')).toBe('');
         expect(valueOf(await open({ shops }, READY), 'drawer_now')).toBe('3,270');
+    });
+});
+
+describe('the sentence of the door stands at the box that it is about', () => {
+    const places = [...CARINDERIA.places, { id: 'maya', name: 'Maya', takes_money: true, is_wallet: true }];
+    const shop = { ...CARINDERIA, places };
+    const WHY = 'Write an amount, such as 1,500 or 90.50.';
+    const wallet = (place: string, amount: string) => ({ place, amount });
+    it.each<[string, string, Line[], Array<[number, string]>, string[]]>([
+        ['one wallet', 'wallet_in', [wallet('gcash', 'x')], [[1, 'amount']], ['wallet-gcash']],
+        [
+            'two wallets, the second',
+            'wallet_in',
+            [wallet('gcash', '780'), wallet('maya', 'x')],
+            [[2, 'amount']],
+            ['wallet-maya'],
+        ],
+        [
+            'another place beside a wallet',
+            'wallet_in',
+            [wallet('gcash', '780'), wallet('box', 'x')],
+            [[2, 'amount']],
+            ['wallet_in.1.amount'],
+        ],
+        [
+            'a wallet and another place',
+            'wallet_in',
+            [wallet('box', 'x'), wallet('gcash', 'x')],
+            [
+                [1, 'amount'],
+                [2, 'amount'],
+            ],
+            ['wallet-gcash', 'wallet_in.0.amount'],
+        ],
+        ['another place, not chosen', 'wallet_in', [wallet('', '90')], [[1, 'place']], ['wallet_in.0.place']],
+        [
+            'paid out, after an empty line',
+            'paid_out',
+            [NEW_LINE.paid_out, { ...NEW_LINE.paid_out, what: 'Ice', amount: 'x' }],
+            [[2, 'amount']],
+            ['paid_out.1.amount'],
+        ],
+        [
+            'paid out, a field that was not there',
+            'paid_out',
+            [{ ...NEW_LINE.paid_out, what: 'Ice', amount: '90' }],
+            [[1, 'from']],
+            ['paid_out.0.from'],
+        ],
+        ['not paid yet', 'not_paid', [{ person: '', amount: '9' }], [[1, 'person']], ['not_paid.0.person']],
+        [
+            'an old debt',
+            'old_debts_paid',
+            [{ person: 'Tess', amount: 'x', place: '' }],
+            [[1, 'amount']],
+            ['old_debts_paid.0.amount'],
+        ],
+        [
+            'money in, no sale',
+            'money_in_no_sale',
+            [{ why: '', amount: '9', person: '', place: '' }],
+            [[1, 'why']],
+            ['money_in_no_sale.0.why'],
+        ],
+    ])('%s', async (_name, list, lines, needs, boxes) => {
+        const { blanks } = emptyEvening(OPEN, shop);
+        const kept = { key: 'card-1', answers: {}, filledFrom: '', isLocked: false, shown: null, at: 1 };
+        server.tab.set(
+            'books.act.1:1:carinderia:day.close:shop-1',
+            JSON.stringify({ ...kept, blanks: { ...blanks, [list]: lines } }),
+        );
+        const why = needs.map(([line, blank]) => `Line ${line}, ${blank}: ${WHY}`).join(' ');
+        const answer = {
+            answer: 'needs_blank',
+            blanks: [{ name: list, why, lines: needs.map(([line, blank]) => ({ line, blank, why: WHY })) }],
+        };
+        const mounted = await open({ shops: [shop] }, answer);
+        await save(mounted, answer);
+        expect(mounted.text()).not.toContain('Line ');
+        expect(mounted.text().split(WHY)).toHaveLength(boxes.length + 1);
+        for (const id of boxes) {
+            const box = mounted.find((props) => props.id === id);
+            expect(box).toMatchObject({ 'aria-invalid': true, 'aria-describedby': `${id}-why` });
+            expect(mounted.find((props) => props.id === `${id}-why`).role).toBe('alert');
+        }
+        const wrong = server.focused.at(-1);
+        expect(wrong).toBe(boxes[0]);
+        expect(() =>
+            mounted.find((props) => props['aria-invalid'] === true && !boxes.includes(String(props.id))),
+        ).toThrow();
+    });
+
+    it('a sentence about the whole list stays whole, with the list', async () => {
+        const mounted = await openWithCount();
+        const why = "Line 1 has no blank 'from'. Line 2, amount: Fill this in.";
+        await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'paid_out', why }] });
+        expect(mounted.text()).toContain(why);
+        expect(server.focused.at(-1)).toBe('paid_out.0.what');
     });
 });
 
@@ -678,4 +849,50 @@ it('under an evening a cost is one button, and a kept cost opens by itself', asy
     await look({ answer: 'needs_blank', blanks: [] });
     const again = await open({}, { answer: 'needs_blank', blanks: [] });
     expect(valueOf(again, 'amount')).toBe('90');
+});
+
+describe('"Add a cost" is open while its card is in work', () => {
+    const COST_RECEIPT = { ...RECEIPT, action: 'cost.save', blanks: { amount: '90', what: 'Ice', day: '2027-01-18' } };
+    const COST_READY = { ...READY, lines: [] };
+    const typed = async () => {
+        const mounted = await open();
+        await tap(mounted, 'Add a cost');
+        mounted.change('amount', '90');
+        await look(COST_READY);
+        return mounted;
+    };
+    const reloaded = async () => {
+        await typed();
+        return open({}, COST_READY);
+    };
+    const isOpenAndEmpty = (mounted: Mounted) => {
+        expect(valueOf(mounted, 'amount')).toBe('');
+        expect(() => mounted.click('Add a cost')).toThrow();
+    };
+    const submitCost = async (mounted: Mounted, ...replies: Reply[]) => {
+        server.replies.push(...replies);
+        const form = mounted.find((props) => props['aria-label'] === 'Add a cost' && 'onSubmit' in props);
+        (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+        await settle(mounted);
+    };
+
+    it.each([
+        ['typed here', typed],
+        ['back from a reload', reloaded],
+    ])('after "Add a cost" on a saved cost, and after "Leave it", an empty card is there: %s', async (_name, show) => {
+        const mounted = await show();
+        await submitCost(mounted, { answer: 'done', receipt: COST_RECEIPT }, COST_READY);
+        expect(mounted.text()).toContain('Saved');
+        server.page = PAGE;
+        await tap(mounted, 'Add a cost');
+        isOpenAndEmpty(mounted);
+        mounted.change('amount', '95');
+        await look(COST_READY);
+        await submitCost(mounted, 'lost');
+        const locked = show === reloaded ? await open({}, 'lost') : mounted;
+        await submitCost(locked, 'lost');
+        await tap(locked, 'Leave this one');
+        await tap(locked, 'Leave it');
+        isOpenAndEmpty(locked);
+    });
 });

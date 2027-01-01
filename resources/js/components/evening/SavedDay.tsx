@@ -11,7 +11,7 @@ import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { GoOn, ShopAndDay, type NextDay } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
-import type { DayShown } from '@/types/act';
+import type { DayShown, Heard } from '@/types/act';
 import type { SharedProps } from '@/types/books';
 
 /**
@@ -58,11 +58,11 @@ export function SavedDay({
     /** The save with this receipt was taken back here. Asks for the newest values of the page. */
     onUndone: (receipt?: string) => Promise<PageAnswer<object>>;
     /** The door says that the day is not saved. */
-    onNotSaved: () => void;
+    onNotSaved: (state: DayShown['state']) => void;
     /** Shows the boxes of the day that was taken back. */
-    onOpen: () => void;
+    onOpen: (heard?: Heard) => void;
     /** The day is not saved any more, and not by an Undo on this card. */
-    onChanged: (state: DayShown['state']) => void;
+    onChanged: (state: DayShown['state'], heard?: Heard) => void;
     /** To what the page shows after a press. */
     focus: FocusAfterPress;
 }) {
@@ -112,10 +112,11 @@ export function SavedDay({
         void card.act.press();
     }, [known, now, isUndoing, pageAnswer]);
     useEffect(() => {
-        if (now && now.state !== 'saved') onNotSaved();
+        if (now && now.state !== 'saved') onNotSaved(now.state);
     }, [now]);
     useEffect(() => {
-        if (hasChanged && now && now.state !== 'saved') onChanged(now.state);
+        const isNews = hasChanged || (now?.state === 'rest' && !before);
+        if (isNews && now && now.state !== 'saved') onChanged(now.state, card.view.heard);
     }, [hasChanged, now]);
 
     const money = (amount = '') => formatMoney(amount, shown?.currency, { everyDigit: true, hideZeroCentavos: true });
@@ -216,7 +217,7 @@ export function SavedDay({
                 />
             )}
             {(isTakenBack || isGone) && canUndo && (
-                <button type="button" onClick={onOpen} className={QUIET_BUTTON}>
+                <button type="button" onClick={() => onOpen(card.view.heard)} className={QUIET_BUTTON}>
                     {t('Close the day')}
                 </button>
             )}

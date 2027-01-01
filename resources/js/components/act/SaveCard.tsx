@@ -55,7 +55,11 @@ export function SaveCard({
 
     useEffect(forget, [view.says]);
 
+    // A card that comes back with its sentence, because the day is open again, was not pressed.
+    const told = useRef(view.says);
     useEffect(() => {
+        if (told.current === view.says) return;
+        told.current = view.says;
         if (view.says?.kind !== 'needs_blank') return;
         const why = form.current?.querySelector('[role="alert"]');
         why?.parentElement?.querySelector<HTMLElement>('input, select')?.focus();

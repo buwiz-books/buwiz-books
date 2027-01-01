@@ -5,7 +5,7 @@ import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
-import type { ActView, Answer, Answers, Blanks, Outcome, Receipt, Saved, Says, Shown } from '@/types/act';
+import type { ActView, Answer, Answers, Blanks, Heard, Outcome, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long a person stops typing before the card looks. */
@@ -72,6 +72,8 @@ export class Act {
     private filledFrom: string;
     /** Somebody typed or pressed on it, or it was kept. */
     private isTouched = false;
+    /** The person began it by a press: a button that opens it, or the end of the card before. */
+    private isBegun = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
     private boxes = new Set<string>();
@@ -114,6 +116,16 @@ export class Act {
 
     get isUntouched(): boolean {
         return !this.isTouched && !this.view.says;
+    }
+
+    /** Whether the person is on this card, also while nothing is on it. */
+    get isInWork(): boolean {
+        return this.isBegun || !this.isUntouched;
+    }
+
+    begin() {
+        this.isBegun = true;
+        this.show({ ...this.view });
     }
 
     open(show: (view: ActView) => void) {
@@ -254,6 +266,7 @@ export class Act {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
         if (this.isSaved) return this.start(empty);
+        this.forget();
         const typed = { ...this.view.blanks, ...saved.blanks };
         this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
         this.isTouched = true;
@@ -263,7 +276,26 @@ export class Act {
     /** The save of this card does not stand any more, so what is on the card is not saved. */
     takeBack() {
         const { says } = this.view;
-        if (says?.kind === 'saved') this.set({ says: { ...says, how: 'already_taken_back' } });
+        if (says?.kind !== 'saved') return;
+        this.set({ says: { ...says, how: 'already_taken_back' } });
+        this.keepBesideTheReceipt();
+    }
+
+    /**
+     * Decided: an evening beside a receipt that is not its save stays kept, with a new key, because its numbers are saved
+     * nowhere. The price is that a reload shows the boxes again and not the receipt.
+     */
+    private keepBesideTheReceipt() {
+        const { blanks } = this.view;
+        const atFirst = this.options.blanks;
+        const isFilled = Object.entries(blanks).some(
+            ([name, value]) => name !== 'day' && value !== atFirst[name] && filledBlanks({ [name]: value }).length > 0,
+        );
+        if (!this.isOfTheEvening || this.isSaved || !isFilled) return;
+        this.forget();
+        this.key = `card-${randomKey()}`;
+        this.answers = {};
+        this.keepInTab();
     }
 
     /**
@@ -278,6 +310,7 @@ export class Act {
     }
 
     private start(empty: Filling) {
+        this.isBegun = true;
         const kept = this.firstKept();
         if (kept) this.bringBack(kept);
         else this.replace({ ...empty, key: `card-${randomKey()}` });
@@ -322,7 +355,8 @@ export class Act {
         // The answer can open the card, and what it says depends on the card that asked.
         const wasLocked = this.view.isLocked;
         const receipt = standing(outcome);
-        if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, receipt, turn } });
+        const state = outcome.answer === 'shown' ? outcome.state : undefined;
+        if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, state, receipt, turn } });
         if (seenHash !== undefined || wasLocked) this.lock(outcome, seenHash !== undefined);
         this.take(outcome, why === 'press', wasLocked);
     }
@@ -409,6 +443,7 @@ export class Act {
     private saved(says: Saved) {
         this.forget();
         this.set({ busy: false, shown: null, says });
+        this.keepBesideTheReceipt();
     }
 
     private bringBack(kept: Kept) {
@@ -420,7 +455,13 @@ export class Act {
     private set(changes: Partial<ActView>) {
         this.view = { ...this.view, ...changes };
         const { blanks, says } = this.view;
-        const asked = says?.kind === 'needs_blank' ? says.blanks.map(({ name }) => name) : [];
+        const asked =
+            says?.kind === 'needs_blank'
+                ? says.blanks.flatMap(({ name, lines = [] }) => [
+                      name,
+                      ...lines.map(({ line, blank }) => `${name}.${line - 1}.${blank}`),
+                  ])
+                : [];
         for (const name of [...asked, ...filledBlanks(blanks)]) this.boxes.add(name);
         this.show(this.view);
     }
@@ -516,7 +557,7 @@ function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
 }
 
 /** The save that stands for what the card is about, or null for none. Nothing when the answer does not say it. */
-function standing(outcome: Outcome): Receipt | null | undefined {
+function standing(outcome: Outcome): Heard['receipt'] | undefined {
     switch (outcome.answer) {
         case 'done':
         case 'already_done':
@@ -528,6 +569,7 @@ function standing(outcome: Outcome): Receipt | null | undefined {
         case 'refused':
             return outcome.receipt;
         case 'shown':
+            return outcome.receipt_id ? { id: outcome.receipt_id, action: 'day.close' } : null;
         case 'needs_blank':
         case 'none':
         case 'signed_out':

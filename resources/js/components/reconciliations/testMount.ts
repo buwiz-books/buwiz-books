@@ -68,6 +68,16 @@ export const testHooks = {
     },
 };
 
+/** What an element with a `ref` can do here. */
+interface Stand {
+    tag: string;
+    role: unknown;
+    parentElement: Stand | null;
+    children: Stand[];
+    focus: () => void;
+    querySelector: (wanted: string) => Stand | null;
+}
+
 /**
  * Runs `root` and the function components in it. Elements of other kinds count as plain tags.
  *
@@ -77,6 +87,7 @@ export const testHooks = {
 export function mount(root: Element, onFocus?: (props: Record<string, unknown>) => void) {
     let instances = new Map<string, Slot[]>();
     let tags: Element[] = [];
+    let nodes = new Map<Record<string, unknown>, Stand>();
     let text = '';
     type Ref = ((element: object | null) => void) | { current: unknown };
     let refs = new Map<string, Ref>();
@@ -90,26 +101,47 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
         refs = new Map([...found].map(([id, [ref]]) => [id, ref]));
         for (const [id, ref] of before) if (refs.get(id) !== ref) give(ref, null);
         for (const [id, [ref, props]] of found)
-            if (before.get(id) !== ref) give(ref, { focus: () => onFocus?.(props), querySelector: () => null });
+            if (before.get(id) !== ref || typeof ref !== 'function') give(ref, nodes.get(props)!);
     };
 
-    const visit = (node: ReactNode, path: string, live: Map<string, Slot[]>) => {
+    const standFor = ({ type, props }: Element, parentElement: Stand | null): Stand => {
+        const stand: Stand = {
+            tag: type as string,
+            role: props.role,
+            parentElement,
+            children: [],
+            focus: () => onFocus?.(props),
+            querySelector: (wanted) => {
+                const isWanted = ({ tag, role }: Stand) =>
+                    wanted.split(', ').some((one) => one === tag || one === `[role="${role as string}"]`);
+                const below = (stand: Stand): Stand[] => stand.children.flatMap((child) => [child, ...below(child)]);
+                return below(stand).find(isWanted) ?? null;
+            },
+        };
+        parentElement?.children.push(stand);
+        nodes.set(props, stand);
+        return stand;
+    };
+
+    const visit = (node: ReactNode, path: string, live: Map<string, Slot[]>, parent: Stand | null = null) => {
         if (Array.isArray(node)) {
-            node.forEach((child: ReactNode, i) => visit(child, `${path}.${(child as Element | null)?.key ?? i}`, live));
+            node.forEach((child: ReactNode, i) =>
+                visit(child, `${path}.${(child as Element | null)?.key ?? i}`, live, parent),
+            );
         } else if (typeof node === 'string' || typeof node === 'number') {
             text += node;
         } else if (node && typeof node === 'object' && 'props' in node) {
-            const { type, props } = node as Element;
+            const { type, props, key } = node as Element;
             if (typeof type === 'function') {
-                const id = `${path}/${type.name}`;
+                const id = `${path}/${type.name}${key ?? ''}`;
                 slots = instances.get(id) ?? [];
                 nextSlot = 0;
                 live.set(id, slots);
-                visit((type as Component)(props), id, live);
+                visit((type as Component)(props), id, live, parent);
             } else {
                 tags.push(node as Element);
-                if (props.ref) found.set(`${path}/${type as string}`, [props.ref as Ref, props]);
-                visit(props.children as ReactNode, path, live);
+                if (onFocus && props.ref) found.set(`${path}/${type as string}`, [props.ref as Ref, props]);
+                visit(props.children as ReactNode, path, live, standFor(node as Element, parent));
             }
         }
     };
@@ -119,6 +151,7 @@ export function mount(root: Element, onFocus?: (props: Record<string, unknown>) 
             if (round === 50) throw new Error('The component does not settle');
             isStale = false;
             tags = [];
+            nodes = new Map();
             text = '';
             effects = [];
             found = new Map();

@@ -24,6 +24,19 @@ export function whyOf({ view }: Card, name: string): string | undefined {
     return view.says.blanks.find((blank) => blank.name === name)?.why;
 }
 
+/**
+ * The sentences of the door for the boxes of one list: `at` has the one for a field of a line, or for any field of it, and
+ * `whole` the one that is about no box alone.
+ */
+export function whyOfLines({ view }: Card, name: string) {
+    const needs = view.says?.kind === 'needs_blank' ? view.says.blanks.find((blank) => blank.name === name) : undefined;
+    return {
+        whole: needs?.lines ? undefined : needs?.why,
+        at: (position: number, field?: string) =>
+            needs?.lines?.find(({ line, blank }) => line === position + 1 && (!field || blank === field))?.why,
+    };
+}
+
 export function Why({ id, why }: { id: string; why?: string }) {
     const { said } = useTexts();
     if (!why) return null;
