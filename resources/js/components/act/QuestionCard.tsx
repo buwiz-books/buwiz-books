@@ -42,7 +42,18 @@ export function useFocusBack() {
     };
 }
 
-export function QuestionCard({ card, question, onNo }: { card: Card; question: Question; onNo: () => void }) {
+export function QuestionCard({
+    card,
+    question,
+    again,
+    onNo,
+}: {
+    card: Card;
+    question: Question;
+    /** The word of the action, for the button that repeats it. */
+    again: string;
+    onNo: () => void;
+}) {
     const { t, said } = useTexts();
     const yes = () => {
         switch (question.question) {
@@ -51,7 +62,7 @@ export function QuestionCard({ card, question, onNo }: { card: Card; question: Q
             case 'closed_month':
                 return t('Write it today');
             case 'look_again':
-                return t('Save');
+                return again;
         }
     };
     return (

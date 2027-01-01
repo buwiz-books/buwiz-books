@@ -468,9 +468,10 @@ What follows from it:
 |---|---|
 | Two tabs type | Each has its own card with its own key. A tab never shows or changes the open card of another tab. |
 | A page opens | Shows a locked card of its kind from the phone, the oldest first. It can be the one of another tab: "Save again" sends the same request, which is safe. Else the card of this tab, else an empty one. |
-| A locked card of another tab is shown | The card of this tab waits in the tab, and is shown after it. When the locked card opens without a receipt, it goes on under its key, and lives in memory while the other one waits. |
+| A locked card of another tab is shown | The card of this tab waits in the tab. The next card is found as when a page opens: another locked card first, then the card of this tab, then an empty one. When the locked card opens without a receipt, it goes on under its key, and lives in memory while the other one waits. |
 | The page is loaded again during a save, or after it got no answer | Is locked, also when the phone could not be written, because the tab holds the lock too. |
 | The tab can not be written | Lives in memory. The tab holds no older numbers of it. |
+| The browser's "Duplicate tab" copies the card of the tab with its key (a known limit) | The two tabs share one key, and the door answers the second save with "saved before, with other values". |
 | "Your numbers are kept" | Is said only when the tab or the phone holds the card. |
 
 What a card does when something around it changes. Each row has its test in `act.test`, `cards.test` or `Today.test`.

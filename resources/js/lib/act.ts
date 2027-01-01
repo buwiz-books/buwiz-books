@@ -98,7 +98,7 @@ export class Act {
 
     open(show: (view: ActView) => void) {
         this.show = show;
-        const kept = this.onPhone().at(0) ?? this.inTab();
+        const kept = this.firstKept();
         if (kept) this.bringBack(kept);
         else if (this.options.ownKey) void this.send('look');
     }
@@ -216,10 +216,9 @@ export class Act {
         this.start(empty);
     }
 
-    /** After a locked card of another tab, the card of this tab is still waiting. */
     private start(empty: Filling) {
-        const own = this.inTab();
-        if (own) this.bringBack(own);
+        const kept = this.firstKept();
+        if (kept) this.bringBack(kept);
         else this.replace({ ...empty, key: `card-${randomKey()}` });
     }
 
@@ -380,6 +379,11 @@ export class Act {
         if (!keepAs) return;
         phoneStorage.remove(`${keepAs}:${this.key}`);
         if (this.inTab()?.key === this.key) tabStorage.remove(keepAs);
+    }
+
+    /** A save without an answer comes before the card of this tab, because it may be saved already. */
+    private firstKept(): Kept | null {
+        return this.onPhone().at(0) ?? this.inTab();
     }
 
     private inTab(): Kept | null {

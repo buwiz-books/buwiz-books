@@ -811,6 +811,36 @@ describe('two tabs', () => {
         const again = await reload(ice, READY);
         expect(again.view).toMatchObject({ blanks: WATER, isLocked: true });
     });
+
+    it('after the receipt of a locked card the next one is the other locked card, and then the card of this tab', async () => {
+        const ice = await openWithIce();
+        await press(ice, 'lost');
+        vi.advanceTimersByTime(1);
+        phone.set(
+            `${KEEP_AS}:card-water`,
+            JSON.stringify({ ...inTab(), key: 'card-water', blanks: WATER, at: Date.now() }),
+        );
+        tab = tabB;
+        const bread = { what: 'Bread', amount: '20' };
+        tab.set(KEEP_AS, JSON.stringify({ key: 'card-bread', blanks: bread, answers: {}, filledFrom: '' }));
+        replies.push(READY);
+        const act = open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(act.view).toMatchObject({ blanks: TYPED, isLocked: true });
+        await press(act, ALREADY_DONE);
+
+        replies.push(READY);
+        act.next(NEXT);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(act.view).toMatchObject({ blanks: WATER, isLocked: true, says: { kind: 'no_answer' } });
+        await press(act, DONE);
+        expect(sent.at(-1)).toMatchObject({ save: true, repeat_key: 'card-water' });
+
+        replies.push(READY);
+        act.next(NEXT);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(act.view).toMatchObject({ blanks: bread, isLocked: false });
+    });
 });
 
 describe('an answer that belongs to the card before', () => {

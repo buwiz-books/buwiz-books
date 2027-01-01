@@ -117,6 +117,7 @@ export function UndoButton({
                 <QuestionCard
                     card={card}
                     question={says.question}
+                    again={t('Undo')}
                     onNo={() => {
                         focusBack.close();
                         card.act.no({ blanks: card.view.blanks, filledFrom: '' });

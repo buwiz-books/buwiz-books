@@ -1567,9 +1567,14 @@ export default function WorkspaceSettings({
 
                             {tokenList.length === 0 ? (
                                 <div className="px-6 py-10 text-center text-xs text-slate-400">
-                                    No workspace API tokens created yet. Create a{' '}
-                                    <code className="font-mono">tax:read</code> token to connect{' '}
-                                    <code className="font-mono">buwiz-forms</code>.
+                                    No workspace API tokens created yet.
+                                    {!workspace?.is_practice && (
+                                        <>
+                                            {' '}
+                                            Create a <code className="font-mono">tax:read</code> token to connect{' '}
+                                            <code className="font-mono">buwiz-forms</code>.
+                                        </>
+                                    )}
                                 </div>
                             ) : (
                                 <div className="divide-y divide-slate-100 dark:divide-slate-800">

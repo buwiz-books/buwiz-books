@@ -161,6 +161,9 @@ it.each([
     business.is_practice = false;
     expect(text.includes('This business is only for practice. Nothing goes out.')).toBe(isPractice);
     expect(text.includes(button)).toBe(!isPractice);
+    if (tab !== 'tokens') return;
+    expect(text).toContain('No workspace API tokens created yet.');
+    expect(text.includes('token to connect')).toBe(!isPractice);
 });
 
 it.each([true, false])('a practice business says why nobody can be invited: %s', (isPractice) => {

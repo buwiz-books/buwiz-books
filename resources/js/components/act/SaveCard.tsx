@@ -82,6 +82,7 @@ export function SaveCard({
                 <QuestionCard
                     card={card}
                     question={view.says.question}
+                    again={t('Save')}
                     onNo={() => {
                         focusBack.close();
                         act.no(empty);

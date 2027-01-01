@@ -559,6 +559,20 @@ it.each<[string, 'lost' | 'signed out', string, string]>([
     expect(mounted.text()).not.toContain(notSaid);
 });
 
+it('an Undo that asks to look again is repeated with its own word', async () => {
+    replies.push(READY);
+    const mounted = mount(<UndoButton receiptId="receipt-1" onUndone={() => {}} />);
+    await vi.advanceTimersByTimeAsync(0);
+    replies.push({ ...READY, answer: 'question', question: 'look_again', words: 'Look at it.', seen_hash: 'hash-2' });
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain('Look at it.');
+    expect(mounted.text()).not.toContain('Save');
+    replies.push({ answer: 'done', receipt: RECEIPT });
+    await load(mounted, 'Undo');
+    expect(sent.at(-1)).toMatchObject({ save: true, seen_hash: 'hash-2' });
+    expect(mounted.text()).toContain('Taken back');
+});
+
 it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken back: %s', async (answer) => {
     replies.push(READY);
     const onUndone = vi.fn();
