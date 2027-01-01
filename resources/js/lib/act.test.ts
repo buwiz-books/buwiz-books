@@ -320,6 +320,66 @@ it('a reload before the answer sends the same key', async () => {
     assertOneCard(again);
 });
 
+it('a kept card keeps what is on the card now', async () => {
+    const act = open();
+    act.change({ what: 'Ice', amount: '900' });
+    await press(act, READY);
+    await press(act, ANOTHER_ONE);
+    act.change({ amount: '90' });
+    const again = await reload(act, READY);
+    expect(again.view).toMatchObject({ blanks: TYPED, isLocked: false });
+    assertOneCard(again);
+
+    // The same for a blank that the page changes.
+    again.follow({ follows: { place: 'drawer' } });
+    replies.push(READY);
+    await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+    expect(again.view.blanks).toEqual({ ...TYPED, place: 'drawer' });
+    assertOneCard(again);
+});
+
+it('a locked card can be left after a second try without an answer', async () => {
+    const failed: Reply = { status: 500, body: {} };
+    const act = await openWithIce();
+    await press(act, failed);
+    expect(act.view).toMatchObject({ isLocked: true, canLeave: false });
+    act.leave(NEXT);
+    expect(act.view.blanks).toEqual(TYPED);
+
+    await press(act, failed);
+    expect(act.view).toMatchObject({ isLocked: true, canLeave: true });
+    await press(act, failed);
+    expect(act.view.canLeave).toBe(true);
+    assertOneCard(act);
+
+    act.leave(NEXT);
+    expect(act.view).toEqual({
+        blanks: EMPTY,
+        busy: false,
+        isLocked: false,
+        canLeave: false,
+        shown: null,
+        says: null,
+    });
+    expect(phone.size).toBe(0);
+    act.close();
+    const again = open();
+    expect(again.view.blanks).toEqual(EMPTY);
+
+    replies.push(READY);
+    act.change(TYPED);
+    await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+    expect(sent.at(-1)?.repeat_key).not.toBe(sent[0].repeat_key);
+});
+
+it('an answer to the second try takes the way out away', async () => {
+    const act = await openWithIce();
+    await press(act, 'lost');
+    await press(act, 'lost');
+    await press(act, REFUSED);
+    expect(act.view).toMatchObject({ isLocked: false, canLeave: false });
+});
+
 it('a save that landed before the reload comes back as the saved card', async () => {
     const act = await openWithIce();
     await press(act, 'lost');
@@ -342,7 +402,7 @@ it('a new key comes only after done', async () => {
     assertOneCard(act);
 
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: EMPTY, busy: false, isLocked: false, shown: null, says: null });
+    expect(act.view).toEqual({ blanks: EMPTY, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
     replies.push(READY);
     act.change(TYPED);
     await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
@@ -353,7 +413,7 @@ it('numbers that are not saved stay for the next card', async () => {
     const act = await openWithIce();
     await press(act, OTHER_VALUES);
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: TYPED, busy: false, isLocked: false, shown: null, says: null });
+    expect(act.view).toEqual({ blanks: TYPED, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
 });
 
 it('a double tap sends one request', async () => {
@@ -636,6 +696,10 @@ describe('two tabs', () => {
         replies.push(READY);
         other.change(WATER);
         await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+        expect(JSON.parse(phone.get(`${KEEP_AS}:${sent[0].repeat_key}`) ?? '')).toMatchObject({
+            blanks: TYPED,
+            isLocked: true,
+        });
         const requests = sent.length;
         await press(other);
         expect(sent).toHaveLength(requests);
@@ -661,12 +725,10 @@ describe('an answer that belongs to the card before', () => {
         };
     }
 
-    it.each<[string, (act: Act) => Promise<void>, Partial<ActView>]>([
+    it.each<[string, (act: Act, other: Act) => Promise<void>, Partial<ActView>]>([
         [
             'a card brought back from the phone',
-            async (act) => {
-                const other = open();
-                await vi.advanceTimersByTimeAsync(0);
+            async (act, other) => {
                 await press(other, 'lost');
                 await press(act);
             },
@@ -698,10 +760,10 @@ describe('an answer that belongs to the card before', () => {
         const first = await openWithIce();
         await press(first, REFUSED);
         const act = await reload(first, READY);
+        // The other tab has the same card.
+        const other = await reload(first, READY);
         const answerOldLook = await lookSlowly(act);
-        // The other tab opens the same card.
-        if (card.isLocked) replies.push(READY);
-        await replace(act);
+        await replace(act, other);
         expect(act.view).toMatchObject(card);
         await answerOldLook();
         expect(act.view).toMatchObject(card);

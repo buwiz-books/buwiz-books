@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -7,6 +8,24 @@ export const BIG_BUTTON =
     'flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-lg font-bold text-white hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60';
 export const QUIET_BUTTON =
     'flex min-h-12 w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 text-base font-semibold text-slate-800 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:opacity-60 aria-disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:hover:bg-slate-800';
+
+const focus = (element: HTMLElement | null) => element?.focus();
+
+/** A question on the card. It takes the focus, so the keyboard and the screen reader go on from here. */
+export function Asked({ words, children }: { words: string; children: ReactNode }) {
+    return (
+        <div
+            ref={focus}
+            tabIndex={-1}
+            role="alertdialog"
+            aria-label={words}
+            className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 focus:outline-none dark:border-amber-800 dark:bg-amber-950/40"
+        >
+            <p className="text-base font-semibold text-amber-950 dark:text-amber-100">{words}</p>
+            {children}
+        </div>
+    );
+}
 
 /** A question of the door, with its two answers. */
 export function QuestionCard({ card, question }: { card: Card; question: Question }) {
@@ -22,19 +41,14 @@ export function QuestionCard({ card, question }: { card: Card; question: Questio
         }
     };
     return (
-        <div
-            role="alertdialog"
-            aria-label={said(question.words)}
-            className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-800 dark:bg-amber-950/40"
-        >
-            <p className="text-base font-semibold text-amber-950 dark:text-amber-100">{said(question.words)}</p>
+        <Asked words={said(question.words)}>
             <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
                 {yes()}
             </button>
             <button type="button" onClick={() => card.act.no()} className={QUIET_BUTTON}>
                 {t('No')}
             </button>
-        </div>
+        </Asked>
     );
 }
 
@@ -48,7 +62,16 @@ function Line({ words }: { words: string }) {
 }
 
 /** One line about the last answer. The blanks and the questions speak for themselves. */
-export function Note({ says, isLocked = false }: { says: Says | null; isLocked?: boolean }) {
+export function Note({
+    says,
+    isLocked = false,
+    isUndo = false,
+}: {
+    says: Says | null;
+    isLocked?: boolean;
+    /** An Undo has no numbers of its own. */
+    isUndo?: boolean;
+}) {
     const { t, said } = useTexts();
     const { url } = usePage();
     const words = () => {
@@ -66,11 +89,12 @@ export function Note({ says, isLocked = false }: { says: Says | null; isLocked?:
             case 'changed':
                 return t('This shop was changed. Load it again.');
             case 'no_answer':
+                if (isUndo) return t('No answer yet. Press Undo again.');
                 return isLocked
                     ? t('No answer yet. Save again.')
                     : t('No answer yet. Your numbers are kept. Press again.');
             case 'signed_out':
-                return t('You are signed out. Your numbers are kept.');
+                return isUndo ? t('You are signed out.') : t('You are signed out. Your numbers are kept.');
             case 'stopped':
                 return says.why ? said(says.why) : t('Not saved. Reload the page and try again.');
         }

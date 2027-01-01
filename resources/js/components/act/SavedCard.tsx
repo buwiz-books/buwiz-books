@@ -108,8 +108,13 @@ export function UndoButton({
     return (
         <div lang={locale} className="space-y-3">
             {says && shown && <ShownLines shown={shown} />}
-            <Note says={says} />
-            {says?.kind === 'question' ? (
+            <Note says={says} isUndo />
+            {isUndone ? (
+                // Also when the page around it does not load again.
+                <p role="status" className="flex min-h-12 items-center justify-center text-base font-semibold">
+                    {t('Taken back')}
+                </p>
+            ) : says?.kind === 'question' ? (
                 <QuestionCard card={card} question={says.question} />
             ) : (
                 <button

@@ -114,5 +114,11 @@
     "A place of money of this shop is gone": "Wala na ang isang lagayan ng pera ng shop na ito",
     "There is no free name for the drawer": "Wala nang bakanteng pangalan para sa kaha",
     "Failed to write the receipt": "Hindi naisulat ang resibo",
-    "No answer yet. Try again.": "Wala pang sagot. Subukan ulit."
+    "No answer yet. Try again.": "Wala pang sagot. Subukan ulit.",
+    "No answer yet. Press Undo again.": "Wala pang sagot. Pindutin ulit ang Bawiin.",
+    "You are signed out.": "Naka-sign out ka.",
+    "Leave this one": "Iwan na ito",
+    "It may be saved. Look at the entries first. Leave it?": "Baka na-save na ito. Tingnan muna ang mga entry. Iwan na?",
+    "Leave it": "Iwan",
+    "Keep": "Huwag iwan"
 }

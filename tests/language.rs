@@ -4,11 +4,25 @@ use app::models::User;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
+use shop::Business;
+
+#[path = "support/shop.rs"]
+mod shop;
 
 async fn pick(app: &Application, person: &User, locale: &str) -> TestResponse {
     app.patch("/account/language")
         .acting_as(person)
         .json(json!({ "locale": locale }))
+        .await
+}
+
+/// Picks Tagalog on a page of the app.
+async fn pick_on(app: &Application, person: &User, back: Value) -> TestResponse {
+    app.patch("/account/language")
+        .acting_as(person)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .json(json!({ "locale": "fil", "back": back }))
         .await
 }
 
@@ -178,6 +192,60 @@ async fn a_person_picks_tagalog_and_it_stays(app: Application) -> laravel::Resul
     let html = app.get("/account").acting_as(&ana).await.text();
     assert!(html.contains(r#"<html lang="en">"#));
     assert_eq!(account_page(&app, &ana).await["props"]["locale_chosen"], false);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_person_stays_on_the_page_where_they_pick_the_language(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let today = "/w/carinderia/today";
+    let page = |person: User| {
+        app.get(today)
+            .acting_as(&person)
+            .header("X-Inertia", "true")
+            .header("X-Requested-With", "XMLHttpRequest")
+    };
+    assert_eq!(page(jen.owner.clone()).await.json()["props"]["locale_chosen"], false);
+
+    pick_on(&app, &jen.owner, json!(today)).await.assert_redirect_to(today);
+
+    let page = page(User::find_or_fail(jen.owner.id).await?).await.json();
+    assert_eq!(page["component"], "Today/Show");
+    assert_eq!(page["props"]["locale"], "fil");
+    assert_eq!(page["props"]["locale_chosen"], true);
+    Ok(())
+}
+
+#[laravel::test]
+async fn only_a_path_of_this_app_is_opened_after_the_language(app: Application) -> laravel::Result<()> {
+    let jen = User::factory().create().await?;
+    for path in [
+        "/",
+        "/account",
+        "/w/carinderia/today",
+        "/w/carinderia/today?day=2027-01-18&x=%2F",
+    ] {
+        pick_on(&app, &jen, json!(path)).await.assert_redirect_to(path);
+    }
+    for path in [
+        json!(null),
+        json!(""),
+        json!("account"),
+        json!("//example.com"),
+        json!("/w//example.com"),
+        json!("/\\example.com"),
+        json!("\\\\example.com"),
+        json!("https://example.com/account"),
+        json!("javascript:alert(1)"),
+        json!("/\t/example.com"),
+        json!("/account\r\nX-Other: 1"),
+        json!("/account\u{0}"),
+        json!("/account\u{7f}"),
+        json!("/with space"),
+        json!("/caf\u{e9}"),
+    ] {
+        pick_on(&app, &jen, path).await.assert_redirect_to("/account");
+    }
     Ok(())
 }
 

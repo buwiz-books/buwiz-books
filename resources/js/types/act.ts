@@ -88,6 +88,8 @@ export interface ActView {
     busy: boolean;
     /** The answer to a save is missing, so nothing on the card can change. */
     isLocked: boolean;
+    /** The same request was sent again and the answer is still missing, so the person may leave the card. */
+    canLeave: boolean;
     /** What the door showed for exactly these blanks. */
     shown: Shown | null;
     says: Says | null;

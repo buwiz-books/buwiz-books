@@ -112,6 +112,7 @@ function EditShop(props: TodayShopProps) {
         <SaveCard
             card={card}
             title={t('Shops')}
+            empty={fillingOf(NEW_SHOP)}
             onLoadAgain={() => loadAgain(blanks.shop, (now) => card.act.load(now))}
         >
             {shops.length > 0 && (

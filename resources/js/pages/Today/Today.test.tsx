@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
+import { UndoButton } from '@/components/act/SavedCard';
 import { LOOK_AFTER_MS } from '@/lib/act';
 import type { Blanks } from '@/types/act';
 import TodayShop, { type LoadedShop } from './Shop';
@@ -231,10 +232,82 @@ it('a save on its way holds back the blanks and the chips', async () => {
     await look(READY);
     const request = onItsWay<object>();
     await save(mounted, request.request);
-    expect(isReadOnly(mounted)).toBe(true);
-    await request.answer({ answer: 'refused', why: 'The books are closed.' });
+    const amount = () => mounted.find((props) => props.id === 'amount');
+    expect(amount().readOnly).toBe(true);
+    // Read-only and not disabled, so the focus and the keyboard of the phone stay.
     expect(isReadOnly(mounted)).toBe(false);
+    mounted.change('amount', '95');
+    mounted.change('who_got_it', 'dodong');
+    expect(valueOf(mounted, 'who_got_it')).toBe('');
+    await request.answer({ answer: 'refused', why: 'The books are closed.' });
+    expect(amount().readOnly).toBe(false);
     expect(valueOf(mounted, 'amount')).toBe('90');
+});
+
+it('the focus goes to the first missing blank, or to the question', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    const focus = vi.fn();
+    const blank = { querySelector: (names: string) => (names === 'input, select' ? { focus } : null) };
+    const form = mounted.find((props) => 'onSubmit' in props).ref as { current: object };
+    form.current = { querySelector: (name: string) => (name === '[role="alert"]' ? { parentElement: blank } : null) };
+    await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'amount', why: 'Fill this in.' }] });
+    mounted.text();
+    expect(focus).toHaveBeenCalledTimes(1);
+
+    await save(mounted, { answer: 'question', question: 'another_one', words: 'Is this another one?' });
+    const question = mounted.find((props) => props.role === 'alertdialog');
+    expect(question.tabIndex).toBe(-1);
+    (question.ref as (element: object) => void)({ focus });
+    expect(focus).toHaveBeenCalledTimes(2);
+});
+
+it('a locked card asks before it is left', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '90');
+    await look(READY);
+    await save(mounted, 'lost');
+    expect(mounted.text()).not.toContain('Leave this one');
+    await save(mounted, 'lost');
+
+    const question = 'It may be saved. Look at the entries first. Leave it?';
+    mounted.click('Leave this one');
+    expect(mounted.text()).toContain(question);
+    mounted.click('Keep');
+    expect(mounted.text()).not.toContain(question);
+    expect(valueOf(mounted, 'amount')).toBe('90');
+
+    mounted.click('Leave this one');
+    mounted.click('Leave it');
+    expect(valueOf(mounted, 'amount')).toBe('');
+    expect(isReadOnly(mounted)).toBe(false);
+    expect(mounted.text()).not.toMatch(/Leave|No answer/);
+    expect(valueOf(mount(<TodayShow {...TODAY} />), 'amount')).toBe('');
+});
+
+it.each<[string, 'lost' | 'signed out', string, string]>([
+    ['no answer', 'lost', 'No answer yet. Press Undo again.', 'Save'],
+    ['signed out', 'signed out', 'You are signed out.', 'numbers'],
+])('an Undo has its own sentence: %s', async (_name, reply, words, notSaid) => {
+    replies.push(READY);
+    const mounted = mount(<UndoButton receiptId="receipt-1" onUndone={() => {}} />);
+    await vi.advanceTimersByTimeAsync(0);
+    replies.push(reply);
+    mounted.click('Undo');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain(words);
+    expect(mounted.text()).not.toContain(notSaid);
+});
+
+it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken back: %s', async (answer) => {
+    replies.push(READY);
+    const onUndone = vi.fn();
+    const mounted = mount(<UndoButton receiptId="receipt-1" onUndone={onUndone} />);
+    await vi.advanceTimersByTimeAsync(0);
+    replies.push({ answer, receipt: RECEIPT });
+    mounted.click('Undo');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toBe('Taken back');
+    expect(onUndone).toHaveBeenCalledTimes(1);
 });
 
 it('a shop that is being loaded again holds back the chips', async () => {

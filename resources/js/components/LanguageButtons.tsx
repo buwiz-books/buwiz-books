@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 
 const LANGUAGES = [
     { locale: 'en', name: 'English' },
@@ -7,12 +7,13 @@ const LANGUAGES = [
 ] as const;
 
 export function LanguageButtons({ picked }: { picked?: string }) {
+    const { url } = usePage();
     const [saving, setSaving] = useState(false);
 
     const pick = (locale: string) =>
         router.patch(
             '/account/language',
-            { locale },
+            { locale, back: url.split('#')[0] },
             { preserveScroll: true, onStart: () => setSaving(true), onFinish: () => setSaving(false) },
         );
 

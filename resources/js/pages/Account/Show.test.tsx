@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import Show from './Show';
 
 const page = vi.hoisted(() => ({
+    url: '/account',
     props: { locale: 'en', locale_chosen: true, workspace: null, workspaces: [], auth: { user: { name: 'Jen' } } },
 }));
 const device = vi.hoisted(() => ({ isTouch: true }));

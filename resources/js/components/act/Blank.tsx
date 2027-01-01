@@ -55,6 +55,7 @@ export function TextBlank({ card, name, label, kind, isBig = false }: TextBlankP
                 inputMode={kind === 'money' ? 'decimal' : undefined}
                 autoComplete="off"
                 value={String(card.view.blanks[name])}
+                readOnly={card.view.busy}
                 onChange={(event) => card.act.change({ [name]: event.target.value })}
                 aria-invalid={Boolean(why)}
                 aria-describedby={why ? `${name}-why` : undefined}

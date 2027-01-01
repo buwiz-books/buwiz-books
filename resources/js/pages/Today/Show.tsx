@@ -137,7 +137,7 @@ function AddCost({ today, shops, people }: TodayShowProps) {
 
     const places = placesOf(shops, blanks.shop);
     return (
-        <SaveCard card={card} title={t('Add a cost')}>
+        <SaveCard card={card} title={t('Add a cost')} empty={{ blanks: empty, filledFrom: '' }}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (

@@ -67,8 +67,8 @@ export interface ActOptions {
  * Decided: the phone keeps each card under its own key, because two tabs can each have a card without an answer. The
  * price is an index for each kind of card, and that a page shows one kept card at a time: locked first, then the oldest.
  *
- * Decided: while the answer to a save is missing, the card is locked and offers only the same request again, because
- * other blanks under its key would hide what was saved. The price is that without a connection no other card can start.
+ * Decided: while the answer to a save is missing, the card is locked and offers the same request again, because other
+ * blanks under its key would hide what was saved. The price is that another card starts only after `leave`.
  */
 export class Act {
     view: ActView;
@@ -88,7 +88,7 @@ export class Act {
         this.options = options;
         this.key = options.ownKey ?? `card-${randomKey()}`;
         this.filledFrom = options.filledFrom ?? '';
-        this.view = { blanks: options.blanks, busy: false, isLocked: false, shown: null, says: null };
+        this.view = { blanks: options.blanks, busy: false, isLocked: false, canLeave: false, shown: null, says: null };
     }
 
     /** Brings back what was kept, and looks what became of it. */
@@ -180,6 +180,18 @@ export class Act {
     }
 
     /**
+     * Decided: a locked card has one way out, after a second try without an answer, because a door that keeps failing
+     * would hold back every other card. The price is that a card that was saved can be typed again: then the door asks
+     * "another one?" for a cost, and refuses the name of a shop.
+     */
+    leave(empty: Filling) {
+        if (this.view.busy || !this.view.canLeave) return;
+        this.forget();
+        this.replace({ ...empty, key: `card-${randomKey()}`, picked: [] });
+        this.catchUp();
+    }
+
+    /**
      * Decided: only here the blanks are replaced as a whole, and every answer that is still on its way is ignored from
      * then on, because it belongs to the card before. The price is that the new card looks again.
      */
@@ -191,7 +203,9 @@ export class Act {
         this.filledFrom = card.filledFrom ?? this.filledFrom;
         this.picked = card.picked ?? this.picked;
         const { blanks, isLocked = false, shown = null, says = null } = card;
-        this.set({ blanks, isLocked, shown, says });
+        this.set({ blanks, isLocked, canLeave: false, shown, says });
+        // Once the phone keeps a card, it keeps what is on the card now. The lock of another tab stays.
+        if (this.kept()?.isLocked === false) this.keep(false);
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -228,7 +242,8 @@ export class Act {
     /** Locks the card when the answer to a save is missing, and opens it when it is known what was saved. */
     private lock(outcome: Outcome, isSave: boolean) {
         const isLocked = this.view.isLocked ? !isAfterTheReceipt(outcome, isSave) : outcome.answer === 'none';
-        this.set({ isLocked });
+        const canLeave = isLocked && (this.view.canLeave || (this.view.isLocked && isSave));
+        this.set({ isLocked, canLeave });
         if (this.kept()) this.keep(isLocked);
     }
 

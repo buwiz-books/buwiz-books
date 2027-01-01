@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Note, NotLoaded, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
-import type { Card } from '@/lib/act';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Asked, Note, NotLoaded, QuestionCard, BIG_BUTTON, QUIET_BUTTON } from '@/components/act/QuestionCard';
+import type { Card, Filling } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
@@ -26,11 +26,14 @@ export function useLoad(load: () => Promise<Loaded>) {
 export function SaveCard({
     card,
     title,
+    empty,
     onLoadAgain = async () => 'loaded',
     children,
 }: {
     card: Card;
     title: string;
+    /** What a new card is filled with. */
+    empty: Filling;
     /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
     onLoadAgain?: () => Promise<Loaded>;
     children: ReactNode;
@@ -38,11 +41,19 @@ export function SaveCard({
     const { view, act } = card;
     const { t } = useTexts();
     const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
+    const form = useRef<HTMLFormElement>(null);
 
     useEffect(forget, [view.says]);
 
+    useEffect(() => {
+        if (view.says?.kind !== 'needs_blank') return;
+        const why = form.current?.querySelector('[role="alert"]');
+        why?.parentElement?.querySelector<HTMLElement>('input, select')?.focus();
+    }, [view.says]);
+
     return (
         <form
+            ref={form}
             noValidate
             aria-label={title}
             onSubmit={(event) => {
@@ -51,7 +62,8 @@ export function SaveCard({
             }}
             className={CARD}
         >
-            <fieldset disabled={view.isLocked || view.busy || isLoading} className="min-w-0 space-y-5">
+            {/* While a press is on its way the blanks are only read-only, so the focus and the keyboard of the phone stay. */}
+            <fieldset disabled={view.isLocked || isLoading} aria-disabled={view.busy} className="min-w-0 space-y-5">
                 {children}
             </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
@@ -67,7 +79,36 @@ export function SaveCard({
                     {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
                 </button>
             )}
+            {view.canLeave && !view.busy && <LeaveCard onLeave={() => act.leave(empty)} />}
         </form>
+    );
+}
+
+/** The way out of a locked card. */
+function LeaveCard({ onLeave }: { onLeave: () => void }) {
+    const { t } = useTexts();
+    const [isAsking, setIsAsking] = useState(false);
+
+    if (!isAsking) {
+        return (
+            <button
+                type="button"
+                onClick={() => setIsAsking(true)}
+                className="mx-auto flex min-h-11 items-center px-3 text-base font-semibold text-slate-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--color-app-action-primary)] dark:text-slate-300"
+            >
+                {t('Leave this one')}
+            </button>
+        );
+    }
+    return (
+        <Asked words={t('It may be saved. Look at the entries first. Leave it?')}>
+            <button type="button" onClick={onLeave} className={QUIET_BUTTON}>
+                {t('Leave it')}
+            </button>
+            <button type="button" onClick={() => setIsAsking(false)} className={QUIET_BUTTON}>
+                {t('Keep')}
+            </button>
+        </Asked>
     );
 }
 
