@@ -83,6 +83,8 @@
 //! Import and migration commits do not take it: they create thousands of keyed journals in one
 //! transaction, and the lock table has no room for a token for each.
 //!
+//! At the door, nothing before the level-2 tokens takes any lock on the workspace row, also not through a foreign key.
+//!
 //! The door (`actions::door`) takes the level-0 guard, then the member row `FOR SHARE`, so that the role stays as it is
 //! until the save ends, then the action-key token of the action and its repeat key, then the row of a shop day `FOR
 //! UPDATE`, and then the levels above. A closing of a day, an Undo of a day, a cost that the drawer of its shop paid

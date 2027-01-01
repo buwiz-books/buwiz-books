@@ -1555,6 +1555,7 @@ impl StandingDay {
                 "Something newer changed this day. Take that back first.",
             ));
         }
+        evening::assert_can_be_written_again(workspace_id, day, "this day").await?;
         let later: Option<Option<Date>> = db::query!(
             "SELECT MAX(day) FROM shop_days
              WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day > {day}"

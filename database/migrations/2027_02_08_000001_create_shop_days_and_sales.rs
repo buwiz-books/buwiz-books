@@ -1,12 +1,15 @@
 use laravel::db::{self, Transaction};
 
 /// One row for each shop and day, and every sale. A row is replaced or taken back, never erased.
+///
+/// A day belongs to its workspace through the key of its shop. It has no key of its own to `workspaces`, because a save
+/// makes the row before it may hold the row of the workspace, see `lock_order`.
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     db::query!(
         tx,
         "CREATE TABLE shop_days (
              id UUID PRIMARY KEY,
-             workspace_id UUID NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+             workspace_id UUID NOT NULL,
              shop_id UUID NOT NULL,
              day DATE NOT NULL,
              state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'waiting', 'saved', 'rest')),

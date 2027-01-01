@@ -1110,15 +1110,64 @@ async fn days_are_taken_back_from_the_last_one(app: Application) -> laravel::Res
     );
     assert_eq!(jen.undo(&payment, json!({})).await?["answer"], "done");
 
-    // A closed month asks, and the entries of today keep their tax day.
-    jen.closed_until("2027-01-18").await?;
-    let asked = jen.undo(&first, json!({})).await?;
-    assert_eq!(asked["question"], "closed_month", "{asked}");
-    assert_eq!(
-        jen.undo(&first, json!({ "write_today": true })).await?["answer"],
-        "done"
-    );
+    assert_eq!(jen.undo(&first, json!({})).await?["answer"], "done");
     assert_eq!(jen.balances([SOLD, DRAWER, OWED_TO_US]).await?, [0, 2_700, 795]);
+    jen.assert_the_evenings_fit().await
+}
+
+#[laravel::test]
+async fn a_day_in_the_closed_books_is_not_taken_back(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
+    let evening = |day: &str, morning: &str, now: &str| json!({ "shop": shop_id, "day": day, "drawer_start": morning, "drawer_now": now });
+    jen.done(
+        "day.close",
+        "day-key-1",
+        evening("2026-12-30", "1,500", "1,500"),
+        json!({}),
+    )
+    .await?;
+    let last = evening("2026-12-31", "", "2,700");
+    let december = jen.done("day.close", "day-key-2", last.clone(), json!({})).await?;
+    jen.closed_until("2026-12-31").await?;
+
+    for answers in [json!({}), json!({ "write_today": true })] {
+        let before = jen.everything().await?;
+        let refused = jen.undo(&december, answers).await?;
+        assert_eq!(
+            (&refused["answer"], said(&refused)),
+            (
+                &json!("refused"),
+                "The books are closed until 2026-12-31. Open them first, then take this day back."
+            )
+        );
+        assert_eq!(jen.everything().await?, before);
+    }
+    let new_year = evening("2027-01-01", "2,700", "2,700");
+    let january = jen.done("day.close", "day-key-3", new_year, json!({})).await?;
+    assert_eq!(jen.balances([SOLD, DRAWER]).await?, [-1_200, 2_700]);
+
+    jen.closed_until("2026-12-30").await?;
+    for receipt in [&january, &december] {
+        assert_eq!(jen.undo(receipt, json!({})).await?["answer"], "done");
+    }
+    assert_eq!(jen.balances([SOLD, DRAWER]).await?, [0, 1_500]);
+    jen.done("day.close", "day-key-4", last, json!({})).await?;
+    assert_eq!(jen.balances([SOLD, DRAWER]).await?, [-1_200, 2_700]);
+    jen.assert_the_evenings_fit().await
+}
+
+#[laravel::test]
+async fn an_open_day_with_an_old_debt_in_a_closed_month_is_asked(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = without_debts(&app, "carinderia").await?;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let from_before = json!({ "owed_before": { "tess": true } });
+    let day = jen.done("day.close", "day-key-1", evening, from_before).await?;
+    jen.closed_until("2027-01-17").await?;
+    let asked = jen.undo(&day, json!({})).await?;
+    assert_eq!(asked["question"], "closed_month", "{asked}");
+    let undone = jen.undo(&day, json!({ "write_today": true })).await?;
+    assert_eq!(undone["answer"], "done", "{undone}");
+    assert_eq!(jen.balances([SOLD, OWED_TO_US]).await?, [0, 0]);
     jen.assert_the_evenings_fit().await
 }
 

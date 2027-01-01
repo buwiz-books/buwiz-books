@@ -160,8 +160,9 @@ impl Plan for UndoPlan {
         })
     }
 
-    /// Decided: an Undo in a closed month is asked and not refused, because it repairs a mistake and the closed month stays
-    /// as it is. The price is that the month of today shows the opposite.
+    /// Decided: an Undo of a cost in a closed month is asked and not refused, because it repairs a mistake and the closed
+    /// month stays as it is. The price is that the month of today shows the opposite. An old debt that an open day wrote
+    /// into a closed month is asked about in the same way.
     fn closed_month(&self) -> Option<String> {
         let closed = self.closed_through?;
         let (moved, _) = self.lines.iter().find(|(line, _)| line.entry_date != line.old_date)?;

@@ -413,6 +413,36 @@ async fn undo_of_the_start_waits_for_saved_days(app: Application) -> laravel::Re
     Ok(())
 }
 
+#[laravel::test]
+async fn first_numbers_in_the_closed_books_are_not_taken_back(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::before_the_start(&app, "carinderia", "The Carinderia", json!({})).await?;
+    let start = with(
+        jen.start_of_the_carinderia(shop_id).await?,
+        json!({ "first_day": "2026-12-20" }),
+    );
+    let receipt = jen
+        .done("start.numbers", "start-key-1", start.clone(), json!({}))
+        .await?;
+    jen.closed_until("2026-12-31").await?;
+    for answers in [json!({}), json!({ "write_today": true })] {
+        let before = jen.everything().await?;
+        let refused = jen.undo(&receipt, answers).await?;
+        assert_eq!(
+            (&refused["answer"], &refused["why"]),
+            (
+                &json!("refused"),
+                &json!("The books are closed until 2026-12-31. Open them first, then take the first numbers back.")
+            )
+        );
+        assert_eq!(jen.everything().await?, before);
+    }
+    jen.closed_until("2026-12-19").await?;
+    assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done");
+    jen.done("start.numbers", "start-key-2", start, json!({})).await?;
+    assert_eq!(jen.balances([CAPITAL]).await?, [-67_635]);
+    Ok(())
+}
+
 const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
 
 /// Rule A in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.

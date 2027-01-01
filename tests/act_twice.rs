@@ -608,6 +608,39 @@ const DAY_IS_SAVED: &str = "This day is saved. Take the day back, add the cost, 
 const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
 const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Take the day back first.";
 
+/// A change of the currency holds the places and then takes the row of the business, so nobody may hold that row before
+/// the places.
+#[laravel::test]
+async fn a_new_day_does_not_hold_the_row_of_the_business_before_its_places(_app: Application) -> laravel::Result<()> {
+    for action in ["day.close", "cost.save"] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let blanks = if action == "day.close" {
+                evening
+            } else {
+                jen.ice(shop_id).await?
+            };
+            let body = jen.seen(action, "new-day-key-1", blanks).await;
+            // The save makes the row of its day, and then waits here for the row of its shop.
+            third
+                .batch(&format!(
+                    "BEGIN; SELECT id FROM shops WHERE id = '{shop_id}' FOR NO KEY UPDATE"
+                ))
+                .await?;
+            let take_the_business = format!("SELECT id FROM workspaces WHERE id = '{}' FOR UPDATE NOWAIT", jen.id);
+            let (answer, taken) = tokio::join!(
+                jen.knock(&jen.owner, body),
+                finish_once_waited_for(&mut third, 1, &take_the_business),
+            );
+            taken?;
+            assert_eq!(answer.json()["answer"], "done", "{action}");
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 #[laravel::test]
 async fn ice_and_closing_at_the_same_moment(_app: Application) -> laravel::Result<()> {
     in_own_database(async |jen, shop_id, mut third| {

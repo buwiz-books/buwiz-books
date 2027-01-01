@@ -509,7 +509,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Migration**
 
-- `shop_days`: shop_id UUID NOT NULL, double key. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
+- `shop_days`: shop_id UUID NOT NULL, double key. This key is its only tie to the business: no key to `workspaces`, so that making the row takes no lock there. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
 - `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'.
 - `costs`: ADD COLUMN shop_day_id. `money_lines`: ADD COLUMN shop_day_id and sale_id. All double keys.
 - `REVOKE DELETE ON shop_days, sales FROM app_runtime`.
@@ -583,7 +583,9 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | Undo of the day | done. All its entries are taken back, the day is open again, and a cost that was saved earlier that day stays |
 | Undo of the day while a later day of the shop is saved | refused: the last day goes first |
 | Undo of the day when somebody has paid a debt of that day, or a debt that it wrote down | refused: that payment goes first |
-| Undo of the day in a closed month | asks "write this today?", as for a cost |
+| Undo of a day that is on or before the date the books are closed until | refused: "The books are closed until 2026-12-31. Open them first, then take this day back." A day that is taken back must be closable again. The price: a wrong day in closed books waits until the bookkeeper opens them |
+| Undo of an open day that wrote an old debt into a closed month | asks "write this today?", as for a cost |
+| Undo of the first numbers when their first day is on or before that date | refused: "The books are closed until 2026-12-31. Open them first, then take the first numbers back." A first save for that day is refused there too |
 | Undo of the first numbers | refused while any day of the shop is saved, or when somebody has paid one of these debts. It takes all of them back, also when the receipt was a change |
 
 **Two people at the same moment**
@@ -657,6 +659,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - `jen_closes_her_day`: five entries, one receipt. Drawer 2,700, box 6,400, GCash 14,669, owed to us 905. The 300 is not a cost.
 - `one_undo_takes_the_whole_day_back`. `the_carwash_and_software_close_too`: box 14,650, GCash 16,890, owed to us 1,030; Software GCash 27,540.
 - `a_day_has_one_total`. `an_unpaid_plate_is_inside_the_total`: 3,850, not 4,110. `ice_said_again_is_asked_once`: cost 90, or 180.
+- `a_day_in_the_closed_books_is_not_taken_back`: 1,500 stays on December 30 and 2,700 on December 31, and the books are closed until December 31. The Undo of December 31 is refused, 0 rows. January 1 begins with 2,700. After the books are opened the days are taken back, and December 31 is closed again.
 - `a_person_can_not_pay_more_than_owed`: Tess owes 350 and pays 400: a question.
 - `a_debt_we_did_not_know`: the first numbers are empty and Tess pays 150. One question: "Did Tess owe this from before?" Yes: 150 is owed from the first day of the books, against Owner's Capital, and then it is paid. Sold stays 3,850. No: the 150 stays in the sales of today, sold is 4,000.
 - `ice_after_the_closing_is_refused`: 0 new rows, drawer and sold as before.

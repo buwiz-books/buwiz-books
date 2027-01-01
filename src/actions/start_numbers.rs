@@ -696,6 +696,7 @@ impl StandingStart {
             .await?
             .filter(|start| start.version == saved.version)
             .ok_or_else(|| laravel::Error::msg("Something newer changed the first numbers. Take that back first."))?;
+        evening::assert_can_be_written_again(workspace_id, start.first_day, "the first numbers").await?;
         let people = owed_at_the_start(workspace_id, shop_id).await?;
         assert_nobody_paid_too_much(workspace_id, &people, Without::StartOf(shop_id), &[]).await?;
         let name: Option<String> =

@@ -14,6 +14,7 @@ use super::cost_words::CostAccount;
 use super::kinds::{Who, name_key};
 use super::receipts::Receipt;
 use crate::accounting::CategoryMappingService;
+use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::date_in_timezone;
 use crate::lock_order::{lock_financial_account_scopes, lock_party_reference_creation, lock_workspace_no_key_update};
@@ -83,6 +84,19 @@ pub(super) async fn is_drawer_of(workspace_id: Uuid, place_id: Uuid, shop_id: Uu
     .scalar()
     .await?;
     Ok(found.is_some())
+}
+
+/// Refuses to take back what was saved for a day in the closed books.
+///
+/// Decided: this is refused and not asked, because what is taken back must be written again for the same day, and nothing
+/// new is written into closed books. The price: a wrong day there waits until the bookkeeper opens them.
+pub(super) async fn assert_can_be_written_again(workspace_id: Uuid, day: Date, what: &str) -> laravel::Result<()> {
+    match PeriodCloseService::closed_through(workspace_id).await? {
+        Some(closed) if day <= closed => Err(laravel::Error::msg(format!(
+            "The books are closed until {closed}. Open them first, then take {what} back."
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Makes the row of a day when it is not there yet, and holds it. An answer that is not done rolls the row back.
