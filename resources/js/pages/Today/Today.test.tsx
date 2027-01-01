@@ -1,4 +1,3 @@
-import type { ReactElement } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { LOOK_AFTER_MS } from '@/lib/act';
@@ -6,13 +5,7 @@ import type { Blanks } from '@/types/act';
 import TodayShop, { type LoadedShop } from './Shop';
 import TodayShow, { type TodayShowProps } from './Show';
 
-interface Reload {
-    only: string[];
-    onFinish?: () => void;
-    onSuccess?: (page: { props: object }) => void;
-}
-
-const page = vi.hoisted(() => ({ reload: vi.fn<(options: Reload) => void>() }));
+const page = vi.hoisted(() => ({ reload: vi.fn<() => void>() }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -44,6 +37,8 @@ let becomesVisible: () => void;
 let phone: Map<string, string>;
 /** What the address of the day answers. */
 let dayOfTheBusiness: () => Response | Promise<Response>;
+/** What the address of the shops answers. */
+let shopsOfTheBusiness: () => Response | Promise<Response>;
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -53,6 +48,7 @@ beforeEach(() => {
     dayOfTheBusiness = () => {
         throw new TypeError('Failed to fetch');
     };
+    shopsOfTheBusiness = dayOfTheBusiness;
     page.reload.mockReset();
     vi.stubGlobal('localStorage', {
         getItem: (name: string) => phone.get(name) ?? null,
@@ -67,9 +63,9 @@ beforeEach(() => {
         removeEventListener: () => {},
     });
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-        if (url === '/w/carinderia/today') {
+        if (url !== '/w/carinderia/act') {
             expect(init).toMatchObject({ headers: { Accept: 'application/json' }, redirect: 'error' });
-            return dayOfTheBusiness();
+            return url === '/w/carinderia/today' ? dayOfTheBusiness() : shopsOfTheBusiness();
         }
         sent.push(JSON.parse(init.body as string) as Sent);
         const reply = await replies.shift();
@@ -81,19 +77,22 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    expect(page.reload).not.toHaveBeenCalled();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
 
 type Mounted = ReturnType<typeof mount>;
 
-/** The server draws the page with these props when it is asked again. */
-function loadsNext(mounted: Mounted, next: ReactElement<Record<string, unknown>>) {
-    page.reload.mockImplementationOnce(({ onSuccess, onFinish }) => {
-        mounted.rerender(next);
-        onSuccess?.({ props: next.props });
-        onFinish?.();
-    });
+/** The shops as the server has them, when the page asks again. */
+function loadsNext(...shops: LoadedShop[]) {
+    shopsOfTheBusiness = () => new Response(JSON.stringify({ shops, people: PEOPLE }));
+}
+
+/** Presses a button that loads something, and waits for it. */
+async function load(mounted: Mounted, label: string) {
+    mounted.click(label);
+    await vi.advanceTimersByTimeAsync(0);
 }
 
 async function look(...next: Array<object | 'lost'>) {
@@ -134,7 +133,8 @@ const CARWASH: LoadedShop = {
     stays_in_drawer: '',
     who_closes: '',
 };
-const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave shops={shops} people={[{ id: '1', name: 'Jen' }]} />;
+const PEOPLE = [{ id: '1', name: 'Jen' }];
+const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave shops={shops} people={PEOPLE} />;
 
 const valueOf = (mounted: Mounted, id: string) => mounted.find((props) => props.id === id).value;
 const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in props).disabled;
@@ -241,41 +241,75 @@ it('a shop that is being loaded again holds back the chips', async () => {
     const mounted = mount(shopPage(CARWASH));
     mounted.change('name', 'Carwash');
     await look({ ...READY, shop_now: { updated_at: '2027-01-18T12:05:00Z' } });
+    const shops = onItsWay<Response>();
+    const ask = vi.fn(() => shops.request);
+    shopsOfTheBusiness = ask;
     mounted.click('Load again');
     mounted.click('Load again');
-    expect(page.reload).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledTimes(1);
     expect(isReadOnly(mounted)).toBe(true);
-    page.reload.mock.lastCall?.[0].onFinish?.();
-    await vi.advanceTimersByTimeAsync(0);
+    await shops.answer(new Response('null'));
     expect(isReadOnly(mounted)).toBe(false);
 });
 
-it('a shop that does not load can be loaded again', async () => {
+const NOT_LOADED = 'No answer yet. Try again.';
+const SIGNED_OUT = 'You are signed out. Your numbers are kept.';
+
+it.each<[string, () => Response, string]>([
+    [
+        'no connection, or a redirect',
+        () => {
+            throw new TypeError('Failed to fetch');
+        },
+        NOT_LOADED,
+    ],
+    ['500', () => new Response('{"shops":[],"people":[]}', { status: 500 }), NOT_LOADED],
+    ['a page of the network', () => new Response('<html>'), NOT_LOADED],
+    ['no list of shops', () => new Response('{"people":[]}'), NOT_LOADED],
+    ['403', () => new Response('{}', { status: 403 }), NOT_LOADED],
+    ['401', () => new Response('{}', { status: 401 }), SIGNED_OUT],
+    [
+        '403 for the token of the page',
+        () => new Response('{}', { status: 403, headers: { 'X-CSRF-Error': 'token-mismatch' } }),
+        SIGNED_OUT,
+    ],
+])('shops that do not load leave the page as it is: %s', async (_name, answer, words) => {
     const mounted = mount(shopPage(CARWASH));
     mounted.change('name', 'Carwash');
     await look({ ...READY, shop_now: { updated_at: '2027-01-18T12:05:00Z' } });
-    const words = 'No answer yet. Try again.';
-    page.reload.mockImplementation(({ onFinish }) => onFinish?.());
-    mounted.click('Load again');
-    await vi.advanceTimersByTimeAsync(0);
+    shopsOfTheBusiness = answer;
+    await load(mounted, 'Load again');
     expect(mounted.text()).toContain(words);
+    expect(valueOf(mounted, 'name')).toBe('Carwash');
     expect(buttonOf(mounted, 'Load again')['aria-disabled']).toBe(false);
-
-    const { updated_at: _, ...blanks } = CARWASH;
-    loadsNext(mounted, shopPage(CARWASH));
-    mounted.click('Load again');
-    await vi.advanceTimersByTimeAsync(0);
+    loadsNext(CARWASH);
+    await load(mounted, 'Load again');
     expect(mounted.text()).not.toContain(words);
-
-    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
-    await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks } });
-    mounted.click('Shops');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(mounted.text()).toContain(words);
-    loadsNext(mounted, shopPage(CARWASH));
-    mounted.click('Shops');
-    await vi.advanceTimersByTimeAsync(0);
     expect(valueOf(mounted, 'name')).toBe('Carwsh');
+
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
+    const { updated_at: _, ...saved } = CARWASH;
+    const why = 'This was saved before, with other values. Nothing was changed.';
+    await save(mounted, { answer: 'refused', why, receipt: { ...RECEIPT, blanks: saved } });
+    shopsOfTheBusiness = answer;
+    await load(mounted, 'Shops');
+    expect(mounted.text()).toContain(why);
+    expect(mounted.text()).toContain(words);
+    loadsNext(CARWASH);
+    await load(mounted, 'Shops');
+    expect(valueOf(mounted, 'name')).toBe('Carwash');
+});
+
+it('a new person who closes the shop stays on the card that is loaded', async () => {
+    const mounted = mount(shopPage(CARWASH));
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
+    await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { name: 'Carwash' } } });
+    const people = [...PEOPLE, { id: '2', name: 'Dado' }];
+    shopsOfTheBusiness = () => new Response(JSON.stringify({ shops: [{ ...CARWASH, who_closes: '2' }], people }));
+    await load(mounted, 'Shops');
+    expect(valueOf(mounted, 'who_closes')).toBe('2');
 });
 
 it.each<[string, () => Response]>([
@@ -363,8 +397,8 @@ it('a new shop whose answer was lost locks the card, and the next one is another
     const { updated_at: _, ...blanks } = { ...CARWASH, name: 'Carwash' };
     await save(mounted, { answer: 'already_done', receipt: { ...RECEIPT, blanks } });
     expect(sent.at(-1)).toEqual(saved);
-    loadsNext(mounted, shopPage({ ...CARWASH, name: 'Carwash' }));
-    mounted.click('Shops');
+    loadsNext({ ...CARWASH, name: 'Carwash' });
+    await load(mounted, 'Shops');
     expect(isReadOnly(mounted)).toBe(false);
     chip('New shop')[0].props.onChange();
     expect(valueOf(mounted, 'name')).toBe('');
@@ -384,8 +418,8 @@ it('a shop that was saved with other values is corrected, and not made twice', a
     await save(mounted, { answer: 'refused', why, receipt: { ...RECEIPT, blanks: saved } });
     expect(mounted.text()).toContain('Carwsh');
 
-    loadsNext(mounted, shopPage(CARWASH));
-    mounted.click('Shops');
+    loadsNext(CARWASH);
+    await load(mounted, 'Shops');
     await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
     await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { ...saved, name: 'Carwash' } } });
     expect(sent.at(-1)).toMatchObject({ save: true, blanks: { shop: 'shop-1', name: 'Carwash' } });
@@ -398,8 +432,8 @@ it('the shop that was just saved is the one on the next card', async () => {
     await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { name: 'Carwsh' } } });
     // Somebody else gave it another name in the meantime.
     const now = { ...CARWASH, name: 'Carwash', updated_at: '2027-01-18T12:05:00Z' };
-    loadsNext(mounted, shopPage({ ...CARWASH, shop: 'shop-0', name: 'Another' }, now));
-    mounted.click('Shops');
+    loadsNext({ ...CARWASH, shop: 'shop-0', name: 'Another' }, now);
+    await load(mounted, 'Shops');
     expect(mounted.find((props) => props.id === 'name').value).toBe('Carwash');
     mounted.change('name', 'The Carwash');
     await look({ ...READY, shop_now: { updated_at: now.updated_at } });
@@ -415,8 +449,8 @@ it('a shop that somebody else changed is loaded again', async () => {
     expect(mounted.text()).toContain('This shop was changed. Load it again.');
     expect(() => mounted.find((props) => props.type === 'submit')).toThrow();
 
-    loadsNext(mounted, shopPage(now));
-    mounted.click('Load again');
+    loadsNext(now);
+    await load(mounted, 'Load again');
     expect(mounted.find((props) => props.id === 'closes_at').value).toBe('21:00');
     expect(mounted.find((props) => props.id === 'name').value).toBe('Carwsh');
     expect(mounted.text()).not.toContain('This shop was changed');

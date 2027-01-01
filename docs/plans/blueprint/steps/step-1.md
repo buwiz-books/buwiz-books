@@ -429,7 +429,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
 
-**Routes.** GET /w/{slug}/today, which gives only the day to a request for JSON. GET /w/{slug}/shop.
+**Routes.** GET /w/{slug}/today, which gives only the day to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
 
 **What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, and the phone keeps the key and the numbers exactly until a receipt of that key is on the card.
 
@@ -454,7 +454,9 @@ What a card does when something around it changes. Each row has its test in `act
 | A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
 | The business has a new day (the page asks when it opens, also from the history of the browser, when it is seen again, and before the next card) | A day that nobody touched becomes the new one. A day that the person picked stays. The question is a plain request for JSON: when it fails, also without a session, the card stays as it is. | kept |
-| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. When it does not load: "No answer yet. Try again.", and the button is there again. | dropped when it is loaded again, with a new key |
+| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
+| The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out. Your numbers are kept." with Sign in. The button is there again. | as they were |
+| The blanks are replaced as a whole: a card brought back from the phone, the next card, another shop, load again | Ignores every answer that is still on its way, because it belongs to the card before. | of the new card |
 | A person, a place or a shop is not offered any more | That choice is empty, and nothing is said. | kept, without the choice |
 | The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The one thing offered is the same request again: "No answer yet. Save again." | kept, with the lock |
 | A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |

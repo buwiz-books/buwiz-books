@@ -6,12 +6,10 @@ import { SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard } from '@/lib/act';
+import { askPage } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
-
-/** How long the next card waits for the day. Without an answer it starts with the day that the page has. */
-export const DAY_WAIT_MS = 5_000;
 
 interface Named {
     id: string;
@@ -65,28 +63,15 @@ export default function TodayShow(props: TodayShowProps) {
 
 /**
  * The day of the business, also when the page stays open past midnight or comes back from the history of the browser.
- *
- * Decided: the page asks with a plain request and leaves every failure alone, because a visit to a page without a session
- * would leave the card. The price is that the day stays the old one until the server answers.
  */
 function useDay(today: string) {
     const { workspace } = usePage<SharedProps>().props;
     const [day, setDay] = useState(today);
     const url = workspacePath(workspace?.slug ?? '', '/today');
     const askForTheDay = async () => {
-        try {
-            const response = await fetch(url, {
-                headers: { Accept: 'application/json' },
-                // The browser would show a kept answer as the page.
-                cache: 'no-store',
-                redirect: 'error',
-                signal: AbortSignal.timeout(DAY_WAIT_MS),
-            });
-            const answer = (await response.json()) as { today?: unknown } | null;
-            if (response.ok && typeof answer?.today === 'string') setDay(answer.today);
-        } catch {
-            // The card goes on with the day that it has.
-        }
+        const answer = await askPage(url);
+        // After every failure the card goes on with the day that it has.
+        if (answer.kind === 'values' && typeof answer.values.today === 'string') setDay(answer.values.today);
     };
 
     useEffect(() => {
@@ -144,7 +129,7 @@ function AddCost({ today, shops, people }: TodayShowProps) {
                 onNext={async () => {
                     await askForTheDay();
                     card.act.next({ blanks: empty, filledFrom: '' });
-                    return true;
+                    return 'loaded';
                 }}
             />
         );

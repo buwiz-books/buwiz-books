@@ -39,7 +39,7 @@ export function QuestionCard({ card, question }: { card: Card; question: Questio
 }
 
 /** What the card says, in one line. */
-export function Line({ words }: { words: string }) {
+function Line({ words }: { words: string }) {
     return (
         <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
             {words}
@@ -84,6 +84,17 @@ export function Note({ says, isLocked = false }: { says: Says | null; isLocked?:
                     {t('Sign in')}
                 </Link>
             )}
+        </div>
+    );
+}
+
+/** What the card says when the page did not get its newest values. */
+export function NotLoaded({ failure }: { failure: 'none' | 'signed_out' }) {
+    const { t } = useTexts();
+    if (failure === 'signed_out') return <Note says={{ kind: 'signed_out' }} />;
+    return (
+        <div role="status">
+            <Line words={t('No answer yet. Try again.')} />
         </div>
     );
 }

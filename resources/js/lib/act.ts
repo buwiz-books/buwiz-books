@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
+import { isSignedOut } from '@/lib/askPage';
 import { getJsonHeaders } from '@/lib/csrf';
 import { phoneStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
-import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Shown } from '@/types/act';
+import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long the phone waits. A later answer counts as none, and the next press asks with the same key. */
@@ -110,8 +111,8 @@ export class Act {
         if (this.view.busy || this.view.isLocked) return;
         this.picked = [...new Set([...this.picked, ...Object.keys(blanks)])];
         const all = { ...this.view.blanks, ...blanks };
-        if (this.view.says?.kind === 'changed') this.set({ blanks: all });
-        else this.refill(all);
+        if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
+        else this.refill({ blanks: all });
     }
 
     /** Takes over what the page has now. */
@@ -124,10 +125,7 @@ export class Act {
     load({ blanks, filledFrom }: Filling) {
         if (this.view.busy || this.view.isLocked) return;
         if (!this.kept()?.isLocked) this.forget();
-        this.key = `card-${randomKey()}`;
-        this.picked = [];
-        this.filledFrom = filledFrom;
-        this.refill(blanks);
+        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, picked: [] });
     }
 
     /**
@@ -175,26 +173,30 @@ export class Act {
     next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
-        this.key = `card-${randomKey()}`;
-        this.answers = {};
-        if (isSaveOfTheCard(says)) {
-            this.picked = [];
-            this.filledFrom = empty.filledFrom;
-            this.set({ blanks: empty.blanks, shown: null, says: null });
-            this.catchUp();
-        } else {
-            this.filledFrom = saved.filledFrom;
-            this.refill({ ...this.view.blanks, ...saved.blanks });
-            this.catchUp();
-        }
+        const key = `card-${randomKey()}`;
+        if (isSaveOfTheCard(says)) this.replace({ ...empty, key, picked: [] });
+        else this.refill({ key, blanks: { ...this.view.blanks, ...saved.blanks }, filledFrom: saved.filledFrom });
+        this.catchUp();
+    }
+
+    /**
+     * Decided: only here the blanks are replaced as a whole, and every answer that is still on its way is ignored from
+     * then on, because it belongs to the card before. The price is that the new card looks again.
+     */
+    private replace(card: Partial<Kept> & { blanks: Blanks; says?: Says }) {
+        this.newest++;
+        clearTimeout(this.timer);
+        this.key = card.key ?? this.key;
+        this.answers = card.answers ?? {};
+        this.filledFrom = card.filledFrom ?? this.filledFrom;
+        this.picked = card.picked ?? this.picked;
+        const { blanks, isLocked = false, shown = null, says = null } = card;
+        this.set({ blanks, isLocked, shown, says });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
-    private refill(blanks: Blanks) {
-        this.newest++;
-        this.answers = {};
-        this.set({ blanks, shown: null, says: null });
-        clearTimeout(this.timer);
+    private refill(card: Partial<Kept> & { blanks: Blanks }) {
+        this.replace(card);
         this.timer = setTimeout(() => void this.send('look'), LOOK_AFTER_MS);
     }
 
@@ -202,7 +204,7 @@ export class Act {
         const { blanks, busy, isLocked, says } = this.view;
         if (isLocked || busy || says?.kind === 'saved' || says?.kind === 'changed') return;
         const now = asOffered(blanks, this.offered, this.picked);
-        if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill(now);
+        if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill({ blanks: now });
     }
 
     private async send(why: 'look' | 'press') {
@@ -296,12 +298,8 @@ export class Act {
         this.set({ busy: false, shown: null, says });
     }
 
-    private bringBack({ key, blanks, answers, filledFrom, picked, isLocked, shown }: Kept) {
-        this.key = key;
-        this.answers = answers;
-        this.filledFrom = filledFrom;
-        this.picked = picked;
-        this.set({ blanks, isLocked, shown, says: isLocked ? { kind: 'no_answer' } : null });
+    private bringBack(kept: Kept) {
+        this.replace({ ...kept, says: kept.isLocked ? { kind: 'no_answer' } : undefined });
     }
 
     private set(changes: Partial<ActView>) {
@@ -402,16 +400,11 @@ async function knock(url: string, body: object): Promise<Outcome> {
     const answer: unknown = await response.json().catch(() => null);
     // The sign-in page of a public network answers 200 too.
     if (response.status === 200) return isAnswer(answer) ? answer : { answer: 'none' };
-    if (response.status === 401 || isWithoutSession(response)) return { answer: 'signed_out' };
+    if (isSignedOut(response)) return { answer: 'signed_out' };
     if (response.status >= 400 && response.status < 500) {
         return { answer: 'stopped', why: (answer as { message?: string } | null)?.message ?? null };
     }
     return { answer: 'none' };
-}
-
-/** The token of the page is gone together with its session. */
-function isWithoutSession({ status, headers }: Response): boolean {
-    return status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch';
 }
 
 function isAnswer(value: unknown): value is Answer {

@@ -46,7 +46,7 @@ const LOOK_AGAIN: Answer = {
 };
 
 let sent: Sent[];
-let replies: Reply[];
+let replies: Array<Reply | Promise<Reply>>;
 let phone: Map<string, string>;
 let views: ActView[];
 
@@ -64,7 +64,7 @@ beforeEach(() => {
     vi.stubGlobal('document', { querySelector: () => null, cookie: '' });
     vi.stubGlobal('fetch', async (_url: string, request: RequestInit) => {
         sent.push(JSON.parse(request.body as string) as Sent);
-        const reply = replies.shift();
+        const reply = await replies.shift();
         if (reply === undefined) throw new Error('One request too many');
         if (reply === 'lost') throw new TypeError('Failed to fetch');
         if (reply === 'late') {
@@ -643,6 +643,73 @@ describe('two tabs', () => {
         assertOneCard(other);
         await press(other, ALREADY_DONE);
         assertOneCard(other);
+    });
+});
+
+describe('an answer that belongs to the card before', () => {
+    const WATER: Blanks = { what: 'Water', amount: '40' };
+
+    /** Types the water, and leaves its look on the way. */
+    async function lookSlowly(act: Act) {
+        let answer = (_reply: Reply) => {};
+        replies.push(new Promise<Reply>((resolve) => (answer = resolve)));
+        act.change(WATER);
+        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+        return async () => {
+            answer(OTHER_VALUES);
+            await vi.advanceTimersByTimeAsync(0);
+        };
+    }
+
+    it.each<[string, (act: Act) => Promise<void>, Partial<ActView>]>([
+        [
+            'a card brought back from the phone',
+            async (act) => {
+                const other = open();
+                await vi.advanceTimersByTimeAsync(0);
+                await press(other, 'lost');
+                await press(act);
+            },
+            { blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } },
+        ],
+        [
+            'the next card',
+            async (act) => {
+                await press(act, READY);
+                await press(act, DONE);
+                act.next(NEXT);
+            },
+            { blanks: EMPTY, says: null },
+        ],
+        [
+            'the next card with the typed numbers',
+            async (act) => {
+                await press(act, OTHER_VALUES);
+                act.next(NEXT, { blanks: { shop: 'shop-1' }, filledFrom: '' });
+            },
+            { blanks: { ...WATER, shop: 'shop-1' }, says: null },
+        ],
+        [
+            'another shop, or load again',
+            async (act) => act.load({ blanks: { shop: 'shop-2' }, filledFrom: '' }),
+            { blanks: { shop: 'shop-2' }, says: null },
+        ],
+    ])('is ignored: %s', async (_name, replace, card) => {
+        const first = await openWithIce();
+        await press(first, REFUSED);
+        const act = await reload(first, READY);
+        const answerOldLook = await lookSlowly(act);
+        // The other tab opens the same card.
+        if (card.isLocked) replies.push(READY);
+        await replace(act);
+        expect(act.view).toMatchObject(card);
+        await answerOldLook();
+        expect(act.view).toMatchObject(card);
+
+        if (!card.isLocked) return;
+        await press(act, ALREADY_DONE);
+        expect(sent.at(-1)).toMatchObject({ save: true, blanks: TYPED });
+        assertOneCard(act);
     });
 });
 

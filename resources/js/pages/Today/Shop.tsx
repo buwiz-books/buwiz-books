@@ -1,9 +1,11 @@
-import { Link, router, usePage } from '@inertiajs/react';
+import { useState } from 'react';
+import { Link, usePage } from '@inertiajs/react';
 import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip } from '@/components/act/Blank';
-import { SaveCard } from '@/components/act/SaveCard';
+import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { useCard, type Card, type Filling } from '@/lib/act';
+import { useCard, type Card, type Filling, type Offered } from '@/lib/act';
+import { askPage } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -41,23 +43,8 @@ function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
     return { blanks, filledFrom };
 }
 
-/** Loads the shops again, gives the card of this one, and says whether it loaded. */
-function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void): Promise<boolean> {
-    return new Promise((resolve) => {
-        let hasLoaded = false;
-        router.reload({
-            only: ['shops', 'people'],
-            onSuccess: ({ props }) => {
-                const { shops } = props as unknown as TodayShopProps;
-                onLoaded(fillingOf(shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
-                hasLoaded = true;
-            },
-            // The card says it, so no dialog comes over it.
-            onHttpException: () => false,
-            onNetworkError: () => false,
-            onFinish: () => resolve(hasLoaded),
-        });
-    });
+function offeredOf(people: TodayShopProps['people']): Offered {
+    return { choices: () => ({ who_closes: people.map(({ id }) => id) }) };
 }
 
 export default function TodayShop(props: TodayShopProps) {
@@ -76,13 +63,25 @@ export default function TodayShop(props: TodayShopProps) {
     );
 }
 
-function EditShop({ shops, people }: TodayShopProps) {
+function EditShop(props: TodayShopProps) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
-    const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), {
-        choices: () => ({ who_closes: people.map(({ id }) => id) }),
-    });
+    const [{ shops, people }, setLoaded] = useState<Pick<TodayShopProps, 'shops' | 'people'>>(props);
+    const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), offeredOf(people));
     const { blanks, says } = card.view;
+
+    /** Loads the shops again, and gives the card of this one. */
+    const loadAgain = async (shopId: unknown, onLoaded: (filling: Filling) => void): Promise<Loaded> => {
+        const answer = await askPage(workspacePath(workspace?.slug ?? '', '/shop'));
+        if (answer.kind !== 'values') return answer.kind;
+        const now = answer.values as Partial<TodayShopProps>;
+        if (!Array.isArray(now.shops) || !Array.isArray(now.people)) return 'none';
+        setLoaded({ shops: now.shops, people: now.people });
+        // The card needs the new people first, or the person who closes now would not be one of them.
+        card.act.follow(offeredOf(now.people));
+        onLoaded(fillingOf(now.shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
+        return 'loaded';
+    };
 
     if (says?.kind === 'saved') {
         const { blanks: saved, records, created_at: savedAt } = says.receipt;

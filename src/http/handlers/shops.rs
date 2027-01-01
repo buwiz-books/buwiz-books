@@ -1,11 +1,12 @@
 //! The page with the card of a shop. It only reads: every change goes through the door.
 
 use laravel::db;
-use laravel::http::Request;
-use laravel::inertia::{Inertia, Page, props};
+use laravel::http::{IntoResponse, Json, Request, Response};
+use laravel::inertia::{Inertia, props};
 use laravel::lang;
 use laravel::time::Timestamp;
 use serde::Serialize;
+use serde_json::json;
 
 use super::today::Named;
 use crate::actions::Action;
@@ -29,8 +30,9 @@ struct LoadedShop {
     who_closes: String,
 }
 
-/// The card of a shop.
-pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Page> {
+/// The card of a shop. A page that is open already asks for JSON, and gets only the shops and the people who can close
+/// them.
+pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
@@ -61,6 +63,9 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Page> {
         Ok((shops, people))
     })
     .await?;
+    if request.wants_json() {
+        return Ok(Json(json!({ "shops": shops, "people": people })).into_response());
+    }
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
         .render(
@@ -73,5 +78,6 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Page> {
                 people => people,
             },
         )
-        .with_view_data("page_language", lang::locale()))
+        .with_view_data("page_language", lang::locale())
+        .into_response())
 }

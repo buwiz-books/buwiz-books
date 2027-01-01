@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Line, Note, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
+import { Note, NotLoaded, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
 import type { Card } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
@@ -8,33 +8,36 @@ import type { Shown } from '@/types/act';
 export const CARD =
     'max-w-xl space-y-5 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900';
 
+export type Loaded = 'loaded' | 'none' | 'signed_out';
+
 /** One load at a time. `load` says whether it loaded. */
-export function useLoad(load: () => Promise<boolean>) {
-    const [state, setState] = useState<'ready' | 'loading' | 'failed'>('ready');
+export function useLoad(load: () => Promise<Loaded>) {
+    const [state, setState] = useState<Loaded | 'loading'>('loaded');
     const start = async () => {
         if (state === 'loading') return;
         setState('loading');
-        setState((await load()) ? 'ready' : 'failed');
+        setState(await load());
     };
-    return { isLoading: state === 'loading', hasFailed: state === 'failed', start, forget: () => setState('ready') };
+    const failure = state === 'none' || state === 'signed_out' ? state : null;
+    return { isLoading: state === 'loading', failure, start, forget: () => setState('loaded') };
 }
 
 /** The blanks, what the door says about them, and one big Save. */
 export function SaveCard({
     card,
     title,
-    onLoadAgain = async () => true,
+    onLoadAgain = async () => 'loaded',
     children,
 }: {
     card: Card;
     title: string;
     /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
-    onLoadAgain?: () => Promise<boolean>;
+    onLoadAgain?: () => Promise<Loaded>;
     children: ReactNode;
 }) {
     const { view, act } = card;
     const { t } = useTexts();
-    const { isLoading, hasFailed, start, forget } = useLoad(onLoadAgain);
+    const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
 
     useEffect(forget, [view.says]);
 
@@ -52,13 +55,7 @@ export function SaveCard({
                 {children}
             </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
-            {hasFailed ? (
-                <div role="status">
-                    <Line words={t('No answer yet. Try again.')} />
-                </div>
-            ) : (
-                <Note says={view.says} isLocked={view.isLocked} />
-            )}
+            {failure ? <NotLoaded failure={failure} /> : <Note says={view.says} isLocked={view.isLocked} />}
             {view.says?.kind === 'question' ? (
                 <QuestionCard card={card} question={view.says.question} />
             ) : view.says?.kind === 'changed' ? (

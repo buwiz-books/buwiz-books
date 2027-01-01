@@ -96,6 +96,28 @@ async fn an_open_page_gets_only_the_day_of_the_business(app: Application) -> lar
 }
 
 #[laravel::test]
+async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Application) -> laravel::Result<()> {
+    let (jen, _) = Business::with_shop(&app, "carinderia").await?;
+    Business::with_shop(&app, "carwash").await?;
+    let page = jen.card_page(&jen.owner, "shop").await?;
+    let url = "/w/carinderia/shop";
+    let json = ("Accept", "application/json");
+    let now = app.get(url).acting_as(&jen.owner).header(json.0, json.1).await;
+    now.assert_status(200);
+    assert_eq!(now.json(), json!({ "shops": page["shops"], "people": page["people"] }));
+    assert!(now.json()["shops"][0]["updated_at"].is_string());
+
+    let stranger = person("stranger@example.com").await?;
+    app.get(url).header(json.0, json.1).await.assert_status(401);
+    app.get(url)
+        .acting_as(&stranger)
+        .header(json.0, json.1)
+        .await
+        .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
 async fn only_open_places_of_this_business_are_offered(app: Application) -> laravel::Result<()> {
     let (jen, carinderia) = Business::with_shop(&app, "carinderia").await?;
     let night_food = jen.save_shop("shop-key-2", shop("Night Food")).await;
