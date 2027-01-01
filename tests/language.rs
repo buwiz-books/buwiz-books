@@ -38,7 +38,7 @@ fn every_text_on_the_new_pages_has_tagalog() {
     assert!(missing.is_empty(), "no Tagalog for: {missing:#?}");
 }
 
-/// The sentences without a name or a number in them that the door can say on a card. Their Tagalog is found by the English
+/// All sentences without a name, a number or a date in them that the door can say on a card. Their Tagalog is found by the English
 /// words, so a sentence that changes in the door has to change here too.
 const SAID_BY_THE_DOOR: &[&str] = &[
     "Fill this in.",
@@ -61,7 +61,33 @@ const SAID_BY_THE_DOOR: &[&str] = &[
     "Something newer changed this cost. Take that back first.",
     "This entry is matched in an open reconciliation. Unmatch it first.",
     "The books are closed until today. Open them first, or do this tomorrow.",
+    "This business has no account for its sales. Choose a list of accounts first.",
+    "This business has no account for its costs. Choose a list of accounts first.",
+    "Someone else was saving at the same time. Try again.",
+    "An amount is too large.",
+    "The app does not know this action. Reload the page and try again.",
+    "Answer yes or no.",
+    "Send this as text.",
+    "Write a whole number.",
+    "Choose a receipt or a question.",
+    "Write the open days in order, 1 for Monday to 7 for Sunday.",
+    "Leave this empty for a shop without a drawer.",
+    "The app does not know the action of this receipt.",
+    "This receipt is not in this business.",
+    "A shop is not taken back. Change the shop instead.",
+    "An Undo is not taken back. Save it again instead.",
+    "Workspace not found",
+    "The account of this place of money is gone",
+    "The cost of this receipt is gone",
+    "The account of this entry is gone",
+    "An account of this shop is gone",
+    "A place of money of this shop is gone",
+    "There is no free name for the drawer",
+    "Failed to write the receipt",
 ];
+
+/// Only a program that makes its own keys can get this one.
+const SAID_TO_A_PROGRAM: &str = "The repeat_key needs 8 to 120 letters, digits or signs, without spaces.";
 
 #[test]
 fn the_sentences_of_the_door_have_tagalog() {
@@ -69,10 +95,31 @@ fn the_sentences_of_the_door_have_tagalog() {
     let tagalog: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("lang/fil.json")).expect("read lang/fil.json"))
             .expect("lang/fil.json is JSON");
-    let door: String = std::fs::read_dir(root.join("src/actions"))
+    let mut door: String = std::fs::read_dir(root.join("src/actions"))
         .expect("read the actions")
-        .map(|entry| std::fs::read_to_string(entry.expect("dir entry").path()).expect("read an action"))
+        .map(|entry| entry.expect("dir entry").path())
+        .filter(|path| !path.ends_with("books_tests.rs"))
+        .map(|path| std::fs::read_to_string(path).expect("read an action"))
+        .map(|source| {
+            source
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect();
+    let missing: Vec<&str> = door
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .filter(|text| text.starts_with(char::is_uppercase) && text.ends_with('.') && !text.contains('{'))
+        .filter(|text| !SAID_BY_THE_DOOR.contains(text) && *text != SAID_TO_A_PROGRAM)
+        .collect();
+    assert!(missing.is_empty(), "not in the list: {missing:#?}");
+
+    for path in ["src/batch_item.rs", "src/accounting/reconciliation.rs"] {
+        door += &std::fs::read_to_string(root.join(path)).expect("read a refusal from behind the door");
+    }
     for sentence in SAID_BY_THE_DOOR {
         assert!(door.contains(sentence), "the door does not say: {sentence}");
         assert!(tagalog[*sentence].is_string(), "no Tagalog for: {sentence}");

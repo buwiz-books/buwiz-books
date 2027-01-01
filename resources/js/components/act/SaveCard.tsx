@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { Note, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Line, Note, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
 import type { Card } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
@@ -8,28 +8,36 @@ import type { Shown } from '@/types/act';
 export const CARD =
     'max-w-xl space-y-5 rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900';
 
+/** One load at a time. `load` says whether it loaded. */
+export function useLoad(load: () => Promise<boolean>) {
+    const [state, setState] = useState<'ready' | 'loading' | 'failed'>('ready');
+    const start = async () => {
+        if (state === 'loading') return;
+        setState('loading');
+        setState((await load()) ? 'ready' : 'failed');
+    };
+    return { isLoading: state === 'loading', hasFailed: state === 'failed', start, forget: () => setState('ready') };
+}
+
 /** The blanks, what the door says about them, and one big Save. */
 export function SaveCard({
     card,
     title,
-    onLoadAgain,
+    onLoadAgain = async () => true,
     children,
 }: {
     card: Card;
     title: string;
-    /** Fills the card with what is there now. Only a card that changes something needs it. */
-    onLoadAgain?: () => Promise<void>;
+    /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
+    onLoadAgain?: () => Promise<boolean>;
     children: ReactNode;
 }) {
     const { view, act } = card;
     const { t } = useTexts();
-    const [isLoading, setIsLoading] = useState(false);
-    const loadAgain = async () => {
-        if (isLoading) return;
-        setIsLoading(true);
-        await onLoadAgain?.();
-        setIsLoading(false);
-    };
+    const { isLoading, hasFailed, start, forget } = useLoad(onLoadAgain);
+
+    useEffect(forget, [view.says]);
+
     return (
         <form
             noValidate
@@ -44,11 +52,17 @@ export function SaveCard({
                 {children}
             </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
-            <Note says={view.says} isLocked={view.isLocked} />
+            {hasFailed ? (
+                <div role="status">
+                    <Line words={t('No answer yet. Try again.')} />
+                </div>
+            ) : (
+                <Note says={view.says} isLocked={view.isLocked} />
+            )}
             {view.says?.kind === 'question' ? (
                 <QuestionCard card={card} question={view.says.question} />
             ) : view.says?.kind === 'changed' ? (
-                <button type="button" aria-disabled={isLoading} onClick={() => void loadAgain()} className={BIG_BUTTON}>
+                <button type="button" aria-disabled={isLoading} onClick={() => void start()} className={BIG_BUTTON}>
                     {t('Load again')}
                 </button>
             ) : (

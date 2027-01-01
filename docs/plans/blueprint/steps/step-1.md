@@ -410,7 +410,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | resources/js/lib/act.ts, resources/js/lib/act.test.ts, resources/js/types/act.ts | new | Makes the key on the phone before the first send. Keeps key and numbers until a clear answer comes. |
 | resources/js/pages/Today/Show.tsx | new | Starts with one card: "Add a cost". It grows in 9 and 13. |
 | resources/js/pages/Today/Shop.tsx | new | Name, closing time, open days, drawer, box, GCash, what stays for tomorrow, who closes. |
-| src/http/handlers/today.rs | new | The two pages with their lists. |
+| src/http/handlers/today.rs, src/http/handlers/shops.rs | new | The two pages with their lists, each with its `show`. |
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and two routes. |
 | src/models/workspace.rs, src/http/middleware/workspace.rs, src/http/middleware/handle_inertia_requests.rs, src/http/handlers/workspaces.rs | exists | is_practice, also in the three column lists that build a Workspace (src/http/middleware/workspace.rs:30, src/http/handlers/workspaces.rs:187, 710). It is written only when the business is made. |
 | tests/rbac_and_last_owner.rs | exists | is_practice in the column list that builds a Workspace (lines 27-28). |
@@ -454,7 +454,7 @@ What a card does when something around it changes. Each row has its test in `act
 | A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
 | The business has a new day (the page asks when it opens, also from the history of the browser, when it is seen again, and before the next card) | A day that nobody touched becomes the new one. A day that the person picked stays. The question is a plain request for JSON: when it fails, also without a session, the card stays as it is. | kept |
-| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save | dropped when it is loaded again, with a new key |
+| The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. When it does not load: "No answer yet. Try again.", and the button is there again. | dropped when it is loaded again, with a new key |
 | A person, a place or a shop is not offered any more | That choice is empty, and nothing is said. | kept, without the choice |
 | The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The one thing offered is the same request again: "No answer yet. Save again." | kept, with the lock |
 | A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |

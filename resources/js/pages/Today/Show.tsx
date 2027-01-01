@@ -141,7 +141,11 @@ function AddCost({ today, shops, people }: TodayShowProps) {
                     .join(' · ')}
                 hasUndo
                 nextLabel={t('Add a cost')}
-                onNext={() => askForTheDay().then(() => card.act.next({ blanks: empty, filledFrom: '' }))}
+                onNext={async () => {
+                    await askForTheDay();
+                    card.act.next({ blanks: empty, filledFrom: '' });
+                    return true;
+                }}
             />
         );
     }

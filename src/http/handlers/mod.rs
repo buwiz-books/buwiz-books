@@ -51,6 +51,7 @@ pub mod reference;
 pub mod reports;
 pub mod rule_feedback;
 pub mod rule_scans;
+pub mod shops;
 pub mod statement_extractions;
 pub mod statement_proof_pages;
 pub mod today;

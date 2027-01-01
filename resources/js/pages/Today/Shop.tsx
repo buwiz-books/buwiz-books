@@ -41,16 +41,21 @@ function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
     return { blanks, filledFrom };
 }
 
-/** Loads the shops again, and gives the card of this one. */
-function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void): Promise<void> {
-    return new Promise((onFinish) => {
+/** Loads the shops again, gives the card of this one, and says whether it loaded. */
+function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void): Promise<boolean> {
+    return new Promise((resolve) => {
+        let hasLoaded = false;
         router.reload({
             only: ['shops', 'people'],
             onSuccess: ({ props }) => {
                 const { shops } = props as unknown as TodayShopProps;
                 onLoaded(fillingOf(shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
+                hasLoaded = true;
             },
-            onFinish: () => onFinish(),
+            // The card says it, so no dialog comes over it.
+            onHttpException: () => false,
+            onNetworkError: () => false,
+            onFinish: () => resolve(hasLoaded),
         });
     });
 }

@@ -12,7 +12,7 @@ import { AssistantNavSlot, Registry, type AssistantSource, type Register } from 
 import { Assistant } from './Assistant';
 
 /** Pages in SimpleLayout, which has no assistant. */
-const SIMPLE_PAGES = new Set(['Account/Show']);
+const SIMPLE_PAGES = new Set(['Account/Show', 'Today/Show', 'Today/Shop']);
 
 export function AssistantLayout({ children }: { children: ReactNode }) {
     const { component, props } = usePage<SharedProps>();

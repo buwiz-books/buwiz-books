@@ -11,7 +11,7 @@ use crate::http::handlers::{
     migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
     migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
     migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
-    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
+    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback, shops,
     statement_extractions, statement_proof_pages, today, transactions, two_factor, two_factor_challenges,
     two_factor_setups, webhooks, welcome, workspaces,
 };
@@ -157,7 +157,7 @@ pub fn routes(route: &mut Router) {
             route.patch("/settings", workspaces::update_settings);
             route.post("/act", acts::store);
             route.get("/today", today::show);
-            route.get("/shop", today::shop);
+            route.get("/shop", shops::show);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

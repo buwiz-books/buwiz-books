@@ -250,6 +250,34 @@ it('a shop that is being loaded again holds back the chips', async () => {
     expect(isReadOnly(mounted)).toBe(false);
 });
 
+it('a shop that does not load can be loaded again', async () => {
+    const mounted = mount(shopPage(CARWASH));
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: '2027-01-18T12:05:00Z' } });
+    const words = 'No answer yet. Try again.';
+    page.reload.mockImplementation(({ onFinish }) => onFinish?.());
+    mounted.click('Load again');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain(words);
+    expect(buttonOf(mounted, 'Load again')['aria-disabled']).toBe(false);
+
+    const { updated_at: _, ...blanks } = CARWASH;
+    loadsNext(mounted, shopPage(CARWASH));
+    mounted.click('Load again');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).not.toContain(words);
+
+    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
+    await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks } });
+    mounted.click('Shops');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain(words);
+    loadsNext(mounted, shopPage(CARWASH));
+    mounted.click('Shops');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'name')).toBe('Carwsh');
+});
+
 it.each<[string, () => Response]>([
     [
         'no connection',

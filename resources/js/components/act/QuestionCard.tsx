@@ -38,6 +38,15 @@ export function QuestionCard({ card, question }: { card: Card; question: Questio
     );
 }
 
+/** What the card says, in one line. */
+export function Line({ words }: { words: string }) {
+    return (
+        <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
+            {words}
+        </p>
+    );
+}
+
 /** One line about the last answer. The blanks and the questions speak for themselves. */
 export function Note({ says, isLocked = false }: { says: Says | null; isLocked?: boolean }) {
     const { t, said } = useTexts();
@@ -66,13 +75,10 @@ export function Note({ says, isLocked = false }: { says: Says | null; isLocked?:
                 return says.why ? said(says.why) : t('Not saved. Reload the page and try again.');
         }
     };
+    const line = words();
     return (
         <div role="status">
-            {words() && (
-                <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium text-slate-900 dark:bg-slate-800 dark:text-slate-100">
-                    {words()}
-                </p>
-            )}
+            {line && <Line words={line} />}
             {says?.kind === 'signed_out' && (
                 <Link href={url} className={`${QUIET_BUTTON} mt-3`}>
                     {t('Sign in')}

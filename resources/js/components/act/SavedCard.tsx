@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
-import { Note, QUIET_BUTTON, QuestionCard } from '@/components/act/QuestionCard';
-import { CARD, ShownLines } from '@/components/act/SaveCard';
+import { Line, Note, QUIET_BUTTON, QuestionCard } from '@/components/act/QuestionCard';
+import { CARD, ShownLines, useLoad } from '@/components/act/SaveCard';
 import { useUndo } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
 import type { Saved } from '@/types/act';
@@ -14,7 +14,8 @@ interface SavedCardProps {
     /** Whether the action of the receipt can be taken back. */
     hasUndo: boolean;
     nextLabel: string;
-    onNext: () => Promise<void>;
+    /** Brings the next card, and says whether it did. */
+    onNext: () => Promise<boolean>;
 }
 
 /**
@@ -25,19 +26,12 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
     const { t } = useTexts();
     const [isUndone, setIsUndone] = useState(false);
     const [isUndoing, setIsUndoing] = useState(false);
-    const [isLeaving, setIsLeaving] = useState(false);
+    const { isLoading: isLeaving, hasFailed, start } = useLoad(onNext);
     const heading = useRef<HTMLHeadingElement>(null);
     const isTakenBack = isUndone || saved.how === 'already_taken_back';
 
     // The Save button is gone, so the keyboard and the screen reader go on from here.
     useEffect(() => heading.current?.focus(), [isTakenBack]);
-
-    const goOn = async () => {
-        if (isUndoing || isLeaving) return;
-        setIsLeaving(true);
-        await onNext();
-        setIsLeaving(false);
-    };
 
     return (
         <section className={CARD}>
@@ -60,6 +54,11 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
                     {t('This was saved before, with other values. Nothing was changed.')}
                 </p>
             )}
+            {hasFailed && (
+                <div role="status">
+                    <Line words={t('No answer yet. Try again.')} />
+                </div>
+            )}
             <div className="space-y-3">
                 {hasUndo && !isTakenBack && (
                     <fieldset disabled={isLeaving} className="min-w-0">
@@ -73,7 +72,7 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
                 <button
                     type="button"
                     aria-disabled={isUndoing || isLeaving}
-                    onClick={() => void goOn()}
+                    onClick={() => !isUndoing && void start()}
                     className={QUIET_BUTTON}
                 >
                     {nextLabel}
