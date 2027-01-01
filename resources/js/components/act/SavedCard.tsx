@@ -14,17 +14,30 @@ interface SavedCardProps {
     /** Whether the action of the receipt can be taken back. */
     hasUndo: boolean;
     nextLabel: string;
-    onNext: () => void;
+    onNext: () => Promise<void>;
 }
 
+/**
+ * Decided: while a request that the person started is on its way, the card holds back its other buttons, because the
+ * next card would hide the answer. The price is that an Undo without an answer holds them until it has one.
+ */
 export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: SavedCardProps) {
     const { t } = useTexts();
     const [isUndone, setIsUndone] = useState(false);
+    const [isUndoing, setIsUndoing] = useState(false);
+    const [isLeaving, setIsLeaving] = useState(false);
     const heading = useRef<HTMLHeadingElement>(null);
     const isTakenBack = isUndone || saved.how === 'already_taken_back';
 
     // The Save button is gone, so the keyboard and the screen reader go on from here.
     useEffect(() => heading.current?.focus(), [isTakenBack]);
+
+    const goOn = async () => {
+        if (isUndoing || isLeaving) return;
+        setIsLeaving(true);
+        await onNext();
+        setIsLeaving(false);
+    };
 
     return (
         <section className={CARD}>
@@ -49,9 +62,20 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
             )}
             <div className="space-y-3">
                 {hasUndo && !isTakenBack && (
-                    <UndoButton receiptId={saved.receipt.id} onUndone={() => setIsUndone(true)} />
+                    <fieldset disabled={isLeaving} className="min-w-0">
+                        <UndoButton
+                            receiptId={saved.receipt.id}
+                            onUndone={() => setIsUndone(true)}
+                            onWaiting={setIsUndoing}
+                        />
+                    </fieldset>
                 )}
-                <button type="button" onClick={onNext} className={QUIET_BUTTON}>
+                <button
+                    type="button"
+                    aria-disabled={isUndoing || isLeaving}
+                    onClick={() => void goOn()}
+                    className={QUIET_BUTTON}
+                >
                     {nextLabel}
                 </button>
             </div>
@@ -63,11 +87,23 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
  * Decided: the card with the receipt is what a person sees before they press Undo, so its lines show only when the door
  * asks or was slow. The price is that the day of the opposite entry shows only for a closed month.
  */
-export function UndoButton({ receiptId, onUndone }: { receiptId: string; onUndone: () => void }) {
+export function UndoButton({
+    receiptId,
+    onUndone,
+    onWaiting,
+}: {
+    receiptId: string;
+    onUndone: () => void;
+    /** Whether an Undo is out and has no answer. */
+    onWaiting?: (isWaiting: boolean) => void;
+}) {
     const card = useUndo(receiptId);
     const { t, locale } = useTexts();
-    const { says, shown, busy } = card.view;
+    const { says, shown, busy, isLocked } = card.view;
     const isUndone = says?.kind === 'saved';
+    const isWaiting = busy || isLocked;
+
+    useEffect(() => onWaiting?.(isWaiting), [isWaiting]);
 
     useEffect(() => {
         if (isUndone) onUndone();

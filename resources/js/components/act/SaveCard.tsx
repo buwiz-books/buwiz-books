@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Note, QuestionCard, BIG_BUTTON } from '@/components/act/QuestionCard';
 import type { Card } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
@@ -18,11 +18,18 @@ export function SaveCard({
     card: Card;
     title: string;
     /** Fills the card with what is there now. Only a card that changes something needs it. */
-    onLoadAgain?: () => void;
+    onLoadAgain?: () => Promise<void>;
     children: ReactNode;
 }) {
     const { view, act } = card;
     const { t } = useTexts();
+    const [isLoading, setIsLoading] = useState(false);
+    const loadAgain = async () => {
+        if (isLoading) return;
+        setIsLoading(true);
+        await onLoadAgain?.();
+        setIsLoading(false);
+    };
     return (
         <form
             noValidate
@@ -33,7 +40,7 @@ export function SaveCard({
             }}
             className={CARD}
         >
-            <fieldset disabled={view.isLocked} className="min-w-0 space-y-5">
+            <fieldset disabled={view.isLocked || view.busy || isLoading} className="min-w-0 space-y-5">
                 {children}
             </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
@@ -41,7 +48,7 @@ export function SaveCard({
             {view.says?.kind === 'question' ? (
                 <QuestionCard card={card} question={view.says.question} />
             ) : view.says?.kind === 'changed' ? (
-                <button type="button" onClick={onLoadAgain} className={BIG_BUTTON}>
+                <button type="button" aria-disabled={isLoading} onClick={() => void loadAgain()} className={BIG_BUTTON}>
                     {t('Load again')}
                 </button>
             ) : (

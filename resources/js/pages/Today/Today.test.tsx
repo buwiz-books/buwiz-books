@@ -8,6 +8,7 @@ import TodayShow, { type TodayShowProps } from './Show';
 
 interface Reload {
     only: string[];
+    onFinish?: () => void;
     onSuccess?: (page: { props: object }) => void;
 }
 
@@ -38,11 +39,11 @@ const READY = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
 const RECEIPT = { id: 'receipt-1', records: [{ type: 'shop', id: 'shop-1' }], created_at: SAVED_AT };
 
 let sent: Sent[];
-let replies: Array<object | 'lost' | 'signed out'>;
+let replies: Array<object | 'lost' | 'signed out' | Promise<object>>;
 let becomesVisible: () => void;
 let phone: Map<string, string>;
 /** What the address of the day answers. */
-let dayOfTheBusiness: () => Response;
+let dayOfTheBusiness: () => Response | Promise<Response>;
 
 beforeEach(() => {
     vi.useFakeTimers();
@@ -71,7 +72,7 @@ beforeEach(() => {
             return dayOfTheBusiness();
         }
         sent.push(JSON.parse(init.body as string) as Sent);
-        const reply = replies.shift();
+        const reply = await replies.shift();
         if (!reply) throw new Error('One request too many');
         if (reply === 'lost') throw new TypeError('Failed to fetch');
         if (reply === 'signed out') return new Response('{}', { status: 401 });
@@ -88,9 +89,10 @@ type Mounted = ReturnType<typeof mount>;
 
 /** The server draws the page with these props when it is asked again. */
 function loadsNext(mounted: Mounted, next: ReactElement<Record<string, unknown>>) {
-    page.reload.mockImplementationOnce(({ onSuccess }) => {
+    page.reload.mockImplementationOnce(({ onSuccess, onFinish }) => {
         mounted.rerender(next);
         onSuccess?.({ props: next.props });
+        onFinish?.();
     });
 }
 
@@ -157,6 +159,95 @@ it('the day is the one of the business when the page is seen again, and on the n
     expect(valueOf(mounted, 'day')).toBe('2027-01-20');
     expect(valueOf(mounted, 'amount')).toBe('');
     expect(page.reload).not.toHaveBeenCalled();
+});
+
+it('a page from the history of the browser asks for the day before the first press', async () => {
+    dayOfTheBusiness = dayIs('2027-01-19');
+    const mounted = mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-19');
+});
+
+/** A request that is on its way until it is answered. */
+function onItsWay<Answer>() {
+    let answer = (_answer: Answer) => {};
+    const request = new Promise<Answer>((resolve) => (answer = resolve));
+    return { request, answer: (value: Answer) => (answer(value), vi.advanceTimersByTimeAsync(0)) };
+}
+
+const buttonOf = (mounted: Mounted, label: string) =>
+    mounted.find((props) => props.children === label && !!props.onClick);
+const ICE = { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', what: 'Ice', day: '2027-01-18' } } };
+
+/** The card of a saved cost, with the door's look at its Undo. */
+async function savedIce(): Promise<Mounted> {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '90');
+    await look(READY);
+    await save(mounted, ICE, READY);
+    mounted.text();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(buttonOf(mounted, 'Add a cost')['aria-disabled']).toBe(false);
+    return mounted;
+}
+
+it.each<[string, object, string, boolean]>([
+    ['done', { answer: 'done', receipt: RECEIPT }, 'Taken back', false],
+    ['refused', { answer: 'refused', why: 'The books are closed.' }, 'The books are closed.', false],
+    ['no answer', { answer: 'nothing of the door' }, 'No answer yet.', true],
+])('an Undo on its way holds back the next card, and its answer shows: %s', async (_name, reply, words, isHeld) => {
+    const mounted = await savedIce();
+    const undo = onItsWay<object>();
+    replies.push(undo.request);
+    mounted.click('Undo');
+    expect(buttonOf(mounted, 'Add a cost')['aria-disabled']).toBe(true);
+    mounted.click('Add a cost');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain('₱90.00');
+
+    await undo.answer(reply);
+    expect(mounted.text()).toContain(words);
+    expect(mounted.text()).toContain('₱90.00');
+    expect(mounted.text().includes('Saved')).toBe(words !== 'Taken back');
+    expect(buttonOf(mounted, 'Add a cost')['aria-disabled']).toBe(isHeld);
+    mounted.click('Add a cost');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text().includes('How much?')).toBe(!isHeld);
+});
+
+it('the way to the next card holds back the Undo', async () => {
+    const mounted = await savedIce();
+    const day = onItsWay<Response>();
+    dayOfTheBusiness = () => day.request;
+    mounted.click('Add a cost');
+    expect(isReadOnly(mounted)).toBe(true);
+    await day.answer(dayIs('2027-01-18')());
+    expect(mounted.text()).toContain('How much?');
+});
+
+it('a save on its way holds back the blanks and the chips', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '90');
+    await look(READY);
+    const request = onItsWay<object>();
+    await save(mounted, request.request);
+    expect(isReadOnly(mounted)).toBe(true);
+    await request.answer({ answer: 'refused', why: 'The books are closed.' });
+    expect(isReadOnly(mounted)).toBe(false);
+    expect(valueOf(mounted, 'amount')).toBe('90');
+});
+
+it('a shop that is being loaded again holds back the chips', async () => {
+    const mounted = mount(shopPage(CARWASH));
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: '2027-01-18T12:05:00Z' } });
+    mounted.click('Load again');
+    mounted.click('Load again');
+    expect(page.reload).toHaveBeenCalledTimes(1);
+    expect(isReadOnly(mounted)).toBe(true);
+    page.reload.mock.lastCall?.[0].onFinish?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isReadOnly(mounted)).toBe(false);
 });
 
 it.each<[string, () => Response]>([

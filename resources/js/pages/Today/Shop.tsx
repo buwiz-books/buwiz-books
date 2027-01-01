@@ -42,13 +42,16 @@ function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
 }
 
 /** Loads the shops again, and gives the card of this one. */
-function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void) {
-    router.reload({
-        only: ['shops', 'people'],
-        onSuccess: ({ props }) => {
-            const { shops } = props as unknown as TodayShopProps;
-            onLoaded(fillingOf(shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
-        },
+function loadAgain(shopId: unknown, onLoaded: (filling: Filling) => void): Promise<void> {
+    return new Promise((onFinish) => {
+        router.reload({
+            only: ['shops', 'people'],
+            onSuccess: ({ props }) => {
+                const { shops } = props as unknown as TodayShopProps;
+                onLoaded(fillingOf(shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));
+            },
+            onFinish: () => onFinish(),
+        });
     });
 }
 

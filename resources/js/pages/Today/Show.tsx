@@ -64,7 +64,7 @@ export default function TodayShow(props: TodayShowProps) {
 }
 
 /**
- * The day of the business, also when the page stays open past midnight.
+ * The day of the business, also when the page stays open past midnight or comes back from the history of the browser.
  *
  * Decided: the page asks with a plain request and leaves every failure alone, because a visit to a page without a session
  * would leave the card. The price is that the day stays the old one until the server answers.
@@ -90,6 +90,7 @@ function useDay(today: string) {
     };
 
     useEffect(() => {
+        void askForTheDay();
         const askWhenSeen = () => {
             if (document.visibilityState === 'visible') void askForTheDay();
         };
@@ -140,7 +141,7 @@ function AddCost({ today, shops, people }: TodayShowProps) {
                     .join(' · ')}
                 hasUndo
                 nextLabel={t('Add a cost')}
-                onNext={() => void askForTheDay().then(() => card.act.next({ blanks: empty, filledFrom: '' }))}
+                onNext={() => askForTheDay().then(() => card.act.next({ blanks: empty, filledFrom: '' }))}
             />
         );
     }
