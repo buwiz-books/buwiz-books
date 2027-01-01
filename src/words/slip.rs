@@ -232,7 +232,7 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
         lines.entry(line.number).or_default().push(pointed);
     }
     let mut found = Vec::new();
-    for (piece, said) in cut.pieces.iter().zip(said(cut)) {
+    for (piece, said) in cut.pieces.iter().zip(said(cut, &lists.people)) {
         if let PieceKind::Number(number) = &piece.kind {
             let lines = lines.get(&number.name).map_or(&[][..], Vec::as_slice);
             found.push((number.name, find(said, number, answer.action, lines)));

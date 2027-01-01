@@ -10,7 +10,7 @@ use laravel::numeric::Decimal;
 use serde::{Deserialize, Serialize};
 
 use super::signals::{
-    Each, changes_the_number, each_sign, each_word, is_filler, is_other_money, is_other_money_code,
+    Each, changes_the_number, each_sign, each_word, is_arrow, is_filler, is_other_money, is_other_money_code,
     is_other_money_sign, takes_a_point,
 };
 use super::{
@@ -718,7 +718,7 @@ fn end_of_token(signs: &[(usize, char)], start: usize) -> usize {
 fn joins(token: impl DoubleEndedIterator<Item = char> + Clone, sign: char, after: char) -> bool {
     let before = token.clone().next_back().unwrap_or(' ');
     if before.is_numeric() && after.is_numeric() {
-        return !sign.is_whitespace();
+        return !sign.is_whitespace() && !is_arrow(sign);
     }
     let are_letters = before.is_alphabetic() && after.is_alphabetic();
     let begins_a_number = || {

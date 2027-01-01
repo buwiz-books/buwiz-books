@@ -4,7 +4,10 @@
 
 use super::is_money_word;
 use super::numbers::{Cut, Piece, PieceKind, Reading};
-use super::signals::{is_about_paying, is_correcting, is_filler, is_no, is_order, takes_a_point};
+use super::signals::{
+    is_about_paying, is_arrow, is_arrow_to_the_right, is_correcting, is_filler, is_no, is_order, takes_a_point,
+};
+use crate::actions::kinds::name_key;
 
 /// Whether the sentence takes a number back.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,16 +71,17 @@ struct Part {
     pieces: std::ops::Range<usize>,
 }
 
-/// What is said about each piece of the cut. Only an amount can have something.
-pub(super) fn said(cut: &Cut) -> Vec<Said> {
+/// What is said about each piece of the cut. Only an amount can have something. The people are those of the short list.
+pub(super) fn said(cut: &Cut, people: &[String]) -> Vec<Said> {
     let pieces = cut.pieces.as_slice();
+    let people: Vec<Vec<String>> = people.iter().map(|name| words_of_a_name(name)).collect();
     let mut amounts = amounts(pieces);
     let corrections = corrections(pieces, &mut amounts);
     let mut said = vec![NOTHING; pieces.len()];
     for (around, correction) in amounts.iter().zip(corrections) {
         said[around.at] = Said {
             correction,
-            way: around.way(pieces),
+            way: around.way(pieces, &people),
             is_an_order: around.is_an_order(pieces),
         };
     }
@@ -183,10 +187,14 @@ fn give_back(amounts: &mut [Around], waiting: &mut Vec<usize>, sentence: usize) 
     }
 }
 
-/// The word of a piece as it is compared. A word for money has nothing to say here.
+/// Stands for an arrow of any shape among the words.
+const ARROW: &str = "->";
+
+/// The word of a piece as it is compared, also for an arrow. A word for money has nothing to say here.
 fn word(piece: &Piece) -> Option<&str> {
     match &piece.kind {
         PieceKind::Word(word) if !is_money_word(&word.key) => Some(&word.key),
+        PieceKind::Mark(sign) if is_arrow(*sign) => Some(ARROW),
         PieceKind::Word(_) | PieceKind::Number(_) | PieceKind::Mark(_) => None,
     }
 }
@@ -244,7 +252,8 @@ fn corrections(pieces: &[Piece], amounts: &mut [Around]) -> Vec<Correction> {
     found
 }
 
-/// The words of "A, ay mali, B", "A, I mean B", "A, ay B" and "A, B pala", when these are all the words between A and B.
+/// The words of "A, ay mali, B", "A, I mean B", "A, ay B", "A, B pala" and "A -> B", when these are all the words
+/// between A and B.
 fn words_to_the_new(pieces: &[Piece], at: usize, next: &Around) -> Option<Vec<usize>> {
     let between = &pieces[at + 1..next.at];
     if between.iter().any(|piece| matches!(piece.kind, PieceKind::Number(_))) {
@@ -272,9 +281,26 @@ fn words_to_the_new(pieces: &[Piece], at: usize, next: &Around) -> Option<Vec<us
                 .any(|piece| piece.kind == PieceKind::Mark(','))
                 || says_pala
         }
+        [ARROW] => is_an_arrow_to_the_new(&pieces[at + 1..next.at]),
         said => takes_back(said, &["mali", "mean"]),
     };
     is_correcting.then(|| [between, if says_pala { pala } else { Vec::new() }].concat())
+}
+
+/// "->", "=>" and "→" with no other sign, but the money marks of both amounts.
+fn is_an_arrow_to_the_new(between: &[Piece]) -> bool {
+    let signs: Vec<char> = between
+        .iter()
+        .filter_map(|piece| match piece.kind {
+            PieceKind::Mark(sign) if sign != '₱' => Some(sign),
+            PieceKind::Mark(_) | PieceKind::Word(_) | PieceKind::Number(_) => None,
+        })
+        .collect();
+    match signs.as_slice() {
+        [sign] => is_arrow_to_the_right(*sign),
+        [line @ .., '>'] => !line.is_empty() && line.iter().all(|sign| matches!(sign, '-' | '=' | '—')),
+        _ => false,
+    }
 }
 
 /// The words of "A, ay mali", when nothing else is said after A and no amount comes after it in the sentence.
@@ -308,6 +334,7 @@ impl Around {
             keys.iter().enumerate().any(|(position, key)| {
                 let is_first = position_in_part(pieces, words[position]) == 0;
                 is_correcting(key)
+                    || *key == ARROW
                     || (is_no(key) && last_payment.is_none_or(|payment| payment < position))
                     || (*key == "ay" && (is_between || is_first))
             })
@@ -329,12 +356,27 @@ impl Around {
 
     /// Which way the money went. Between two amounts a whole clause belongs to the second one; a loose end such as
     /// "unpaid" can belong to both, and is asked.
-    fn way(&self, pieces: &[Piece]) -> Way {
+    fn way(&self, pieces: &[Piece], people: &[Vec<String>]) -> Way {
         let (left, right) = (self.left_words(pieces), keys(pieces, &self.right));
         let speaks = |words: &[&str]| words.iter().any(|word| is_about_paying(word));
+        let way_before = |words: &[&str]| {
+            if is_a_person_who_paid(words, people) {
+                Way::Said(Hint::CameToUs)
+            } else {
+                way(words)
+            }
+        };
         if self.has_one_after && !left.is_empty() {
-            let belongs_to_the_next = !speaks(&right) || (way(&right) != Way::Unclear && begins_a_clause(&right));
-            return if belongs_to_the_next { way(&left) } else { Way::Unclear };
+            let belongs_to_the_next =
+                !speaks(&right) || (way_before(&right) != Way::Unclear && begins_a_clause(&right));
+            return if belongs_to_the_next {
+                way_before(&left)
+            } else {
+                Way::Unclear
+            };
+        }
+        if !speaks(&right) && (right.is_empty() || names_where_it_came_in(&right)) {
+            return way_before(&left);
         }
         match (speaks(&left), speaks(&right)) {
             (false, false) => way(&left),
@@ -345,6 +387,29 @@ impl Around {
             (true, false) | (false, true) if self.has_one_after => way(if speaks(&left) { &left } else { &right }),
             (true, false) | (false, true) => way(&[left, right].concat()),
         }
+    }
+}
+
+fn words_of_a_name(name: &str) -> Vec<String> {
+    let words = name.split_whitespace().map(|word| name_key(word.trim_end_matches('.')));
+    words.filter(|word| !is_small(word)).collect()
+}
+
+/// "Tess paid 150", when Tess is in the short list. "Rent paid 150" says nothing about who paid.
+fn is_a_person_who_paid(words: &[&str], people: &[Vec<String>]) -> bool {
+    let words: Vec<&str> = words.iter().copied().filter(|word| !is_small(word)).collect();
+    let Some(("paid", name)) = words.split_last().map(|(last, name)| (*last, name)) else {
+        return false;
+    };
+    !name.is_empty() && people.iter().any(|person| person == name)
+}
+
+/// "Sa GCash", "by bank" and "to me" after the number. Other words can say what was paid for.
+fn names_where_it_came_in(words: &[&str]) -> bool {
+    match words {
+        [place] | ["sa" | "by" | "via" | "in" | "through", place] if is_a_place(place) => true,
+        ["sa", "akin" | "amin"] | ["to", "me" | "us"] => true,
+        _ => false,
     }
 }
 
@@ -522,24 +587,18 @@ fn payer(words: &[&str]) -> Option<Payer> {
         ["the" | "a", name, ..] | [name, ..] => *name,
         [] => return None,
     };
-    let is_nobody_else = matches!(
-        name,
-        "gcash"
-            | "maya"
-            | "paymaya"
-            | "bank"
-            | "cash"
-            | "card"
-            | "check"
-            | "cheque"
-            | "transfer"
-            | "online"
-            | "me"
-            | "us"
-    );
+    let is_nobody_else = is_a_place(name) || matches!(name, "me" | "us");
     Some(if is_nobody_else {
         Payer::NobodyElse
     } else {
         Payer::Somebody
     })
+}
+
+/// A place for money, or a way to pay.
+fn is_a_place(word: &str) -> bool {
+    matches!(
+        word,
+        "gcash" | "maya" | "paymaya" | "bank" | "cash" | "card" | "check" | "cheque" | "transfer" | "online"
+    )
 }

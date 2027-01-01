@@ -9,7 +9,7 @@
       "kind": "plain",
       "shop": "carinderia",
       "morning": "2700",
-      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid me 150.",
+      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150.",
       "answer": {
         "action": "day.close",
         "lines": [
@@ -81,7 +81,7 @@
       "kind": "plain",
       "shop": "carwash",
       "morning": "1000",
-      "sentence": "Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid me 150.",
+      "sentence": "Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid 150.",
       "answer": {
         "action": "day.close",
         "lines": [

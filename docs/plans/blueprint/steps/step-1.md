@@ -953,17 +953,17 @@ A signal is a word or a sign of one of the families below, anywhere in the part 
 
 | Form | It says | The blanks that fit |
 |---|---|---|
-| nagbayad si, sina or ang X; nagbayad siya or sila; binayaran ako or kami ni or ng X; binayaran ni X, niya or nila ang utang; bayad ni X; X paid me or us; I was paid or we were paid by X | Money came to us | old_debts_paid, wallet_in |
+| nagbayad si, sina or ang X; nagbayad siya or sila; binayaran ako or kami ni or ng X; binayaran ni X, niya or nila ang utang; bayad ni X; X paid me or us; X paid, right before the number, when X is in the short list of people; I was paid or we were paid by X | Money came to us | old_debts_paid, wallet_in |
 | binayaran ko or namin si or ang X; nagbayad ako or kami; I or we paid X; X was or were paid | We paid | paid_out, cost_total, i_took |
 | hindi (pa) nagbayad; wala pang bayad; walang bayad; did not pay; has not paid; unpaid; will pay; magbabayad; utang ni X; may utang si X; X owes | Still owed to us | not_paid |
 | utang ko kay X; I owe; I will pay; hindi ako nagbayad | We owe | none |
-| Anything else: Rent paid 500, Tess paid 150, bayad sa tubig | | Asked: which way |
+| Anything else: Rent paid 500 or another X paid that is not in the list, bayad sa tubig | | Asked: which way |
 
 - A second word about paying, or a word of doubt such as "kung", "daw" or "if", is outside the form. "Ang utang niya" after a payment is a part of it.
-- "By GCash", "by bank" and "by cash" name a place, never a payer.
+- "By GCash", "by bank" and "by cash" name a place, never a payer. After "Tess paid 150" only such a place, "sa akin" or "to me" can follow. Other words can say what was paid for, and are asked.
 - "Kinuha ko" and "I took" right before the number also say that we took it out. A part without any of these words says no way, and is not asked.
 
-**A correction.** Signals: mali, pala, mean, este, correction, wrong, oops, scratch; hindi, no and not, when no word about paying follows; "ay" between two amounts.
+**A correction.** Signals: mali, pala, mean, este, correction, wrong, oops, scratch; hindi, no and not, when no word about paying follows; "ay" between two amounts; an arrow of any shape (->, =>, →).
 
 | Form, with both amounts in one sentence | Outcome |
 |---|---|
@@ -971,6 +971,7 @@ A signal is a word or a sign of one of the families below, anywhere in the part 
 | A, ay mali, B. A, mali pala, B. A, mali po, B. A, ay mali pala, B | A is taken back |
 | A, I mean B | A is taken back |
 | A, ay B | A is taken back |
+| A -> B, A => B, A → B | A is taken back |
 | A, ay mali, and no amount after it | A is taken back, and no new one comes |
 | Anything else: a new label between, "este", "hindi", a correction after the end of the sentence | Asked |
 
@@ -1130,9 +1131,9 @@ The entries, the first numbers and every sum of the three evenings are in [examp
 
 | No. | Shop, morning | Sentence | Must come out |
 |---|---|---|---|
-| 01 | Carinderia, 2,700 | Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid me 150. | 3,850 |
+| 01 | Carinderia, 2,700 | Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150. | 3,850 |
 | 02 | Carinderia, 2,700 | Sarado na. Laman ng kaha 3,270. Palengke 1,500, sweldo 500, yelo 90, kinuha ko 300. GCash 780. Utang ni Dodong 260. Nagbayad si Tess ng 150. | 3,850, the same blanks as 01 |
-| 03 | Carwash, 1,000 | Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid me 150. | 4,200 |
+| 03 | Carwash, 1,000 | Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid 150. | 4,200 |
 | 04 | Carwash, 1,000 | Sarado na. Laman ng kaha 2,250. Sweldo 1,200, sabon 250, kinuha ko 500. GCash 950. Utang ni Ben 200. Nagbayad si Mila ng 150. | 4,200, the same blanks as 03 |
 | 05 | Carinderia, 2,700 | Sara na kami. Laman ng kaha tatlong libo dalawang daan at pitumpu. Palengke isang libo't limang daan, sweldo limandaan, yelo nobenta, kinuha ko tatlong daan. GCash pitong daan at walumpu. Utang ni Dodong dalawang daan at animnapu. Nagbayad si Tess ng sandaan at limampu. | 3,850 |
 | 06 | Carinderia, 2,700 | Closed na. Kaha 3.2k, palengke 1.5k, helper 500, ice 90. Gcash 780. | 3,370 |

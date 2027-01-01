@@ -267,6 +267,7 @@ const PAY_FORMS: &[(&str, &[&str])] = &[
     ("binayaran ni Tess ang utang", PAID_IN),
     ("bayad ni Tess", PAID_IN),
     ("Tess paid me", PAID_IN),
+    ("Tess paid", PAID_IN),
     ("binayaran ko si Tess", PAID_OUT),
     ("nagbayad ako", PAID_OUT),
     ("I paid Tess", PAID_OUT),
@@ -352,6 +353,12 @@ fn a_correction_never_passes_outside_a_form() {
         "ay mali",
         "mali pala",
         "I mean",
+        "->",
+        "=>",
+        "→",
+        "➡️",
+        "<-",
+        ">",
     ];
     // Between two amounts: these take the first one back.
     let forms = [
@@ -378,6 +385,7 @@ fn a_correction_never_passes_outside_a_form() {
         " I mean, ",
     ])
     .chain([", mean ", ", mean, ", " mean ", " mean, "])
+    .chain([" -> ", " => ", " → ", " ➡️ "])
     .collect::<Vec<_>>();
     for signal in signals {
         for first in AMOUNTS {

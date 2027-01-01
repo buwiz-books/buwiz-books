@@ -132,6 +132,19 @@ pub(super) fn is_correcting(key: &str) -> bool {
     )
 }
 
+/// An arrow between two numbers means that the second one takes the place of the first. "->" and "=>" end with their sign.
+pub(super) fn is_arrow(sign: char) -> bool {
+    matches!(
+        sign,
+        '<' | '>' | '\u{2190}'..='\u{21FF}' | '\u{2794}' | '\u{2798}'..='\u{27AF}' | '\u{27F0}'..='\u{27FF}'
+            | '\u{2900}'..='\u{297F}' | '\u{2B00}'..='\u{2B11}'
+    )
+}
+
+pub(super) fn is_arrow_to_the_right(sign: char) -> bool {
+    matches!(sign, '→' | '⇒' | '⟶' | '⟹' | '➔' | '➜' | '➝' | '➞' | '➡')
+}
+
 pub(super) fn is_no(key: &str) -> bool {
     matches!(key, "hindi" | "di" | "no" | "not")
 }
