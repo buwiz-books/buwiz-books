@@ -3,7 +3,7 @@
 #![allow(dead_code, reason = "each test file uses a part of it")]
 
 use app::actions::day_sum::{DRAWER, Drawer, Evening, NotPaid, OldDebt, PaidOut, Said};
-use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, Reading};
+use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, PieceKind, Reading};
 use app::words::slip::{Answer, Blank, Checked, Lists, Person, Refused, check};
 use laravel::numeric::Decimal;
 use serde_json::{Value, json};
@@ -21,8 +21,60 @@ pub fn lists() -> Lists {
     }
 }
 
+/// Things that the tests count.
+const COUNTED: [&str; 16] = [
+    "sasakyan", "cars", "washer", "washers", "helper", "helpers", "tao", "orders", "motor", "tray", "sako", "kilo",
+    "dosena", "pcs", "araw", "piraso",
+];
+
+fn is_end(piece: &PieceKind) -> bool {
+    matches!(piece, PieceKind::Mark(',' | ';' | '.' | '!' | '?' | '\n'))
+}
+
+fn is_counted(piece: Option<&&PieceKind>) -> bool {
+    matches!(piece, Some(PieceKind::Word(word)) if COUNTED.contains(&word.text.to_lowercase().as_str()))
+}
+
+/// A count in digits stands alone in its clause with its thing, or before an amount, and it is the only one. No clause
+/// begins with an amount that has a name.
+pub fn assert_counts_hide_nothing(cut: &Cut) {
+    let pieces: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
+    let is_plain = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.text.chars().all(|sign| sign.is_ascii_digit() || sign == '.'));
+    let is_sure = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.reading == Reading::NotMoney(NotMoney::Count));
+    if !pieces.iter().any(|piece| is_plain(piece) && is_sure(piece)) {
+        return;
+    }
+    let text: Vec<String> = cut.pieces.iter().map(|piece| format!("{:?}", piece.kind)).collect();
+    let mut counts = 0;
+    for clause in pieces.split(|piece| is_end(piece)) {
+        for (at, _) in clause.iter().enumerate().filter(|(_, piece)| is_plain(piece)) {
+            let is_na = matches!(clause.get(at + 1), Some(PieceKind::Word(word)) if word.text == "na");
+            counts += usize::from(is_counted(clause.get(at + 1 + usize::from(is_na))));
+            if !is_sure(clause[at]) {
+                continue;
+            }
+            let others = clause[at + 1..]
+                .iter()
+                .any(|piece| matches!(piece, PieceKind::Number(_)));
+            let has_only_a_name_before = at == 0 || (at == 1 && others && matches!(clause[0], PieceKind::Word(_)));
+            assert!(has_only_a_name_before, "{text:#?}");
+            let small = ["na", "po", "lang", "naman", "today", "ngayon", "kanina", "kahapon"];
+            let is_small =
+                |piece: &&PieceKind| matches!(piece, PieceKind::Word(word) if small.contains(&word.text.as_str()));
+            let rest = &clause[at + 1 + usize::from(is_na)..];
+            assert!(others || rest.iter().skip(1).all(is_small), "{text:#?}");
+        }
+        let named_amount = matches!(clause, [first, PieceKind::Word(next), ..] if is_plain(first)
+            && !is_sure(first) && !is_counted(clause.get(1))
+            && !["each", "apiece", "per", "kada", "bawat", "x", "times", "na"].contains(&next.text.as_str()));
+        assert!(!named_amount, "{text:#?}");
+    }
+    assert!(counts <= 1, "{text:#?}");
+}
+
 /// Checks an answer, and then that every number of the sentence is in the result once and nothing else is.
 pub fn check_whole(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refused> {
+    assert_counts_hide_nothing(cut);
     let checked = check(cut, lists, answer)?;
     let filled = checked.filled.iter().map(|filled| filled.number);
     let open = checked.open.iter().map(|open| open.number);
@@ -103,6 +155,7 @@ fn name(person: Person) -> String {
 /// How the numbers of a text are read, in short: "1500", "weak 1", "327 or 3.27", "3 x 500 = 1500", "ask", "count".
 pub fn readings(text: &str) -> Vec<String> {
     let numbers = cut(text);
+    assert_counts_hide_nothing(&numbers);
     numbers.numbers().map(|number| in_short(&number.reading)).collect()
 }
 

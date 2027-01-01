@@ -187,8 +187,33 @@ pub(super) fn is_arrow_to_the_right(sign: char) -> bool {
     matches!(sign, '→' | '⇒' | '⟶' | '⟹' | '➔' | '➜' | '➝' | '➞' | '➡')
 }
 
+/// The words for "no". The last letters of "isn't" can stand without the apostrophe.
 pub(super) fn is_no(key: &str) -> bool {
-    matches!(key, "hindi" | "di" | "no" | "not")
+    const BEFORE_NT: [&str; 17] = [
+        "is", "are", "was", "were", "do", "does", "did", "has", "have", "had", "wo", "ca", "could", "would", "should",
+        "ai", "must",
+    ];
+    let is_short = key.strip_suffix("nt").is_some_and(|start| BEFORE_NT.contains(&start));
+    is_short
+        || key.ends_with("n't")
+        || matches!(
+            key,
+            "hindi"
+                | "di"
+                | "no"
+                | "not"
+                | "never"
+                | "none"
+                | "nothing"
+                | "cannot"
+                | "without"
+                | "wala"
+                | "walang"
+                | "walay"
+                | "wla"
+                | "hndi"
+                | "nope"
+        )
 }
 
 /// Words that say that it did not happen, or that nobody is sure.
@@ -212,7 +237,6 @@ pub(super) fn is_doubt(key: &str) -> bool {
             | "daw"
             | "raw"
             | "nobody"
-            | "never"
             | "ayaw"
             | "huwag"
     )

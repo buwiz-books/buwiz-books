@@ -1,7 +1,7 @@
 //! What a sentence says about each of its amounts: whether it is taken back, which way the money went, which place is named,
 //! and whether a signal leaves it open. A clause with a signal is in a form of `FORMS` from end to end, or it is asked.
 
-use super::forms::{Hint, Item, Known, Match, Says, common_place, matching, place_at, words_of_a_name};
+use super::forms::{Hint, Item, Known, Match, Place, Says, common_place, matching, named, words_of_a_name};
 use super::is_money_word;
 use super::numbers::{Cut, End, PieceKind, Reading};
 use super::signals::{
@@ -16,8 +16,9 @@ pub(super) struct Said {
     pub way: Option<Hint>,
     /// A signal in no form.
     pub asks: Option<Question>,
-    /// The places for money that are named with it.
-    pub places: Vec<Vec<String>>,
+    /// The places for money and the people that are named with it.
+    pub places: Vec<Place>,
+    pub people: Vec<Vec<String>>,
 }
 
 /// The pieces between two ends.
@@ -25,7 +26,8 @@ struct Clause<'a> {
     items: Vec<Item<'a>>,
     amounts: Vec<usize>,
     asks: Option<Question>,
-    places: Vec<Vec<String>>,
+    places: Vec<Place>,
+    people: Vec<Vec<String>>,
 }
 
 /// What is said about each piece of the cut. Only an amount can have something.
@@ -33,16 +35,23 @@ pub(super) fn said(cut: &Cut, lists: &Lists) -> Vec<Said> {
     let words_of = |names: &[String]| names.iter().map(|name| words_of_a_name(name)).collect();
     let known = Known {
         people: words_of(&lists.people),
-        places: words_of(&lists.places),
+        places: lists.places.iter().map(|name| words_of_a_place(name)).collect(),
     };
     let sentences = sentences(cut, &known);
     let mut said = vec![Said::default(); cut.pieces.len()];
-    name_places(&sentences, &mut said);
+    name_places_and_people(&sentences, &mut said);
     for (position, sentence) in sentences.iter().enumerate() {
         read_sentence(sentence, &known, position + 1 == sentences.len(), &mut said);
     }
     ask_around_sentences_without_a_number(&sentences, &known, &mut said);
     said
+}
+
+fn words_of_a_place(name: &str) -> Vec<String> {
+    let words = words_of_a_name(name).into_iter();
+    words
+        .map(|word| common_place(&word).map_or(word, String::from))
+        .collect()
 }
 
 fn sentences<'a>(cut: &'a Cut, known: &Known) -> Vec<Vec<Clause<'a>>> {
@@ -73,6 +82,7 @@ impl<'a> Clause<'a> {
             amounts: Vec::new(),
             asks: None,
             places: Vec::new(),
+            people: Vec::new(),
         };
         for position in range.clone() {
             let has_an_amount = !clause.amounts.is_empty();
@@ -86,9 +96,7 @@ impl<'a> Clause<'a> {
                 clause.amounts.push(position);
             }
         }
-        clause.places = (0..clause.items.len())
-            .filter_map(|from| named_place(&clause.items[from..], known))
-            .collect();
+        (clause.places, clause.people) = named(&clause.items, known);
         clause
     }
 }
@@ -174,15 +182,6 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
     }
 }
 
-fn named_place(items: &[Item], known: &Known) -> Option<Vec<String>> {
-    let words = items.get(..place_at(items, known)).filter(|words| !words.is_empty())?;
-    let keys = words.iter().filter_map(|word| match word {
-        Item::Word { key, .. } => Some(common_place(key).unwrap_or(key).to_string()),
-        Item::Number(_) | Item::Arrow | Item::Comma | Item::Other => None,
-    });
-    Some(keys.collect())
-}
-
 fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [Said]) {
     let mut asks_all = None;
     let mut start = 0;
@@ -191,10 +190,21 @@ fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [S
         let here = &clauses[start..clauses.len().min(start + 3)];
         let items = here.iter().map(|clause| clause.items.as_slice()).collect::<Vec<_>>();
         let found = matching(&items.join(&Item::Comma), known);
-        if let Some(Match { says, numbers, length }) = found {
+        if let Some(Match {
+            says,
+            person,
+            numbers,
+            length,
+        }) = found
+        {
             let taken = clauses_in(here, length);
             if says != Says::Nothing || (is_last && start + taken == clauses.len()) {
                 apply(says, &numbers, said);
+                if let Some(person) = person {
+                    numbers
+                        .iter()
+                        .for_each(|number| said[*number].people = vec![person.clone()]);
+                }
                 start += taken;
                 continue;
             }
@@ -232,24 +242,26 @@ fn apply(says: Says, numbers: &[usize], said: &mut [Said]) {
         (Says::TakenBack, [back, new @ ..]) => {
             said[*back].is_taken_back = true;
             // The label of the first number is also the label of the new one.
-            let places = said[*back].places.clone();
-            new.iter()
-                .for_each(|new| said[*new].places.extend(places.iter().cloned()));
+            let Said { places, people, .. } = said[*back].clone();
+            for new in new {
+                said[*new].places.extend(&places);
+                said[*new].people.extend(people.iter().cloned());
+            }
         }
-        (Says::TakenBack, []) | (Says::Nothing, _) => {}
+        (Says::TakenBack, []) | (Says::Nothing | Says::Count | Says::CountThenAmount, _) => {}
     }
 }
 
-/// A place in a clause without an amount can belong to the amount before it and to the one after it, in the same sentence or
+/// A name in a clause without an amount can belong to the amount before it and to the one after it, in the same sentence or
 /// else in the ones beside it.
-fn name_places(sentences: &[Vec<Clause>], said: &mut [Said]) {
+fn name_places_and_people(sentences: &[Vec<Clause>], said: &mut [Said]) {
     for (position, sentence) in sentences.iter().enumerate() {
         let (before, after) = (&sentences[..position], &sentences[position + 1..]);
         let has_an_amount = sentence.iter().any(|clause| !clause.amounts.is_empty());
         for (position, clause) in sentence
             .iter()
             .enumerate()
-            .filter(|(_, clause)| !clause.places.is_empty())
+            .filter(|(_, clause)| !clause.places.is_empty() || !clause.people.is_empty())
         {
             let amounts: Vec<usize> = if !clause.amounts.is_empty() {
                 clause.amounts.clone()
@@ -259,7 +271,8 @@ fn name_places(sentences: &[Vec<Clause>], said: &mut [Said]) {
                 amounts_beside(before.iter().flatten(), after.iter().flatten())
             };
             for amount in amounts {
-                said[amount].places.extend(clause.places.iter().cloned());
+                said[amount].places.extend(&clause.places);
+                said[amount].people.extend(clause.people.iter().cloned());
             }
         }
     }

@@ -4,7 +4,7 @@
 
 use app::words::forms::{FORMS, Hint, Says};
 use app::words::numbers::{Cut, Reading};
-use app::words::slip::Answer;
+use app::words::slip::{Answer, Checked, Question};
 use proptest::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -106,6 +106,11 @@ fn line(number: usize, goes_to: &str, has_words: bool) -> Value {
     })
 }
 
+/// What is open when the answer names everybody. Who it is has its own tests.
+fn is_all_known(checked: &Checked) -> bool {
+    checked.open.iter().all(|open| open.why == Question::Who)
+}
+
 /// Where the amounts go in each answer that may be saved.
 fn saved(cut: &Cut) -> Vec<&'static [&'static str]> {
     let (count, has_words, lists) = (cut.numbers().count(), cut.words().count() > 0, lists());
@@ -120,7 +125,8 @@ fn saved(cut: &Cut) -> Vec<&'static [&'static str]> {
     answers
         .filter(|blanks| {
             let checked = check_whole(cut, &lists, &blanks.answer);
-            checked.expect("an answer about this sentence").may_be_saved()
+            let checked = checked.expect("an answer about this sentence");
+            is_all_known(&checked) && checked.filled.len() + checked.open.len() > 0
         })
         .map(|blanks| blanks.goes_to.as_slice())
         .collect()
@@ -298,15 +304,23 @@ fn a_signal_never_passes_without_a_form() {
     ));
 }
 
+fn is_about_a_count(says: Says) -> bool {
+    matches!(says, Says::Count | Says::CountThenAmount)
+}
+
+fn signal_forms() -> impl Iterator<Item = &'static (&'static str, Says)> {
+    FORMS.iter().filter(|(_, says)| !is_about_a_count(*says))
+}
+
 const PAID_IN: &[&str] = &["wallet_in", "old_debts_paid"];
 const PAID_OUT: &[&str] = &["paid_out", "i_took"];
 const OWED: &[&str] = &["not_paid"];
 
 /// The plain words and the signals of the forms.
 const PLAIN: &str = "Tess Ben yelo tubig may will na po si sina ng siya sila ako kami ni nina ang niya nila already me us i was \
-                     by we were ko namin pa wala walang pang did didn't has hasn't mo kahapon";
+                     by we were ko namin pa pang did has mo kahapon";
 const SIGNALS: &str = "nagbayad binayaran bayad utang paid hindi magbabayad not pay owes unpaid pala mali mean i-save isave \
-                       save -> took kinuha daw";
+                       save -> took kinuha daw wala walang didn't hasn't didnt hasnt";
 const NAMES: &str = "Tess Ben yelo tubig may will";
 
 /// Another matcher for the same table: a regular expression for the sentences that are sure, over words with a space
@@ -330,11 +344,12 @@ static SURE: LazyLock<Regex> = LazyLock::new(|| {
         slots.collect()
     };
     let (mut anywhere, mut at_the_end) = (Vec::new(), Vec::new());
-    for (form, says) in FORMS {
+    for (form, says) in signal_forms() {
         match says {
             Says::Way(_) => anywhere.push(format!("{}(?:(?:po|na|kahapon) )*", row(form))),
             Says::TakenBack => anywhere.push(row(form)),
             Says::Nothing => at_the_end.push(row(form)),
+            Says::Count | Says::CountThenAmount => {}
         }
     }
     // A clause without a signal. "Ay" is none between a label and its amount.
@@ -382,7 +397,7 @@ fn sure(cut: &Cut) -> Vec<&'static [&'static str]> {
     answers
         .filter(|blanks| {
             let checked = check_whole(cut, &lists, &blanks.answer);
-            checked.expect("an answer about this sentence").open.is_empty()
+            is_all_known(&checked.expect("an answer about this sentence"))
         })
         .map(|blanks| blanks.goes_to.as_slice())
         .collect()
@@ -390,12 +405,13 @@ fn sure(cut: &Cut) -> Vec<&'static [&'static str]> {
 
 #[test]
 fn each_row_of_the_forms_says_what_it_says() {
-    for (form, says) in FORMS {
+    for (form, says) in signal_forms() {
         for words in sentences_of(form) {
             let sentence = words.join(" ");
             let answers = match says {
                 Says::Way(_) | Says::TakenBack => sure(&cut(&sentence)),
                 Says::Nothing => sure(&cut(&format!("yelo 90, {sentence}"))),
+                Says::Count | Says::CountThenAmount => unreachable!("not in the signal forms"),
             };
             let expected: &[&str] = match says {
                 Says::Way(Hint::CameToUs) => PAID_IN,
@@ -403,6 +419,7 @@ fn each_row_of_the_forms_says_what_it_says() {
                 Says::Way(Hint::StillOwed) => OWED,
                 Says::TakenBack => &["taken_back"],
                 Says::Nothing => &BLANKS,
+                Says::Count | Says::CountThenAmount => unreachable!("not in the signal forms"),
             };
             let mut first: Vec<&str> = answers.iter().map(|answer| answer[0]).collect();
             first.dedup();
@@ -428,7 +445,7 @@ fn assert_as_the_table(words: &[&str]) {
 
 #[test]
 fn another_word_at_any_place_of_a_form_is_asked() {
-    for (form, _) in FORMS {
+    for (form, _) in signal_forms() {
         for words in sentences_of(form) {
             assert_as_the_table(&words);
             for at in 0..=words.len() {
@@ -441,6 +458,146 @@ fn another_word_at_any_place_of_a_form_is_asked() {
                     let mut words = words.clone();
                     words.remove(at);
                     assert_as_the_table(&words);
+                }
+            }
+        }
+    }
+}
+
+/// The words of each slot in the forms of a count.
+fn words_of(slot: &str) -> Vec<&str> {
+    match slot {
+        "COUNT" => vec!["20"],
+        "COUNTED" => vec!["sasakyan", "kilo"],
+        "MEASURE" => vec!["kilo"],
+        "ANY" => vec!["washer", "sasakyan", "kilo"],
+        "THING" => vec!["yelo", "washer"],
+        "TIMES" => vec!["@", "*", "x", "tig"],
+        "PER" => vec!["/", "per", "kada", "bawat"],
+        "TIG-N" => vec!["tig-90"],
+        "N" => vec!["90"],
+        words => words.split('/').collect(),
+    }
+}
+
+/// The forms of a count as a regular expression.
+static COUNTS: LazyLock<Regex> = LazyLock::new(|| {
+    let rows = FORMS
+        .iter()
+        .filter(|(_, says)| is_about_a_count(*says))
+        .map(|(form, _)| {
+            let slots = form.split(' ').map(|slot| {
+                let word = slot.trim_matches(['(', ')']);
+                let words = match word {
+                    // Any word that is no signal.
+                    "THING" => "yelo|washer|tubig|lang|na|sa".to_string(),
+                    "N" => r"\d+".to_string(),
+                    word => words_of(word)
+                        .iter()
+                        .map(|word| regex::escape(word))
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                };
+                format!("(?:(?:{words}) ){}", if slot.starts_with('(') { "?" } else { "" })
+            });
+            slots.collect::<String>()
+        });
+    let rows = rows.collect::<Vec<_>>().join("|");
+    Regex::new(&format!("^(?:{rows})(?:(?:na|po|lang|kahapon) )*$")).expect("a pattern")
+});
+
+fn count_sentences() -> Vec<Vec<&'static str>> {
+    let mut all = Vec::new();
+    for (form, _) in FORMS.iter().filter(|(_, says)| is_about_a_count(*says)) {
+        let mut sentences: Vec<Vec<&str>> = vec![Vec::new()];
+        for slot in form.split(' ') {
+            let mut words: Vec<Option<&str>> = words_of(slot.trim_matches(['(', ')'])).into_iter().map(Some).collect();
+            if slot.starts_with('(') {
+                words.push(None);
+            }
+            sentences = sentences
+                .iter()
+                .flat_map(|sentence| {
+                    words
+                        .iter()
+                        .map(|word| sentence.iter().copied().chain(*word).collect::<Vec<&str>>())
+                })
+                .collect();
+        }
+        all.extend(sentences);
+    }
+    all
+}
+
+fn is_count(text: &str) -> bool {
+    words::readings(text).iter().any(|reading| reading == "count")
+}
+
+#[test]
+fn a_count_is_sure_only_in_a_whole_form() {
+    for words in count_sentences() {
+        assert!(is_count(&words.join(" ")), "{words:?}");
+        for at in 0..=words.len() {
+            for word in [
+                "tubig", "lang", "na", "(", ")", "/", "\"", ":", "&", "#", "+", "[", "@", "sa", "GCash", "500", "20",
+                "₱", "pesos", "$", "each",
+            ] {
+                let mut words = words.clone();
+                words.insert(at, word);
+                // A money mark at the amount changes nothing, and at the count it makes an amount.
+                let is_at_the_count = |at: Option<usize>| at.is_some_and(|at| words.get(at) == Some(&"20"));
+                let is_mark = ["₱", "pesos"].contains(&word);
+                let has_a_mark = is_mark && (is_at_the_count(Some(at + 1)) || is_at_the_count(at.checked_sub(1)));
+                let without: Vec<&str> = words
+                    .iter()
+                    .copied()
+                    .filter(|word| !["₱", "pesos"].contains(word))
+                    .collect();
+                let is_form = !has_a_mark && COUNTS.is_match(&format!("{} ", without.join(" ")));
+                let sentence = words.join(" ");
+                assert!(is_form || !is_count(&sentence), "{sentence}");
+                assert!(is_mark || !is_form || is_count(&sentence), "{sentence}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_count_is_sure_only_when_the_text_is_no_list_of_amounts() {
+    let counts = [
+        "20 sasakyan",
+        "3 na washer",
+        "yelo 3 kilo 250",
+        "3 kilo @ 250",
+        "90 motor lang",
+    ];
+    let others = ["kaha 4,200", "sarado na", "250", "tatlong washer", "alas 8", "400 each"];
+    let amounts_first = [
+        "500 yelo",
+        "₱500 helper",
+        "500 pesos helper",
+        "500₱ tray",
+        "₱500",
+        "- 500 yelo",
+        "3.2 yelo",
+        "500 sa yelo",
+    ];
+    for end in [", ", ". ", "\n", "; "] {
+        for count in counts {
+            for other in others {
+                for text in [[count, other], [other, count]] {
+                    assert!(is_count(&text.join(end)), "{text:?}");
+                }
+                for more in counts.iter().chain(&amounts_first).chain(&["500 helper", "90 piraso"]) {
+                    for text in [
+                        [count, other, more],
+                        [more, other, count],
+                        [other, more, count],
+                        [more, count, other],
+                    ] {
+                        let asked = words::readings(&text.join(end).replace("tatlong washer", "sweldo"));
+                        assert!(!asked.contains(&"count".to_string()), "{text:?}");
+                    }
                 }
             }
         }
@@ -469,6 +626,14 @@ fn a_signal_in_a_clause_without_a_number_asks_the_whole_sentence() {
         "close the day",
         "scratch that",
         "no",
+        "wala pa",
+        "none",
+        "never",
+        "isn't",
+        "isn’t",
+        "didnt",
+        "dont",
+        "wasnt",
     ] {
         for sentence in [
             "{}, Tess 150.",
@@ -527,7 +692,7 @@ proptest! {
         word in prop::sample::select(PLAIN.split_whitespace().chain(SIGNALS.split_whitespace()).collect::<Vec<_>>()),
     ) {
         static SENTENCES: LazyLock<Vec<Vec<&str>>> =
-            LazyLock::new(|| FORMS.iter().flat_map(|(form, _)| sentences_of(form)).collect());
+            LazyLock::new(|| signal_forms().flat_map(|(form, _)| sentences_of(form)).collect());
         let mut words = [first.get(&SENTENCES).as_slice(), &[","], second.get(&SENTENCES)].concat();
         assert_as_the_table(&words);
         let at = at.index(words.len());

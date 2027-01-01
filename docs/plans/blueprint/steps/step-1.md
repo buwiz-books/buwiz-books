@@ -861,7 +861,7 @@ The text has at most 4,000 letters and signs. A longer one is "too long", with n
 | Kind | Form | Example |
 |---|---|---|
 | One | Digits, with commas in groups of three, and with one or two decimals | 3270, 3,270.50 |
-| One | A money mark at the number: ₱, P or Php, also with a point after it, or piso, peso, pesos. Then it is never a count, a time or a date | ₱3,270, 90 pesos, Baboy ₱300 kilo, Paid ₱50 helper |
+| One | A money mark at the number: ₱, P or Php, before it or after it, also with a point, or piso, peso, pesos. Then it is never a count, a time or a date | ₱3,270, 90 pesos, Baboy ₱300 kilo, Paid ₱50 helper |
 | One | Thousands with k, or with a word | 1.5k, 3 libo |
 | One | A number in words with its parts in order: thousands, hundreds, tens, units. In Tagalog "at" stands before the last small part | tatlong libo dalawang daan at pitumpu, mil kinyentos, one hundred fifty |
 | One | Number words with a linker or a short joint | sandaang piso, isang daa't limampu, trenta'y singko |
@@ -881,8 +881,8 @@ The text has at most 4,000 letters and signs. A longer one is "too long", with n
 | Ask | A point that touches the number, or another sign inside it | .50, 500-600 |
 | Ask | Wrong commas, a zero in front, or more than the ledger holds | 1,50,0, 0917 |
 | Ask | Letters, digits of another script, or a sign that nobody sees in the number. A text that turns the direction of writing has only such numbers | n95, ½ |
-| Ask | A count that can also be an amount: a label before it in its part, a number right after the thing, or a text that writes an amount before its name | GCash 50 washer 300, Yelo 90 kilo 3, "1,500 palengke, 50 helper" |
-| Ask | A number without a linker before a person or an order, which can name a cost: helper, washer, driver, boy, tao, staff, crew, customer, order. An amount for each after it makes it a count | 50 helper, Yelo 90 at 50 helper |
+| Ask | A number before a counted thing that is no sure count: see "A count never hides an amount" | GCash 50 washer 300, Yelo 90 kilo 3, "1,500 palengke, 50 motor" |
+| Ask | A number without a linker before a person or an order, which can name a cost: helper, washer, driver, boy, tao, staff, crew, customer, order | 50 helper, Yelo 90 at 50 helper |
 | Ask | A number before a word with a second meaning: linggo, araw, buwan, piraso | Palengke 500 Linggo |
 | Ask | A count with another word after the thing | 90 motor oil, 5 kilo ng baboy |
 | Ask | A year after a month and a day, when a word follows it | January 18, 2030 kaha |
@@ -891,10 +891,36 @@ The text has at most 4,000 letters and signs. A longer one is "too long", with n
 | NotMoney | A date | January 18, January 18, 2027, 18 ng Enero, 2027-01-18, 1/18, ika-18 |
 | NotMoney | A percent | 3% |
 | NotMoney | The number of a table or a paper: after #, no., table or mesa, with another number after it. That one is its own number, as after alas, ika and a month | table 5 500: 500 is the amount. Alas 8 500 |
-| NotMoney | A number below 100 before a measure, or before a thing or a person that is counted, when no row above fits and the thing is the last word of its clause. A linker binds the number to the thing, also after a label | 5 kilo, 1.5kg, 20 sasakyan, 3 na washer |
+| NotMoney | A number below 100 in words with a linker, before a thing that is counted and is the last word of its clause, also after a label. A number that touches its measure | tatlong washer, apat na sako, 1.5kg |
+| NotMoney | A number below 100 before a thing that is counted, by a form of a count, when it is the only count of the text | 20 sasakyan, 3 na washer |
 | Weak | The word for one alone | isa pa, one more |
 
+**A count never hides an amount**
+
+A number in digits before a thing that is counted is a count only when both hold. Else it is asked.
+
+1. Its whole clause is one of these forms. Any other word or sign in the clause, such as a bracket, a slash, a quote, a colon or "&", breaks the form.
+2. It is the only number of the text before such a thing, and no clause begins with an amount: a number with a money mark, or a number with another word after it. Decided: "500 helper, 300 washer, 90 motor" is a list of amounts, and nobody can tell it from a list of counts. The price is a question for who counts two things in one evening.
+
+COUNT is a number below 100 without a money mark. COUNTED is a thing that can not name a cost, MEASURE is such as "kilo" and "pcs", and ANY is each word that is counted. TIMES is @, *, x, times or tig. PER is /, per, kada or bawat. TIG-N is such as tig-400.
+
+| Form | It says |
+|---|---|
+| COUNT COUNTED | COUNT is a count |
+| COUNT na ANY | COUNT is a count |
+| (THING) COUNT MEASURE N | COUNT is a count, when N is an amount that is not smaller |
+| (THING) COUNT ANY TIMES N | COUNT is a count |
+| (THING) COUNT ANY TIMES N PER THING | COUNT is a count |
+| (THING) COUNT ANY TIG-N | COUNT is a count |
+| (THING) COUNT ANY N each/apiece | COUNT is a count |
+| (THING) COUNT ANY N PER THING | COUNT is a count |
+| (THING) COUNT ANY PER THING N | COUNT is a count |
+
+After a form can come: po, na, lang, naman, today, ngayon, kanina, kahapon.
+
 **The shape of the answer.** action: day.close, cost.save or none. lines: number, goes_to, what, account, person, person_words, place. goes_to is one of: drawer_now, paid_out, wallet_in, not_paid, old_debts_paid, i_took, money_in_no_sale, stays_for_tomorrow, said_total, cost_total, not_money, taken_back, not_sure. There is no field for an amount, a sum or free text. A number and a word are named by their piece (n2, w4). An account, a person and a place are named by their line in a short list (a1, p1, m1).
+
+**What the check guarantees.** Decided: it guarantees the numbers: each one once, none made up and none lost. Where a number goes (the blank, the person and the place) is a proposal of the answer, and the check refuses the contradictions that the forms and the lists can see. The card shows every number with its blank, person and place, and nothing is saved without the press.
 
 **The check.** A number that was not in the sentence refuses the whole answer. A number used twice, a number left out, or two numbers for one blank: a question. "Nagbayad si Tess" on paid_out: a question. While one number is open, Save is closed.
 
@@ -919,6 +945,7 @@ The first row that fits is the answer. "Open" is a question, and it closes Save.
 | One | A signal in no form | Open |
 | One | A form that does not fit the blank | Open: which way |
 | One | The sentence names a place, and the place of the answer is empty or another one. Without a place the money is in the drawer, and "cash" is the drawer | Open: which place |
+| One | The sentence names a person, and a blank that has a person has nobody or somebody else | Open: who |
 | One | 0 for a cost or a debt | Open |
 | One | A second number for the same blank, or for the same wallet | Both open |
 | One | A person in not_paid and in old_debts_paid | Both open |
@@ -935,8 +962,9 @@ A signal is a word or a sign of one of these families.
 | A scale | grand, k, m, centavo, sentimo, cent, less, minus, and more than one of a number (hundreds, fifties). "Grand" right after a number, as the last word of its clause, is a thousand |
 | A minus | A dash or a plus that touches the number or its money mark: -500, -₱ 500, 500-. A dash with spaces around it is none |
 | Pay, owe, take and give back | The words of bayad, paid, pay, due, utang, owe, singil, collect, kinuha, took, binalik and returned |
-| A correction | mali, pala, mean, este, correction, wrong, oops, scratch, undo, cancel, instead, imbes, naging, or, hindi, no, not, an arrow, and "ay" at the start of a clause or after an amount |
-| Doubt | kung, pag, if, when, dapat, sana, baka, siguro, yata, daw, maybe, never |
+| A correction | mali, pala, mean, este, correction, wrong, oops, scratch, undo, cancel, instead, imbes, naging, or, an arrow, and "ay" at the start of a clause or after an amount |
+| No | hindi, di, no, not, never, none, nothing, without, cannot, wala, walang, and every word that ends in "n't", also without the apostrophe (isnt, didnt, wont) |
+| Doubt | kung, pag, if, when, dapat, sana, baka, siguro, yata, daw, maybe |
 | An order to the app | save, i-save, close, isara, record, itala |
 
 A sentence ends at a point, "!", "?" or a line end. A point after a short word with a capital, or after a title such as Mr, Gng and Sto, does not end it. A clause is what stands between commas and semicolons.
@@ -949,7 +977,7 @@ A sentence ends at a point, "!", "?" or a line end. A point after a short word w
 | A sentence with a signal and no number | The last number before it and the first one after it are asked |
 | No signal | Labels and numbers |
 
-**The forms.** One table in src/words/forms.rs, row by row. A word in brackets can be left out, and "si/sina" is one of the two. N is a number, with or without a money mark. LISTED is a person of the short list. PERSON is such a person, one word, or words that all begin with a capital. LABEL is one to six words without a signal. THING is one word. A comma goes on to the next clause. → and => are the same as ->.
+**The forms.** One table in src/words/forms.rs, row by row. A word in brackets can be left out, and "si/sina" is one of the two. N is a number, with or without a money mark. LISTED is a person of the short list. PERSON is such a person, one word, or words that all begin with a capital. LABEL is one to six words without a signal. THING is one word that is no place for money. A comma goes on to the next clause. → and => are the same as ->.
 
 | Form | It says, and the blanks that fit |
 |---|---|
@@ -981,9 +1009,9 @@ A sentence ends at a point, "!", "?" or a line end. A point after a short word w
 | utang ni/nina PERSON N | Still owed to us: not_paid |
 | may utang si/sina PERSON N | Still owed to us: not_paid |
 | PERSON did not pay N | Still owed to us: not_paid |
-| PERSON didn't pay N | Still owed to us: not_paid |
+| PERSON didn't/didnt pay N | Still owed to us: not_paid |
 | PERSON has not paid N | Still owed to us: not_paid |
-| PERSON hasn't paid N | Still owed to us: not_paid |
+| PERSON hasn't/hasnt paid N | Still owed to us: not_paid |
 | PERSON will pay N | Still owed to us: not_paid |
 | PERSON owes (me/us) N | Still owed to us: not_paid |
 | LISTED N unpaid | Still owed to us: not_paid |
@@ -997,16 +1025,20 @@ A sentence ends at a point, "!", "?" or a line end. A point after a short word w
 
 After a form about the way of the money can come: po, na, lang, naman, today, ngayon, kanina, kahapon, and "by", "sa" or "via" with a place for money. No other word.
 
-**An amount for each.** It is never sure. After a count with the same unit, and right beside its signal, our code offers the product: 3 kilo @ 250, 3 washers 400 each, 5kg, 250/kilo. In g, ml, mg, cm and mm there is no product.
+**An amount for each.** It is never sure. After a sure count with the same unit, in its clause or in the clause right before it, and right beside its signal, our code offers the product: 3 kilo @ 250, 3 washers 400 each, 5kg, 250/kilo. It never makes a count of a number that is asked: in "50 helper, washers 400 each" both are asked. In g, ml, mg, cm and mm there is no product.
 
-**A place.** The names of the short list, and gcash, maya, bank, bangko, card and cash. A place belongs to the numbers of its clause. In a clause without a number it belongs to the numbers beside it in the sentence, and in a sentence without one to those beside the sentence.
+**A place.** The names of the short list, and gcash, maya, bank, bangko, card, cash, kaha and drawer. Cash and kaha are the drawer. The longest whole name of the list wins, and its words name nothing else: "petty cash", "GCash ni Tess". A common word beside it, as in "BPI bank", adds no second place. A common word means the line with that name, or else the only line with that word in it. With several such lines ("bank", with bpi_bank and bdo_bank) or none, it is asked.
+
+**A person.** The one in the slot of a form, and in a clause without a form each name of the short list. The answer has to have that person, and for somebody who is not in the list exactly the words of the sentence. A title such as Aling can be left out for a person of the list.
+
+A place or a person belongs to the numbers of its clause. In a clause without a number it belongs to the numbers beside it in the sentence, and in a sentence without one to those beside the sentence.
 
 **Limits that stay**
 
 - A number in words that no list knows, alone, with no money word and no signal, is a word.
 - A long reference in digits can be read as an amount.
 - A code of another money in small letters that does not touch the number, such as "sgd 500", is a word.
-- A place that is not in the short list, such as another bank, is a word. So is a hint without a signal: "bukas pa", "free", "90 to 95".
+- A place that is not in the short list, such as another bank or "galing sa bahay", is a word. So is a person who is not in it, outside a form: "Sweldo ni Ben 150". A hint without a signal is one too: "bukas pa", "free", "90 to 95".
 - Two places in one clause ("Kaha 3,270 GCash 780") are asked. A comma makes them sure.
 
 Nothing is saved from a sentence without the card: the person sees every number with its blank and presses Save.
@@ -1018,6 +1050,8 @@ Nothing is saved from a sentence without the card: the person sees every number 
 - `digits_in_every_common_form`, `tagalog_number_words` ("tatlong libo dalawang daan at pitumpu" is 3,270), `spanish_style_and_english_words` ("mil kinyentos" is 1,500), `unclear_numbers_are_asked`, `counts_times_dates_are_not_money`.
 - One table for each rule of the cut: `a_money_mark_makes_it_money`, `a_count_is_sure_or_asked`, `an_amount_for_each_is_asked_with_its_count`, `a_number_ends_after_a_glued_measure`, `times_and_dates_in_every_common_form`, `number_words_with_a_linker_or_a_short_joint`, `a_spelling_that_no_list_knows_never_changes_an_amount`.
 - `the_word_before_says_what_the_first_of_two_numbers_is`, `a_small_number_word_before_another_word_is_not_added`, `the_work_grows_with_the_length_and_not_faster`.
+- `a_count_in_digits_is_the_only_one_of_its_text`, `a_count_is_sure_only_in_a_whole_form`, `a_count_is_sure_only_when_the_text_is_no_list_of_amounts`. Every test looks at the same two rules for each count.
+- `a_person_that_the_sentence_names_is_the_person_of_the_answer`, `a_listed_place_wins_over_a_word_in_it`.
 - `a_word_more_in_a_form_or_in_a_number_is_asked`, `a_place_that_the_sentence_names_is_asked_when_the_answer_has_another`.
 - `a_word_about_paying_outside_the_table_is_asked`, `a_part_without_a_word_about_paying_says_no_way`, `a_signal_in_an_odd_place_is_asked`, `a_correction_needs_the_words_of_the_sentence`, `an_order_in_the_sentence_is_asked`, `forty_more_sentences_lose_no_amount_and_guess_none`.
 - tests/words_signals.rs holds the rule for every family. It fills each row of the forms, puts a word in at every place, takes one out, and joins any words. A regular expression made from the same table says for each sentence whether it is sure, and the check must say the same.

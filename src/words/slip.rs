@@ -1,11 +1,15 @@
 //! The answer about a sentence, and its check. The answer only points: at a number, at a place for it, at words of the
 //! sentence and at lines of short lists. What the check lets through has only amounts that our code read.
+//!
+//! Decided: the check guarantees the numbers: each one once, none made up and none lost. Where a number goes (the blank, the
+//! person and the place) is a proposal of the answer, and the check refuses the contradictions that the forms and the lists
+//! can see. The card shows every number with its blank, person and place, and nothing is saved without the press.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::forms::{Hint, common_place, words_of_a_name};
+use super::forms::{Hint, Place, is_same_person};
 use super::numbers::{Amount, Cut, Name, Number, NumberName, PieceKind, Reading, WordName};
 use super::said::{Said, said};
 use crate::actions::day_sum::DRAWER;
@@ -236,7 +240,7 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
     for (piece, said) in cut.pieces.iter().zip(said(cut, lists)) {
         if let PieceKind::Number(number) = &piece.kind {
             let lines = lines.get(&number.name).map_or(&[][..], Vec::as_slice);
-            found.push((number.name, find(&said, number, answer.action, lines)));
+            found.push((number.name, find(&said, number, answer.action, lines, lists)));
         }
     }
     ask_about_two_for_one_blank(&mut found, &lines);
@@ -407,7 +411,7 @@ fn in_list<const LETTER: char>(list: &[String], name: Option<Name<LETTER>>) -> R
     }
 }
 
-fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> Found {
+fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed], lists: &Lists) -> Found {
     let line = match lines {
         [] => None,
         [line] => Some(line),
@@ -425,7 +429,7 @@ fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> 
             }
         }
         Reading::One(amount) => line.map_or(Found::Open(Question::LeftOut), |line| {
-            fill(said, amount, action, line).unwrap_or_else(Found::Open)
+            fill(said, amount, action, line, lists).unwrap_or_else(Found::Open)
         }),
     }
 }
@@ -449,7 +453,7 @@ fn no_amount(line: Option<&Pointed>, found: Found) -> Found {
     }
 }
 
-fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed) -> Result<Found, Question> {
+fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed, lists: &Lists) -> Result<Found, Question> {
     match (said.is_taken_back, line.goes_to == GoesTo::TakenBack) {
         (true, true) => return Ok(Found::TakenBack),
         (false, false) => {}
@@ -462,8 +466,11 @@ fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed) -> Res
     if said.way.is_some_and(|hint| disagrees(hint, line.goes_to)) {
         return Err(Question::WhichWay);
     }
-    if !is_at_the_named_place(said, line) {
+    if !is_at_the_named_place(said, line, lists) {
         return Err(Question::WhichPlace);
+    }
+    if !has_the_named_person(said, line) {
+        return Err(Question::Who);
     }
     if amount.value().is_zero() && needs_more_than_zero(&blank) {
         return Err(Question::Zero);
@@ -542,7 +549,7 @@ fn ask_about_both_lists(found: &mut [(NumberName, Found)]) {
 }
 
 /// Whether the money is where the sentence says. Without a place it is in the drawer.
-fn is_at_the_named_place(said: &Said, line: &Pointed) -> bool {
+fn is_at_the_named_place(said: &Said, line: &Pointed, lists: &Lists) -> bool {
     match line.goes_to {
         GoesTo::NotPaid
         | GoesTo::SaidTotal
@@ -558,18 +565,33 @@ fn is_at_the_named_place(said: &Said, line: &Pointed) -> bool {
         | GoesTo::ITook
         | GoesTo::StaysForTomorrow => {
             let place = line.place.as_deref().unwrap_or(DRAWER);
-            let mut words = words_of_a_name(place);
-            for word in &mut words {
-                if let Some(common) = common_place(word) {
-                    *word = common.into();
-                }
-            }
-            let is_it = |named: &Vec<String>| match named.as_slice() {
-                [cash] if cash == "cash" => place == DRAWER,
-                [word] => words.contains(word),
-                named => words == named,
-            };
-            said.places.iter().all(is_it)
+            said.places.iter().all(|named| match named {
+                Place::Listed(named) => lists.places[*named] == place,
+                Place::Drawer => place == DRAWER,
+                Place::Unclear => false,
+            })
+        }
+    }
+}
+
+/// Whether the answer has the person that the sentence names, in a blank that has one.
+fn has_the_named_person(said: &Said, line: &Pointed) -> bool {
+    match line.goes_to {
+        GoesTo::DrawerNow
+        | GoesTo::WalletIn
+        | GoesTo::ITook
+        | GoesTo::MoneyInNoSale
+        | GoesTo::StaysForTomorrow
+        | GoesTo::SaidTotal
+        | GoesTo::NotMoney
+        | GoesTo::TakenBack
+        | GoesTo::NotSure => true,
+        GoesTo::PaidOut | GoesTo::NotPaid | GoesTo::OldDebtsPaid | GoesTo::CostTotal => {
+            said.people.iter().all(|named| match line.people.as_slice() {
+                [Person::Known(name)] => is_same_person(named, name, true),
+                [Person::New(name)] => is_same_person(named, name, false),
+                _ => false,
+            })
         }
     }
 }

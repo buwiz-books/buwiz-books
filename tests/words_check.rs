@@ -191,6 +191,30 @@ fn one_line(goes_to: &str) -> Value {
     json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2", "place": place }])
 }
 
+/// The same line with the person of the sentence, who is Tess when it names nobody else.
+fn line_about(sentence: &str, goes_to: &str) -> Value {
+    let mut lines = one_line(goes_to);
+    let cut = cut(sentence);
+    let words: Vec<&str> = cut.words().map(|word| word.text.as_str()).collect();
+    for name in [
+        vec!["Mr", "Cruz"],
+        vec!["Gng", "Santos"],
+        vec!["Aling", "Nene"],
+        vec!["Nene"],
+    ] {
+        if let Some(at) = words.windows(name.len()).position(|words| words == name) {
+            lines[0]["person"] = Value::Null;
+            lines[0]["person_words"] = json!(
+                (at..at + name.len())
+                    .map(|at| format!("w{}", at + 1))
+                    .collect::<Vec<_>>()
+            );
+            break;
+        }
+    }
+    lines
+}
+
 #[test]
 fn wrong_direction_is_asked() {
     for (sentence, right) in [
@@ -248,14 +272,14 @@ fn wrong_direction_is_asked() {
     ] {
         for goes_to in ["paid_out", "i_took", "old_debts_paid", "wallet_in", "not_paid"] {
             if right.contains(&goes_to) {
-                assert_fits(sentence, &one_line(goes_to));
+                assert_fits(sentence, &line_about(sentence, goes_to));
             } else {
-                assert_asks(sentence, &one_line(goes_to), &[("n1", Question::WhichWay)]);
+                assert_asks(sentence, &line_about(sentence, goes_to), &[("n1", Question::WhichWay)]);
             }
         }
         // What is counted or said about the whole day is neither paid nor owed.
         for goes_to in ["drawer_now", "stays_for_tomorrow", "said_total"] {
-            assert_asks(sentence, &one_line(goes_to), &[("n1", Question::WhichWay)]);
+            assert_asks(sentence, &line_about(sentence, goes_to), &[("n1", Question::WhichWay)]);
         }
     }
 }
@@ -449,9 +473,9 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             true,
         ),
         ("Bigas, 2 sako, 2,400.", &[("count", ""), ("2400", "paid_out")], true),
-        ("Yelo 3 kilo 90.", &[("ask", ""), ("90", "paid_out")], false),
+        ("Yelo 3 kilo 90.", &[("count", ""), ("90", "paid_out")], true),
         (
-            "We washed 12 cars. Drawer 3,400.",
+            "12 cars today. Drawer 3,400.",
             &[("count", ""), ("3400", "drawer_now")],
             true,
         ),
@@ -817,6 +841,50 @@ fn a_word_more_in_a_form_or_in_a_number_is_asked() {
         "Kuryente 800, hindi pa.",
         "Ibalik kay Tess 150.",
         "Undo. Yelo 90.",
+        "Drawer isn't 3,270.",
+        "Drawer isn’t 3,270.",
+        "Drawer isnt 3,270.",
+        "I didn't buy ice 90.",
+        "I didnt buy ice 90.",
+        "We don't have 90.",
+        "Wala akong yelo 90.",
+        "Walang yelo 90.",
+        "Yelo 90, wala.",
+        "None. Yelo 90.",
+        "Never bought ice 90.",
+        "It wasnt 90 for ice.",
+        "Di ako bumili ng yelo 90.",
+        "Yelo 90 without receipt.",
+        "Yelo 90 nope.",
+        "90 motor; 50 yelo.",
+        "90 motor at yelo.",
+        "May 90 motor.",
+        "90 motor ni Tess.",
+        "[90 motor]",
+        "90 motor - 50",
+        "90 tray 50.",
+        "20 cars 20 motor.",
+        "20 cars and 300 soap.",
+        "Soap 300 pcs 20.",
+        "Soap 20 pcs, 300.",
+        "20 pcs soap 300.",
+        "20 pcs at 15 each.",
+        "20 cars yesterday. 300 each.",
+        "12 dosena 300. 90 helper.",
+        "2 helper 300.",
+        "2 na helper 300.",
+        "₱20 sasakyan. 30 motor.",
+        "20 motor ₱500.",
+        "20 motor = 500.",
+        "20 motor + 5 cars.",
+        "20-motor.",
+        "20 motor-90.",
+        "50 balde tubig.",
+        "Tess Reyes owes 150.",
+        "Utang ni Tess Reyes 150.",
+        "Utang ni Dodong. Tess 150.",
+        "Yelo ain't 90.",
+        "No ice 90.",
     ] {
         let numbers = cut(sentence).numbers().count();
         for goes_to in BLANKS.into_iter().chain(["taken_back"]) {
@@ -829,6 +897,113 @@ fn a_word_more_in_a_form_or_in_a_number_is_asked() {
                     })
                     .collect();
                 assert!(!closing(sentence, &json!(lines)).may_be_saved(), "{sentence} {goes_to}");
+            }
+        }
+    }
+}
+
+/// Each row is a sentence about one number, the blank, and the persons and words that the answer can name there.
+#[test]
+fn a_person_that_the_sentence_names_is_the_person_of_the_answer() {
+    let lists = Lists {
+        people: ["Dodong", "Tess", "Nene"].map(String::from).to_vec(),
+        ..lists()
+    };
+    let answers: [(Option<&str>, &[&str]); 9] = [
+        (None, &[]),
+        (Some("p1"), &[]),
+        (Some("p2"), &[]),
+        (Some("p3"), &[]),
+        (None, &["w1"]),
+        (None, &["w3"]),
+        (None, &["w3", "w4"]),
+        (None, &["w4"]),
+        (Some("p2"), &["w3"]),
+    ];
+    for (sentence, goes_to, right) in [
+        ("Utang ni Tess 150.", "not_paid", &[2, 5][..]),
+        ("Utang ni Dodong 150.", "not_paid", &[1, 5]),
+        ("Utang ni Aling Nene 150.", "not_paid", &[3, 6]),
+        ("Utang ni Aling Baby 150.", "not_paid", &[6]),
+        ("Utang ni Baby 150.", "not_paid", &[5]),
+        ("Binayaran ko si Baby ng 150.", "paid_out", &[7]),
+        ("Nagbayad si Tess ng 150.", "old_debts_paid", &[2, 5]),
+        ("Tess paid 150.", "old_debts_paid", &[2, 4]),
+        // Without a form the clause names a person of the list.
+        ("Sweldo ni Tess 150.", "paid_out", &[2, 5]),
+        ("Sweldo, Tess, 150.", "paid_out", &[2]),
+        ("Sweldo 150. Kay Tess.", "paid_out", &[2, 5]),
+        ("Sweldo ni Tess, 150, 250 pala.", "paid_out", &[]),
+        // One line has one person.
+        ("Sweldo ni Tess at Dodong 150.", "paid_out", &[]),
+    ] {
+        for (position, (person, person_words)) in answers.iter().enumerate() {
+            let line = json!([{
+                "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": person, "person_words": person_words,
+            }]);
+            let Ok(checked) = check_whole(&cut(sentence), &lists, &answer("day.close", &line)) else {
+                continue;
+            };
+            assert_eq!(
+                checked.may_be_saved(),
+                right.contains(&position),
+                "{sentence} {person:?} {person_words:?}"
+            );
+        }
+    }
+    // A wallet has no person.
+    let wallet = json!([{ "number": "n1", "goes_to": "wallet_in", "place": "m3" }]);
+    assert_fits("Nagbayad si Tess ng 150 sa GCash.", &wallet);
+}
+
+#[test]
+fn a_listed_place_wins_over_a_word_in_it() {
+    for (places, sentence, right) in [
+        (&["drawer", "petty_cash"][..], "Petty cash 800.", Some("m2")),
+        (&["drawer", "petty_cash"], "Kuryente 800 cash.", Some("m1")),
+        (
+            &["drawer", "petty_cash"],
+            "Kuryente 800 galing sa petty cash.",
+            Some("m2"),
+        ),
+        (&["drawer", "bpi"], "BPI bank 800.", Some("m2")),
+        (&["drawer", "bpi"], "Kuryente 800 sa bank BPI.", Some("m2")),
+        (&["drawer", "bpi"], "Bank 800.", None),
+        (&["drawer", "gcash", "gcash_ni_Tess"], "GCash 800.", Some("m2")),
+        (&["drawer", "gcash", "gcash_ni_Tess"], "GCash ni Tess 800.", Some("m3")),
+        (&["drawer", "gcash_ni_Dodong", "gcash_ni_Tess"], "GCash 800.", None),
+        (&["drawer", "gcash_ni_Tess"], "GCash 800.", Some("m2")),
+        (&["drawer", "bpi_bank", "bdo_bank"], "Bank 800.", None),
+        (
+            &["drawer", "bpi_bank", "bdo_bank"],
+            "Kuryente 800 sa BDO bank.",
+            Some("m3"),
+        ),
+        (&["drawer", "bpi_bank", "bdo_bank", "bank"], "Bank 800.", Some("m4")),
+        (&["drawer", "bangko"], "Bank 800.", Some("m2")),
+        (&["drawer", "gcash"], "Yelo 800 galing sa kaha.", Some("m1")),
+        (&["drawer", "gcash"], "Yelo 800 sa kaha.", Some("m1")),
+        (&["drawer", "gcash"], "Yelo 800, drawer.", Some("m1")),
+        (&["drawer", "gcash"], "Kaha GCash 800.", None),
+    ] {
+        let lists = Lists {
+            places: places.iter().map(ToString::to_string).collect(),
+            ..lists()
+        };
+        for place in (1..=places.len()).map(|place| format!("m{place}")) {
+            let line = json!([{ "number": "n1", "goes_to": "paid_out", "what": ["w1"], "place": place }]);
+            let checked = check_whole(&cut(sentence), &lists, &answer("day.close", &line)).expect("a check");
+            assert_eq!(
+                checked.may_be_saved(),
+                right == Some(place.as_str()),
+                "{sentence} {place}"
+            );
+            if !checked.may_be_saved() {
+                assert_eq!(
+                    whys(&checked),
+                    [("n1".to_string(), Question::WhichPlace)],
+                    "{sentence} {place}"
+                );
             }
         }
     }

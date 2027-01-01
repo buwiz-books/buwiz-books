@@ -9,14 +9,14 @@ use std::str::FromStr;
 use laravel::numeric::Decimal;
 use serde::{Deserialize, Serialize};
 
+use super::forms::{Item, Says, matching_a_count};
 use super::signals::{
     Each, changes_the_number, each_sign, each_word, is_arrow, is_filler, is_other_money, is_other_money_code,
     is_other_money_sign, takes_a_point,
 };
 use super::{
-    NumberWord, Part, can_name_a_cost, has_a_second_meaning, is_a_small_unit, is_counted, is_like_a_number, is_measure,
-    is_money_word, is_month, is_month_or_another_word, is_part_of_the_day, is_percent_word, links_a_count,
-    number_words, unit,
+    NumberWord, Part, has_a_second_meaning, is_a_small_unit, is_counted, is_like_a_number, is_measure, is_money_word,
+    is_month, is_month_or_another_word, is_part_of_the_day, is_percent_word, links_a_count, number_words, unit,
 };
 use crate::actions::kinds::{is_unseen, money, name_key};
 
@@ -242,6 +242,7 @@ pub fn cut(text: &str) -> Result<Cut, TooLong> {
         .chars()
         .any(|sign| matches!(sign, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
     let mut runs = read_runs(text, &tokens, &ends);
+    find_the_count(&tokens, &ends, &mut runs);
     ask_about_signals(text, &tokens, &ends, &mut runs);
     if is_turned {
         runs.iter_mut().for_each(|run| run.reading = UNCLEAR);
@@ -264,13 +265,17 @@ struct ReadRun {
     reading: Reading,
     /// It says by itself that it is an amount for each, such as "tig-400".
     is_for_each: bool,
-    /// What it counts, when it can be a count.
+    has_a_money_mark: bool,
+    /// What it counts, when the word after it can be counted.
     quantity: Option<Quantity>,
+    /// Whether only the whole text says if it is a count. "Tatlong washer" and "5kg" say it by themselves.
+    is_a_candidate: bool,
 }
 
 struct Quantity {
     /// Nothing for a count with decimals.
     count: Option<i64>,
+    can_count: bool,
     unit: String,
 }
 
@@ -284,7 +289,6 @@ impl ReadRun {
 }
 
 fn read_runs(text: &str, tokens: &[Token], ends: &[End]) -> Vec<ReadRun> {
-    let has_amounts_first = has_amounts_first(text, tokens, ends);
     let mut runs = Vec::new();
     let mut start = 0;
     while start < tokens.len() {
@@ -293,17 +297,18 @@ fn read_runs(text: &str, tokens: &[Token], ends: &[End]) -> Vec<ReadRun> {
             let run = Run {
                 text,
                 tokens,
-                ends,
                 start,
                 end,
-                has_amounts_first,
             };
             let (reading, is_for_each) = run.read();
             runs.push(ReadRun {
                 start,
                 end,
                 is_for_each,
-                quantity: run.quantity(&reading),
+                has_a_money_mark: run.has_a_money_mark(),
+                quantity: run.quantity(),
+                is_a_candidate: run.counted_thing().is_some()
+                    && !matches!(reading, Reading::NotMoney(_) | Reading::Weak(_)),
                 reading,
             });
         }
@@ -347,6 +352,108 @@ fn pieces(text: &str, tokens: &[Token], ends: &[End], runs: Vec<ReadRun>) -> Cut
     cut
 }
 
+/// The ranges of the clauses, without the sign that ends each.
+fn clauses(ends: &[End]) -> Vec<Range<usize>> {
+    let mut clauses = Vec::new();
+    let mut start = 0;
+    for end in 0..=ends.len() {
+        if ends.get(end) != Some(&End::No) {
+            clauses.push(start..end);
+            start = end + 1;
+        }
+    }
+    clauses
+}
+
+/// Makes a number a count, when its whole clause is a form of a count.
+///
+/// Decided: only the one count of a text is sure, and only when no clause begins with an amount, because "500 helper, 300
+/// washer, 90 motor" is a list of amounts. The price is a question for who counts two things in one evening.
+fn find_the_count(tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
+    let mut count = None;
+    let mut next = 0;
+    for clause in clauses(ends) {
+        let first = next;
+        next += runs[first..].iter().take_while(|run| run.start < clause.end).count();
+        let here = &runs[first..next];
+        if begins_with_an_amount(tokens, clause.clone(), here) {
+            return;
+        }
+        let Some(found) = matching_a_count(&items(tokens, clause, here)) else {
+            continue;
+        };
+        let position = found.numbers[0];
+        let counted = here[position].quantity.as_ref().and_then(|quantity| quantity.count);
+        let is_right = match found.numbers.get(1).map(|amount| &here[*amount].reading) {
+            None => true,
+            Some(Reading::One(amount)) => {
+                let is_smaller = counted.is_some_and(|count| *amount.value() < Decimal::from(count));
+                found.says == Says::Count || !is_smaller
+            }
+            Some(_) => false,
+        };
+        if is_right {
+            count = Some(first + position);
+        }
+    }
+    let is_alone = runs.iter().filter(|run| run.is_a_candidate).count() == 1;
+    if let Some(count) = count.filter(|_| is_alone) {
+        runs[count].reading = Reading::NotMoney(NotMoney::Count);
+    }
+}
+
+/// "500 yelo" and "₱500 helper". An amount alone in its clause can be the price of what is counted before it.
+fn begins_with_an_amount(tokens: &[Token], clause: Range<usize>, runs: &[ReadRun]) -> bool {
+    let is_sign = |token: &Token| matches!(token.sort, Sort::Mark(_)) || token.is_money_mark();
+    let begin = clause.clone().find(|at| !is_sign(&tokens[*at]));
+    let Some(run) = runs
+        .first()
+        .filter(|run| Some(run.start) == begin && run.is_money() && !run.is_for_each)
+    else {
+        return false;
+    };
+    let next = (run.end < clause.end).then(|| &tokens[run.end]);
+    let has_another_word = next.is_some_and(|next| !run.is_a_candidate && next.each().is_none());
+    run.has_a_money_mark || has_another_word
+}
+
+/// The clause as the forms of a count see it.
+fn items<'a>(tokens: &'a [Token], clause: Range<usize>, runs: &[ReadRun]) -> Vec<Item<'a>> {
+    let mut items = Vec::new();
+    let mut runs = runs.iter().enumerate().peekable();
+    let mut at = clause.start;
+    while at < clause.end {
+        let token = &tokens[at];
+        let word = Item::Word {
+            key: &token.key,
+            typed: &token.key,
+            is_signal: token.each().is_some(),
+        };
+        let Some((position, run)) = runs.next_if(|(_, run)| run.start == at) else {
+            match token.sort {
+                _ if token.is_money_mark() => {}
+                Sort::Mark(sign) => items.push(Item::Sign(sign)),
+                Sort::Word | Sort::Digits => items.push(word),
+            }
+            at += 1;
+            continue;
+        };
+        let can_count = run.is_a_candidate
+            && !run.has_a_money_mark
+            && run.quantity.as_ref().is_some_and(|quantity| quantity.can_count)
+            && run.reading == UNCLEAR;
+        items.push(match run.reading {
+            _ if run.is_for_each => Item::ForEach,
+            _ if can_count => Item::Count(position),
+            Reading::Weak(_) => word,
+            Reading::NotMoney(_) => Item::Other,
+            Reading::One(_) | Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => Item::Number(position),
+        });
+        at = run.end;
+    }
+    items
+}
+
 /// What the price is for, when the words say it.
 struct ForEach {
     unit: Option<String>,
@@ -359,33 +466,31 @@ impl ForEach {
     }
 }
 
-/// Asks about every amount of a clause with a signal for an amount for each, another money or another scale. A count
-/// before an amount for each multiplies it, when the signal is right beside the amount.
+/// Asks about every amount of a clause with a signal for an amount for each, another money or another scale. A count in the
+/// same clause or in the one before it multiplies an amount for each, when the signal is right beside the amount.
 fn ask_about_signals(text: &str, tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
     let mut counted: Option<usize> = None;
-    let (mut start, mut next) = (0, 0);
-    while start < tokens.len() {
-        let end = (start..tokens.len())
-            .find(|at| ends[*at] != End::No)
-            .unwrap_or(tokens.len());
+    let mut next = 0;
+    for clause in clauses(ends) {
+        let end = clause.end;
         let first = next;
         next += runs[first..].iter().take_while(|run| run.start < end).count();
-        let (is_changed, is_for_each) = signals_in(text, tokens, start..end, &runs[first..next]);
+        let (is_changed, is_for_each) = signals_in(text, tokens, clause, &runs[first..next]);
         for position in first..next {
             if runs[position].is_money() && is_changed {
                 runs[position].reading = UNCLEAR;
-                runs[position].quantity = None;
             } else if runs[position].is_money() && is_for_each {
                 multiply(tokens, runs, position, counted);
             }
             if !matches!(runs[position].reading, Reading::Weak(_)) {
-                counted = runs[position].quantity.is_some().then_some(position);
+                let is_count = runs[position].reading == Reading::NotMoney(NotMoney::Count);
+                counted = is_count.then_some(position);
             }
         }
-        if ends.get(end) == Some(&End::Sentence) {
+        // A count is never for an amount two clauses away.
+        if first == next || ends.get(end) == Some(&End::Sentence) {
             counted = None;
         }
-        start = end + 1;
     }
 }
 
@@ -410,11 +515,7 @@ fn multiply(tokens: &[Token], runs: &mut [ReadRun], position: usize, counted: Op
         let quantity = runs[*run].quantity.as_ref();
         quantity.is_some_and(|quantity| for_each.as_ref().is_some_and(|each| each.fits(quantity)))
     };
-    let counting = counted.filter(fits);
-    let count = counting.and_then(|run| runs[run].quantity.as_ref()?.count);
-    if let Some(run) = counting {
-        runs[run].reading = Reading::NotMoney(NotMoney::Count);
-    }
+    let count = counted.filter(fits).and_then(|run| runs[run].quantity.as_ref()?.count);
     let reading = std::mem::replace(&mut runs[position].reading, UNCLEAR);
     runs[position].reading = reading.for_each(count);
 }
@@ -846,7 +947,7 @@ fn is_money_without_a_number(tokens: &[Token], position: usize) -> bool {
         [.., number] => number.is_number() || number.is_like_a_number,
         [] => false,
     };
-    !has_it_after && !(has_it_before && token.sort == Sort::Word)
+    !has_it_after && !has_it_before
 }
 
 /// How many tokens from `end` on still belong to the number before them.
@@ -894,28 +995,6 @@ fn is_unfinished(token: &Token) -> bool {
     parts.is_some_and(|parts| matches!(parts, [word] if matches!(word.part, Part::Unit(2..))))
 }
 
-/// Whether the text writes an amount before its name somewhere, as in "1,500 palengke, 50 helper". Then a number before a
-/// thing can be an amount too.
-fn has_amounts_first(text: &str, tokens: &[Token], ends: &[End]) -> bool {
-    let mut start = 0;
-    while start < tokens.len() {
-        let end = end_of_number(tokens, ends, start);
-        let run = Run {
-            text,
-            tokens,
-            ends,
-            start,
-            end,
-            has_amounts_first: false,
-        };
-        if end > start && run.is_an_amount_first() {
-            return true;
-        }
-        start = end.max(start + 1);
-    }
-    false
-}
-
 /// A sign that ends a part of a sentence.
 fn ends_a_part(sign: char) -> bool {
     matches!(sign, ',' | '.' | ';' | '!' | '?' | '(' | ')' | '\n')
@@ -925,10 +1004,8 @@ fn ends_a_part(sign: char) -> bool {
 struct Run<'a> {
     text: &'a str,
     tokens: &'a [Token],
-    ends: &'a [End],
     start: usize,
     end: usize,
-    has_amounts_first: bool,
 }
 
 impl Run<'_> {
@@ -1020,25 +1097,6 @@ impl Run<'_> {
             .is_some_and(|next| next.sort == Sort::Word && !next.is_number() && next.each().is_none())
     }
 
-    fn is_an_amount_first(&self) -> bool {
-        let is_amount = matches!(self.form(), (Reading::One(_) | Reading::Choose(_), false));
-        let begins = match self.token_before(1) {
-            Some(sign) if sign.sort == Sort::Mark('₱') => self.token_before(2).is_none_or(is_end_of_part),
-            before => before.is_none_or(is_end_of_part),
-        };
-        let name = if is_money_word(self.after(1)) {
-            self.after(2)
-        } else {
-            self.after(1)
-        };
-        let is_a_name = !name.is_empty() && !is_counted(name) && !has_a_second_meaning(name) && name != "na";
-        let is_something_else = self.can_be_another_number()
-            || each_word(name).is_some()
-            || self.as_a_percent_or_a_time().is_some()
-            || self.as_a_date().is_some();
-        is_amount && begins && is_a_name && !is_something_else
-    }
-
     /// Whether the peso sign or a word for money stands at the number.
     fn has_a_money_mark(&self) -> bool {
         let is_sign = |token: &Token| token.sort == Sort::Mark('₱');
@@ -1049,7 +1107,14 @@ impl Run<'_> {
                 .token_before(1)
                 .is_some_and(|token| is_sign(token) || (says_money(token) && !belongs_to_another))
             || is_money_word(self.after(1))
+            || self.has_the_sign_after()
             || (self.after(1) == "na" && is_money_word(self.after(2)))
+    }
+
+    /// "500₱". Before another number the sign belongs to that one.
+    fn has_the_sign_after(&self) -> bool {
+        self.token_after(1).is_some_and(|token| token.sort == Sort::Mark('₱'))
+            && !self.token_after(2).is_some_and(Token::is_number)
     }
 
     /// What the number is by its own form, and whether it says by itself that it is for each one.
@@ -1119,7 +1184,7 @@ impl Run<'_> {
             || before.clone().nth(marks.count()).is_some_and(ends_with_a_mark);
         let mark_after = self.token_after(1).filter(|token| token.is_money_mark());
         let has_a_dash_after = self.own().last().is_some_and(|token| token.has_a_dash_after)
-            || mark_after.is_some_and(|mark| mark.sort == Sort::Word && mark.has_a_dash_after);
+            || mark_after.is_some_and(|mark| mark.has_a_dash_after);
         self.own()[0].has_a_sign_before
             || self.own()[0].has_a_dash_before
             || has_a_dash_before
@@ -1128,13 +1193,6 @@ impl Run<'_> {
             || changes(self.token_after(1))
             || (changes_the_number(self.after(1)) && self.after(1) != "grand")
             || matches!(self.before(1), "minus" | "less")
-    }
-
-    /// Whether a price for one thing follows the number: "250/kilo", "400 each".
-    fn is_followed_by_each(&self) -> bool {
-        first_with_a_meaning(self.tokens[self.end..].iter())
-            .and_then(Token::each)
-            .is_some_and(|each| each != Each::AmountAfter)
     }
 
     fn as_a_percent_or_a_time(&self) -> Option<NotMoney> {
@@ -1215,25 +1273,19 @@ impl Run<'_> {
         (is_counted(thing) || has_a_second_meaning(thing)).then_some((thing, distance, is_bound))
     }
 
-    /// A number before something that is counted, when it can not be an amount: a label before it, a number right after
-    /// the thing, or a text that writes its amounts first make it a question.
+    /// A number before something that is counted. In words with a linker it is a count, and else the whole text says it: see
+    /// `find_the_count`.
     ///
-    /// Decided: a linker, as in "tatlong washer" and "3 na washer", binds the number to the thing, so there a label
-    /// before it does not matter. The price is that "tatlong washer" is never three pesos for the washer. Without one a
-    /// person or an order is asked, because "50 helper" is also the pay of a helper. A word after the thing makes another
-    /// thing of it, as in "90 motor oil".
+    /// Decided: a linker, as in "tatlong washer", binds the number to the thing, so there a label before it does not matter.
+    /// The price is that "tatlong washer" is never three pesos for the washer. A word after the thing makes another thing of
+    /// it, as in "tatlong motor oil".
     fn as_a_count(&self) -> Option<Reading> {
         let (thing, distance, is_bound) = self.counted_thing()?;
-        let has_no_amount = self.begins_a_part() && !self.has_amounts_first && !self.is_a_number_after(distance);
-        let is_sure = if self.has_a_word_after(distance) {
-            false
-        } else if is_bound {
-            is_counted(thing) || has_no_amount
-        } else {
-            let is_free = is_counted(thing) && has_no_amount;
-            let is_sure = self.is_a_fraction() || self.is_before_an_amount_for_each(distance) || is_free;
-            is_sure && !can_name_a_cost(thing)
-        };
+        let has_no_amount = self.begins_a_part() && !self.is_a_number_after(distance);
+        let is_sure = is_bound
+            && self.own()[0].sort == Sort::Word
+            && !self.has_a_word_after(distance)
+            && (is_counted(thing) || has_no_amount);
         let is_one = self.own()[0].sort == Sort::Word && self.small() == Some(1);
         match (self.is_a_quantity() && is_sure, is_one) {
             (true, _) => Some(Reading::NotMoney(NotMoney::Count)),
@@ -1242,30 +1294,21 @@ impl Run<'_> {
         }
     }
 
-    /// What an amount for each after this number is multiplied by: a sure count, or one that only that amount makes sure.
-    fn quantity(&self, reading: &Reading) -> Option<Quantity> {
-        let is_glued = self.own().len() == 1 && self.own()[0].is_no_money();
-        let (unit_key, can_count) = match (self.counted_thing(), reading) {
-            (_, Reading::NotMoney(NotMoney::Count)) if is_glued => {
-                let key = self.own()[0].key.as_str();
-                (key.trim_start_matches(|sign: char| !sign.is_alphabetic()), true)
+    /// What an amount for each after this number is multiplied by, when the number is a count.
+    fn quantity(&self) -> Option<Quantity> {
+        let only = &self.own()[0];
+        let unit_key = match self.counted_thing() {
+            _ if self.own().len() == 1 && only.is_no_money() => {
+                only.key.trim_start_matches(|sign: char| !sign.is_alphabetic())
             }
-            (Some((thing, ..)), Reading::NotMoney(NotMoney::Count)) => (thing, true),
-            (Some((thing, distance, _)), Reading::Ask(Ask::Amount)) => {
-                let can_count =
-                    (self.begins_a_part() && !self.has_amounts_first) || self.is_before_an_amount_for_each(distance);
-                let is_money = self.has_a_money_mark() || self.can_be_another_number();
-                (
-                    thing,
-                    is_counted(thing) && self.is_a_quantity() && can_count && !is_money,
-                )
-            }
-            _ => return None,
+            Some((thing, ..)) => thing,
+            None => return None,
         };
-        can_count.then(|| Quantity {
+        Some(Quantity {
             count: self
                 .small()
-                .or_else(|| bare(self.own()[0].key.trim_end_matches(char::is_alphabetic))),
+                .or_else(|| bare(only.key.trim_end_matches(char::is_alphabetic))),
+            can_count: self.is_a_quantity() && !self.can_be_another_number(),
             unit: unit(unit_key).to_string(),
         })
     }
@@ -1282,28 +1325,6 @@ impl Run<'_> {
 
     fn is_a_number_after(&self, distance: usize) -> bool {
         self.token_after(distance + 1).is_some_and(Token::is_number)
-    }
-
-    /// "3 kilo @ 250", "3 kilo 250/kilo", "3 washers 400 each" and "3 washers tig-400".
-    fn is_before_an_amount_for_each(&self, distance: usize) -> bool {
-        let Some(next) = self.token_after(distance + 1) else {
-            return false;
-        };
-        if next.is_times() {
-            let amount = first_with_a_meaning(self.tokens[self.end + distance + 1..].iter());
-            return amount.is_some_and(Token::is_number);
-        }
-        let start = self.end + distance;
-        let amount = Run {
-            text: self.text,
-            tokens: self.tokens,
-            ends: self.ends,
-            start,
-            end: start + 1,
-            has_amounts_first: false,
-        };
-        let says_each = next.key.starts_with("tig") || next.each().is_some();
-        says_each || (next.is_number() && amount.is_followed_by_each())
     }
 
     /// A whole number below 100 in one token.
