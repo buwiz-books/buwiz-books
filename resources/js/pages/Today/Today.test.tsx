@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { UndoButton } from '@/components/act/SavedCard';
 import { LOOK_AFTER_MS } from '@/lib/act';
+import { DAY_AGAIN_MS } from '@/lib/askPage';
 import type { Blanks } from '@/types/act';
 import TodayShop, { type LoadedShop } from './Shop';
 import TodayShow, { type TodayShowProps } from './Show';
@@ -190,6 +191,28 @@ it('a page that stays open asks again when the day of the business ends, and a t
     expect(valueOf(untouched, 'day')).toBe('2027-01-19');
     expect(valueOf(touched, 'day')).toBe('2027-01-18');
     expect(valueOf(touched, 'what')).toBe('Ice');
+});
+
+it('a page that gets no new day when the day ends asks again each minute until it has it', async () => {
+    dayOfTheBusiness = dayIs('2027-01-18', TODAY.shops, 60);
+    const mounted = mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = vi
+        .fn(dayIs('2027-01-19'))
+        .mockImplementationOnce(() => {
+            throw new TypeError('Failed to fetch');
+        })
+        .mockImplementationOnce(() => new Response('{}'));
+    dayOfTheBusiness = ask;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(DAY_AGAIN_MS);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-18');
+    await vi.advanceTimersByTimeAsync(DAY_AGAIN_MS);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-19');
+    await vi.advanceTimersByTimeAsync(10 * DAY_AGAIN_MS);
+    expect(ask).toHaveBeenCalledTimes(3);
 });
 
 it('only the newest answer sets the timer', async () => {

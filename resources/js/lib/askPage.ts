@@ -37,6 +37,9 @@ export async function askPage(url: string): Promise<PageAnswer> {
 /** The day is over a moment before the page asks. */
 const AFTER_THE_DAY_MS = 1_000;
 
+/** How long the page waits before it asks again for a day that did not come. */
+export const DAY_AGAIN_MS = 60_000;
+
 /** A token of the page that is gone means that its session is gone too. */
 export function isSignedOut({ status, headers }: Response): boolean {
     return status === 401 || (status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch');
@@ -75,9 +78,19 @@ export function useNewest<Values extends object>(
             shown.current = mine;
             setNewest(values);
             clearTimeout(timer.current);
-            if (isOpen.current) timer.current = setTimeout(() => void ask(), dayEndsIn * 1_000 + AFTER_THE_DAY_MS);
+            if (isOpen.current) timer.current = setTimeout(askForTheDay, dayEndsIn * 1_000 + AFTER_THE_DAY_MS);
         }
         return { kind: 'values', values };
+    };
+
+    /** The timer never ends without the next one: it goes on until an answer has the day. */
+    const askForTheDay = async () => {
+        timer.current = undefined;
+        const { kind } = await ask();
+        // Another request can have set the next timer in the meantime.
+        if (kind !== 'values' && isOpen.current && !timer.current) {
+            timer.current = setTimeout(askForTheDay, DAY_AGAIN_MS);
+        }
     };
 
     useEffect(() => {
