@@ -5,10 +5,14 @@ pub(crate) mod books;
 mod books_tests;
 mod cost_save;
 mod cost_words;
+mod day_close;
+pub mod day_sum;
 pub(crate) mod door;
+mod evening;
 pub mod kinds;
 pub mod receipts;
 mod shop_save;
+mod start_numbers;
 mod undo;
 
 use crate::models::WorkspaceRole;
@@ -54,6 +58,10 @@ impl Who {
 pub(crate) enum TakenBack {
     /// As a cost: its entry is taken back, and its rows are marked.
     Cost,
+    /// As the first numbers of a shop: their entry is taken back, and their rows are marked.
+    Start,
+    /// As a day: all its entries are taken back, and the day is open again.
+    Day,
     /// It can not be. The words say what to do instead.
     Never(&'static str),
 }
@@ -76,16 +84,26 @@ pub(crate) struct Listed {
 pub(crate) enum Action {
     ShopSave,
     CostSave,
+    DayClose,
+    StartNumbers,
     Undo,
 }
 
 impl Action {
-    const ALL: [Self; 3] = [Self::ShopSave, Self::CostSave, Self::Undo];
+    const ALL: [Self; 5] = [
+        Self::ShopSave,
+        Self::CostSave,
+        Self::StartNumbers,
+        Self::DayClose,
+        Self::Undo,
+    ];
 
     pub fn listed(self) -> &'static Listed {
         match self {
             Self::ShopSave => &SHOP_SAVE,
             Self::CostSave => &COST_SAVE,
+            Self::StartNumbers => &START_NUMBERS,
+            Self::DayClose => &DAY_CLOSE,
             Self::Undo => &UNDO,
         }
     }
@@ -157,6 +175,95 @@ static COST_SAVE: Listed = Listed {
     effect: Effect::Book,
     who: Who::WhoMayBook,
     taken_back: TakenBack::Cost,
+};
+
+static START_NUMBERS: Listed = Listed {
+    name: "start.numbers",
+    version: 1,
+    words: "Write what you have on the first day",
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("first_day", Kind::Day),
+        // In every list an amount may stay empty: it is not known yet.
+        may_stay_empty(
+            "places",
+            Kind::Lines(&[needed("place", Kind::Place), may_stay_empty("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "owed_to_us",
+            Kind::Lines(&[needed("person", Kind::Who), may_stay_empty("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "we_owe",
+            Kind::Lines(&[
+                needed("person", Kind::Who),
+                needed("what", Kind::Words { longest: 120 }),
+                may_stay_empty("amount", Kind::Money),
+            ]),
+        ),
+        may_stay_empty(
+            "deposits",
+            Kind::Lines(&[needed("person", Kind::Who), may_stay_empty("amount", Kind::Money)]),
+        ),
+    ],
+    effect: Effect::Book,
+    who: Who::WhoMayBook,
+    taken_back: TakenBack::Start,
+};
+
+static DAY_CLOSE: Listed = Listed {
+    name: "day.close",
+    version: 1,
+    words: "Close the day",
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("day", Kind::Day),
+        // Empty takes what the last saved day or the first numbers say.
+        may_stay_empty("drawer_start", Kind::Money),
+        // A shop with a drawer needs it.
+        may_stay_empty("drawer_now", Kind::Money),
+        // A line without a place means the drawer.
+        may_stay_empty(
+            "paid_out",
+            Kind::Lines(&[
+                needed("what", Kind::Words { longest: 120 }),
+                needed("amount", Kind::Money),
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("from", Kind::Place),
+            ]),
+        ),
+        may_stay_empty(
+            "wallet_in",
+            Kind::Lines(&[needed("place", Kind::Place), needed("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "not_paid",
+            Kind::Lines(&[needed("person", Kind::Who), needed("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "old_debts_paid",
+            Kind::Lines(&[
+                needed("person", Kind::Who),
+                needed("amount", Kind::Money),
+                may_stay_empty("place", Kind::Place),
+            ]),
+        ),
+        may_stay_empty("i_took", Kind::Money),
+        may_stay_empty(
+            "money_in_no_sale",
+            Kind::Lines(&[
+                needed("why", Kind::Choice(&["owner_put", "deposit", "borrowed"])),
+                needed("amount", Kind::Money),
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("place", Kind::Place),
+            ]),
+        ),
+        may_stay_empty("said_total", Kind::Money),
+        may_stay_empty("stays_for_tomorrow", Kind::Money),
+    ],
+    effect: Effect::Book,
+    who: Who::WhoMayBook,
+    taken_back: TakenBack::Day,
 };
 
 static UNDO: Listed = Listed {

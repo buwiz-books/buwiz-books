@@ -163,6 +163,61 @@ fn choice() {
 }
 
 #[test]
+fn who() {
+    assert_kind(
+        Kind::Who,
+        &[
+            (json!(ID), Some(ID)),
+            (json!(" Tess "), Some("Tess")),
+            (json!("x".repeat(120)), Some("x".repeat(120).as_str())),
+            (json!(""), Some("")),
+            (json!("x".repeat(121)), None),
+            (json!(7), None),
+        ],
+    );
+}
+
+#[test]
+fn lines() {
+    const PAID: Kind = Kind::Lines(&[
+        Blank {
+            name: "what",
+            kind: Kind::Words { longest: 120 },
+            is_needed: true,
+        },
+        Blank {
+            name: "amount",
+            kind: Kind::Money,
+            is_needed: false,
+        },
+    ]);
+    assert_kind(
+        PAID,
+        &[
+            (
+                json!([{ "what": "Ice", "amount": "90.00" }, { "what": "", "amount": null }, {}, { "what": "Rice" }]),
+                Some(r#"[{"amount":"90","what":"Ice"},{"what":"Rice"}]"#),
+            ),
+            (json!([{ "what": " " }]), Some("")),
+            (json!([]), Some("")),
+            (Value::Null, Some("")),
+            (json!([{ "amount": "90" }]), None),
+            (json!([{ "what": "Ice", "from": "" }]), None),
+            (json!(["Ice"]), None),
+            (json!({ "what": "Ice" }), None),
+            (json!("Ice"), None),
+            (json!(vec![json!({}); 200]), Some("")),
+            (json!(vec![json!({}); 201]), None),
+        ],
+    );
+    let two_wrong = json!([{ "what": "Ice", "amount": "1,50" }, {}, { "amount": "90" }]);
+    assert_eq!(
+        PAID.check(&two_wrong),
+        Err("Line 1, amount: Write an amount, such as 1,500 or 90.50. Line 3, what: Fill this in.".into())
+    );
+}
+
+#[test]
 fn yes_no() {
     assert_kind(
         Kind::YesNo,

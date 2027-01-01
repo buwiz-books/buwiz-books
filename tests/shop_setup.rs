@@ -618,7 +618,7 @@ async fn assert_gets_its_own_drawer(jen: &Business, blanks: Value) -> laravel::R
 }
 
 #[laravel::test]
-async fn cash_that_another_shop_pays_from_is_no_drawer(app: Application) -> laravel::Result<()> {
+async fn cash_that_a_shop_pays_from_is_no_drawer(app: Application) -> laravel::Result<()> {
     let jen = Business::without_vat(&app, "carinderia").await?;
     make_place(&jen, "10100", "Cash", "cash").await?;
     let shop_id = jen.save_shop("shop-key-1", without_places("The Carinderia")).await;
@@ -632,14 +632,30 @@ async fn cash_that_another_shop_pays_from_is_no_drawer(app: Application) -> lara
         .await;
     assert_eq!(next["answer"], "done", "{next}");
 
-    // The shop that paid from it can still take it as its drawer.
+    // The shop that paid from it gets a drawer of its own too.
     let only_a_drawer = json!({ "shop": shop_id, "drawer": true });
     jen.save_shop("shop-key-2", with(without_places("The Carinderia"), only_a_drawer))
         .await;
-    assert_eq!(
-        places(&jen).await?[0],
-        place("Cash", "cash", "10100", "Cash on Hand", "cash", true)
-    );
+    let (name, number) = ("Drawer The Carinderia", "10102");
+    let places = places(&jen).await?;
+    for expected in [
+        place("Cash", "cash", "10100", "Cash on Hand", "cash", false),
+        place(name, "cash", number, name, "cash", true),
+    ] {
+        assert!(places.contains(&expected), "{places:?}");
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_shop_keeps_its_drawer_whatever_moved_there(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let shop_id = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    jen.cost("ice-key-1", jen.ice(shop_id).await?).await;
+    let before = places(&jen).await?;
+    let later = json!({ "shop": shop_id, "closes_at": "21:00" });
+    jen.save_shop("shop-key-2", with(shop("The Carinderia"), later)).await;
+    assert_eq!(places(&jen).await?, before);
     Ok(())
 }
 

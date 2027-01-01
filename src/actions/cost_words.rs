@@ -37,7 +37,7 @@ fn meaning(what: &str) -> Option<Meaning> {
         .map(|(_, meaning)| *meaning)
 }
 
-#[derive(Debug, db::FromRow)]
+#[derive(Debug, Clone, db::FromRow)]
 pub(super) struct CostAccount {
     pub id: Uuid,
     pub account_number: String,

@@ -10,10 +10,11 @@ use serde_json::{Value, json};
 use super::books::{self, Part, Record};
 use super::cost_words::{CostAccount, account_for};
 use super::door::{Plan, Save, Work, Written};
+use super::evening;
 use super::kinds::{Blanks, NeedsBlank, name_key};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
-use crate::accounting::date_in_timezone;
+use super::start_numbers::{InPlace, assert_fits_the_first_day};
 use crate::accounting::journal::DoorLine;
 use crate::lock_order::lock_financial_account_scope;
 use crate::models::{Shop, ShopPlace};
@@ -53,10 +54,21 @@ impl Work for CostSave {
 
     async fn hold(&self, workspace_id: Uuid) -> laravel::Result<()> {
         let shop_id = self.shop_id;
+        if evening::is_drawer_of(workspace_id, self.place_id, shop_id).await? {
+            evening::hold_day(workspace_id, shop_id, self.day).await?;
+        }
         db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
             .statement()
             .await?;
         lock_financial_account_scope(workspace_id, self.place_id).await
+    }
+
+    async fn still_open(&self, workspace_id: Uuid) -> laravel::Result<()> {
+        if !evening::is_drawer_of(workspace_id, self.place_id, self.shop_id).await? {
+            return Ok(());
+        }
+        let day_is_saved = "This day is saved. Take the day back, add the cost, and close it again.";
+        evening::assert_drawer_is_open(workspace_id, self.shop_id, self.day, day_is_saved).await
     }
 
     /// Decided: the same shop, day, words and amount make the same cost, whatever place or person it names, because a
@@ -72,7 +84,7 @@ impl Work for CostSave {
         let others: Vec<String> = db::query!(
             "SELECT what FROM costs
              WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'counted'
-               AND total = {amount}"
+               AND total = {amount} AND came_from <> 'start'"
         )
         .select_as()
         .await?;
@@ -90,9 +102,10 @@ impl Work for CostSave {
                 .select_one_as()
                 .await?;
         let (currency, timezone) = business.ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
-        // Decided: a cost is on a day that has come, by the clock of the business, because a day ahead is a typing
-        // mistake that no closed month catches. The price is that a cost paid ahead is saved on the day it was paid.
-        if self.day > date_in_timezone(laravel::now().timestamp(), &timezone) {
+        let shop = open_shop(workspace_id, self.shop_id).await?;
+        // Decided: a cost is on a day of the shop that has come, because a day ahead is a typing mistake that no closed
+        // month catches. The price is that a cost paid ahead is saved on the day it was paid.
+        if self.day > evening::shop_today(&timezone, &shop) {
             return Err(laravel::Error::msg("This day is after today."));
         }
         // Decided: a day before the year 2000 is a typing mistake in the year. The price is that a cost from before then is
@@ -100,7 +113,6 @@ impl Work for CostSave {
         if self.day < FIRST_DAY {
             return Err(laravel::Error::msg("This day is too long ago. Check the year."));
         }
-        let shop = open_shop(workspace_id, self.shop_id).await?;
         let place_id = self.place_id;
         let place: ShopPlace = db::query!(
             "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
@@ -130,6 +142,7 @@ impl Work for CostSave {
                 place.name
             )));
         }
+        assert_fits_the_first_day(workspace_id, &place, InPlace::Line(self.day)).await?;
         if let Some(person_id) = self.person_id {
             let exists: Option<i64> = db::query!(
                 "SELECT 1::BIGINT FROM parties WHERE workspace_id = {workspace_id} AND id = {person_id} AND is_active"
@@ -243,6 +256,7 @@ impl Plan for CostPlan {
             kind: "cost",
             id: cost_id,
             day,
+            entry_day: None,
             words: &what,
         };
         let version = 1;
@@ -276,10 +290,26 @@ pub(super) struct StandingCost {
 /// Makes every other save of the cost of this receipt wait until the transaction ends.
 pub(super) async fn hold_saved(workspace_id: Uuid, receipt: &Receipt) -> laravel::Result<()> {
     let SavedVersion { id, .. } = saved_version(receipt)?;
+    if let Some((shop_id, day)) = day_of_the_drawer(workspace_id, id).await? {
+        evening::hold_day(workspace_id, shop_id, day).await?;
+    }
     db::query!("SELECT id FROM costs WHERE workspace_id = {workspace_id} AND id = {id} FOR NO KEY UPDATE")
         .statement()
         .await?;
     Ok(())
+}
+
+/// The shop and the day whose count of the drawer has this cost in it, or nothing when another place paid it.
+async fn day_of_the_drawer(workspace_id: Uuid, cost_id: Uuid) -> laravel::Result<Option<(Uuid, Date)>> {
+    db::query!(
+        "SELECT c.shop_id, c.day FROM costs c
+         JOIN money_lines m ON m.workspace_id = c.workspace_id AND m.cost_id = c.id
+         JOIN financial_accounts p ON p.workspace_id = m.workspace_id AND p.id = m.place_id AND p.shop_id = c.shop_id
+         WHERE c.workspace_id = {workspace_id} AND c.id = {cost_id}
+         LIMIT 1"
+    )
+    .select_one_as()
+    .await
 }
 
 fn saved_version(receipt: &Receipt) -> laravel::Result<SavedVersion> {
@@ -303,6 +333,10 @@ impl StandingCost {
                 "Something newer changed this cost. Take that back first.",
             ));
         }
+        if let Some((shop_id, day)) = day_of_the_drawer(workspace_id, id).await? {
+            let day_is_saved = "This cost is counted in a saved day. Take the day back first.";
+            evening::assert_drawer_is_open(workspace_id, shop_id, day, day_is_saved).await?;
+        }
         Ok(cost)
     }
 
@@ -311,6 +345,7 @@ impl StandingCost {
             kind: "cost",
             id: self.id,
             day: self.day,
+            entry_day: None,
             words: &self.what,
         }
     }

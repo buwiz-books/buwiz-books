@@ -184,6 +184,7 @@ impl Carinderia {
             kind: "cost",
             id: self.cost,
             day: self.day,
+            entry_day: None,
             words: "Rice",
         };
         self.run(async |id| {

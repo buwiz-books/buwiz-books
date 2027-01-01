@@ -30,6 +30,10 @@ pub enum Kind {
     Record,
     Choice(&'static [&'static str]),
     YesNo,
+    /// A person by ID, or by the name when the person may be new.
+    Who,
+    /// Lines with blanks of their own.
+    Lines(&'static [Blank]),
 }
 
 /// What a blank holds once its form is right. It is written the same way however it was typed, so the hash of a
@@ -43,7 +47,18 @@ pub enum Filled {
     Words(String),
     Id(Uuid),
     YesNo(bool),
+    Lines(Vec<Blanks>),
 }
+
+/// A person as they were named in a blank.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Who {
+    Known(Uuid),
+    Named(String),
+}
+
+const LONGEST_NAME: usize = 120;
+const MOST_LINES: usize = 200;
 
 impl Kind {
     /// What was filled in, or nothing for an empty blank. An error says what the blank needs.
@@ -58,6 +73,9 @@ impl Kind {
                 _ => Err("Answer yes or no.".into()),
             };
         }
+        if let Self::Lines(blanks) = self {
+            return lines(blanks, raw);
+        }
         let text = match raw {
             Value::Null => return Ok(None),
             Value::String(text) => text.trim(),
@@ -65,7 +83,7 @@ impl Kind {
         };
         let seen;
         let text = match self {
-            Self::Words { .. } => {
+            Self::Words { .. } | Self::Who => {
                 seen = without_unseen_signs(text);
                 seen.trim()
             }
@@ -90,10 +108,52 @@ impl Kind {
                     .ok_or_else(|| format!("Choose one of these: {}.", choices.join(", ")))?
                     .to_string(),
             ),
-            Self::YesNo => unreachable!("answered above"),
+            Self::Who => match id(text) {
+                Some(id) => Filled::Id(id),
+                None => Filled::Words(words(text, LONGEST_NAME)?),
+            },
+            Self::YesNo | Self::Lines(_) => unreachable!("answered above"),
         };
         Ok(Some(filled))
     }
+}
+
+/// Decided: a line with all its blanks empty is no line, because a page shows an empty line to type in. The price is that
+/// nobody is told about it.
+fn lines(blanks: &'static [Blank], raw: &Value) -> Result<Option<Filled>, String> {
+    let raw = match raw {
+        Value::Null => return Ok(None),
+        Value::Array(lines) if lines.len() > MOST_LINES => return Err(format!("Write at most {MOST_LINES} lines.")),
+        Value::Array(lines) => lines,
+        _ => return Err("Send this as a list.".into()),
+    };
+    let mut filled = Vec::new();
+    let mut wrong = Vec::new();
+    for (position, line) in (1..).zip(raw) {
+        let Value::Object(line) = line else {
+            return Err("Send each line with its blanks.".into());
+        };
+        if let Some(unknown) = line.keys().find(|name| blanks.iter().all(|blank| blank.name != *name)) {
+            wrong.push(format!("Line {position} has no blank '{unknown}'."));
+            continue;
+        }
+        let is_empty = |value: &Value| value.is_null() || value.as_str().is_some_and(|text| text.trim().is_empty());
+        if line.values().all(is_empty) {
+            continue;
+        }
+        match Blanks::fill(blanks, line) {
+            Ok(line) => filled.push(line),
+            Err(needs) => wrong.extend(
+                needs
+                    .into_iter()
+                    .map(|need| format!("Line {position}, {}: {}", need.name, need.why)),
+            ),
+        }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.join(" "));
+    }
+    Ok((!filled.is_empty()).then_some(Filled::Lines(filled)))
 }
 
 /// Digits, or digits in groups of three with a comma. "1,50" is neither.
@@ -201,7 +261,7 @@ pub struct Blank {
 }
 
 /// A blank that is empty or has the wrong form, and what it needs.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct NeedsBlank {
     pub name: &'static str,
     pub why: String,
@@ -214,7 +274,7 @@ impl NeedsBlank {
 }
 
 /// The blanks of one call, each with the right form. An empty one is not in it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Blanks(BTreeMap<&'static str, Filled>);
 
@@ -268,6 +328,21 @@ impl Blanks {
         match self.0.get(name)? {
             Filled::Id(id) => Some(*id),
             _ => None,
+        }
+    }
+
+    pub fn who(&self, name: &str) -> Option<Who> {
+        match self.0.get(name)? {
+            Filled::Id(id) => Some(Who::Known(*id)),
+            Filled::Words(name) => Some(Who::Named(name.clone())),
+            _ => None,
+        }
+    }
+
+    pub fn lines(&self, name: &str) -> &[Self] {
+        match self.0.get(name) {
+            Some(Filled::Lines(lines)) => lines,
+            _ => &[],
         }
     }
 

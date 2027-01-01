@@ -302,11 +302,11 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Routes.** POST /w/{slug}/act with action, version, repeat_key, save, seen_hash, blanks, answers. Every answer of the door is 200. No login 401, no right 403, a business that is being moved 409, a broken body 422.
 
-**shop.save makes.** The drawer of the first shop is Cash on Hand (10100). The bank is Cash in Bank (10200) and is shared. One account can hold only one place of money (UNIQUE (workspace_id, account_id)), so each further shop gets its own drawer account with the next free number, named after the shop. A place that ever had a money line of another shop is not free, also when the line was taken back: its entries stay in the history of the account, and a drawer is one shop's place alone, so after a cost from Cash on Hand was undone, another shop still gets a drawer account of its own. New places: Box at Home (kind cash), GCash (kind ewallet, account subtype e_wallet). New accounts: Helpers' Pay (expense), Drawer Short or Over (other expense). Customer Deposits (liability) comes only when it is first needed. A shop without a drawer, like the Software, has an empty drawer_place_id.
+**shop.save makes.** The drawer of the first shop is Cash on Hand (10100). The bank is Cash in Bank (10200) and is shared. One account can hold only one place of money (UNIQUE (workspace_id, account_id)), so each further shop gets its own drawer account with the next free number, named after the shop. Cash on Hand becomes the drawer of a shop only while nothing has moved in it: no money line of any shop, this shop included, and no first number. Otherwise the shop gets a drawer account of its own. A line that was taken back counts too: its entries stay in the history of the account. A shop that has its drawer keeps it, whatever moved there since. New places: Box at Home (kind cash), GCash (kind ewallet, account subtype e_wallet). New accounts: Helpers' Pay (expense), Drawer Short or Over (other expense). Customer Deposits (liability) comes only when it is first needed. A shop without a drawer, like the Software, has an empty drawer_place_id.
 
 **When two names are the same.** This is the rule of the door: two names that look the same are the same name. An import keeps its own rule: the same letters in any letter case, without the spaces at the ends. The key of a name: unseen signs left out, NFC, runs of whitespace (the no-break spaces too) to one space, trimmed, lower case, the apostrophes and quotes U+2018 U+2019 U+201A U+201B U+2032 to `'` and U+201C U+201D U+201E U+2033 to `"`, the dashes U+2010 to U+2015 and U+2212 to `-`, and nothing else.
 
-**cost.save blanks.** Shop, day, what, amount, paid from, who got it. The last one may stay empty. The rest waits for step 3, with the photo and the bank: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. Each of them brings its own column then.
+**cost.save blanks.** Shop, day, what, amount, paid from, who got it. The last one may stay empty. The rest waits for step 3, with the photo and the bank: for which month, not paid yet, the day it is due, the paper, the part for the home, tax kept back and its code. Each of them brings its own column then. A cost is not after today, and today is the day of its shop: before day_ends_at it is still the day before.
 
 **Tests**
 
@@ -603,14 +603,137 @@ What a card does when something around it changes. Each row has its test in `act
 
 **Migration**
 
-- `shop_days`: shop_id UUID NOT NULL, double key. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
-- `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'.
-- `costs`: ADD COLUMN shop_day_id. `money_lines`: ADD COLUMN shop_day_id and sale_id. All double keys.
+- `shop_days`: shop_id UUID NOT NULL, double key. This key is its only tie to the business: no key to `workspaces`, so that making the row takes no lock there. day DATE NOT NULL. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','waiting','saved','rest'). start_amount, counted_amount, should_be, said_total, gap, stays_for_tomorrow NUMERIC(20,8). gap_answer TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. saved_by BIGINT. saved_at TIMESTAMPTZ. rev INTEGER NOT NULL DEFAULT 0. updated_at. UNIQUE (workspace_id, shop_id, day). CHECK (state <> 'saved' OR saved_at IS NOT NULL). "Waiting" is for a helper and is used from step 2.
+- `sales`: shop_id UUID NOT NULL and shop_day_id UUID, double keys. till TEXT NOT NULL DEFAULT 'main'. kind TEXT NOT NULL CHECK (IN 'day_total','unpaid','old_debt'). state as in costs. day DATE NOT NULL. happened_at TIMESTAMPTZ. total NUMERIC(20,8) NOT NULL CHECK (>= 0). discount and tax_total NUMERIC(20,8) NOT NULL DEFAULT 0. currency VARCHAR(3) NOT NULL. person_id UUID, double key. inside_sale_id UUID, double key to sales. due_on DATE. paper_number TEXT. income_account_id UUID, double key. income_category TEXT. vat_class TEXT. sure BOOLEAN NOT NULL DEFAULT TRUE. came_from TEXT NOT NULL DEFAULT 'boxes'. rev INTEGER NOT NULL DEFAULT 1. replaces_id UUID, double key. created_by BIGINT. updated_at. CHECK (kind = 'day_total' OR person_id IS NOT NULL). CHECK (kind <> 'day_total' OR inside_sale_id IS NULL). Unique index (workspace_id, shop_id, day, till) WHERE kind = 'day_total' AND state = 'counted'. Index (workspace_id, person_id) WHERE state = 'counted'. Index (workspace_id, shop_day_id) WHERE shop_day_id IS NOT NULL.
+- `costs`: ADD COLUMN shop_day_id. `money_lines`: ADD COLUMN shop_day_id and sale_id. All double keys. Both have the index (workspace_id, shop_day_id) WHERE shop_day_id IS NOT NULL, and `money_lines` also (workspace_id, person_id) WHERE person_id IS NOT NULL.
 - `REVOKE DELETE ON shop_days, sales FROM app_runtime`.
 
 **Routes.** No new route. start.numbers and day.close go through POST /w/{slug}/act.
 
 **day.close blanks.** shop, day, drawer_start, drawer_now, paid_out [what, amount, person, from], wallet_in [place, amount], not_paid [person, amount], old_debts_paid [person, amount, place], i_took, money_in_no_sale [why, amount, person, place], said_total, stays_for_tomorrow. A new name is made as a person inside the same save.
+
+**start.numbers blanks.** shop, first_day, places [place, amount], owed_to_us [person, amount], we_owe [person, what, amount], deposits [person, amount]. A person is an ID or a name. A line whose blanks are all empty is no line.
+
+**The rules of the first numbers**
+
+- A shop has its first numbers once. Another save is a change: it takes the old entry back in full and posts a new one. The same numbers again post nothing, show no lines and ask nothing, also in a closed month.
+- An empty amount is "not known yet". It stays in the receipt, makes no row, no line and no person, and the card lists it. A 0 is a known amount of a place. For a person it is asked again, because nobody owes 0.
+- A place has one first number in the whole business, also when it is 0. A place that two shops share stands with the first of them.
+- All lines are one entry with the part "start", on the first day. Owner's Capital is what remains.
+- The first day of a shop is the first day of its last saved first numbers.
+
+**What start.numbers answers**
+
+| The save | Books open | The first day, or the entry that is taken back, is in a closed month |
+|---|---|---|
+| The first one | done | refused, also with "write it today" |
+| A change | done | asks "write this change today?", and yes writes it today with its own tax day. Refused when the books are closed until today |
+| A day after today, or before the year 2000 | refused | refused |
+| Anything after a day of the shop was saved | refused, by rule A | refused |
+| Something moved in a place before the first day of its first number | refused, by rule C | refused |
+| A new or a changed amount for an account that had a balance from elsewhere before the first day | refused, by rule G | refused |
+
+An empty drawer_start takes the number that is known. An empty place is the drawer. stays_for_tomorrow is what stays in the drawer, and the rest goes to the box at home. Empty means that everything stays.
+
+**The rules of the closing**
+
+- The day of a shop ends at its day_ends_at. Before that time "today" is still the day before.
+- The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it, and that is the first number of the drawer, by rule I.
+- What was paid from the drawer earlier that day counts in the sum. It is not posted again.
+- A debt belongs to a person. A person can pay on a day no more than they owe on that day and on every later day.
+- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. When the first day is in the closed books, the entry is on the day that is closed, with the first day as its tax day. So it is never after its payment. The cards know only the debts that they wrote: the first numbers and the sales on credit.
+- The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
+- A shop with a sales account for VAT is refused until sales with VAT are built.
+
+**What a saved day locks**
+
+| Rule | What comes | The answer |
+|---|---|---|
+| A. The first numbers are open only while no day of the shop is saved | a first save, a change of any line, or their Undo | "Days are saved with these numbers. Take the days back first, last one first." A wrong first number that is found later is corrected by taking the days back, or by a journal entry of the bookkeeper |
+| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
+| B | its Undo | "This cost is counted in a saved day. Take the day back first." |
+| B | such a cost, or its Undo, on an open day with a saved day after it | "A later day is saved. Take the days back first." |
+| B | such a cost, or its Undo, when the shop had no drawer on those saved days, so they have no count of it | done |
+| B | a cost from the box, GCash or the bank, or its Undo | done, as before |
+| C. Nothing in a place before the day of its first number | a cost or a closing of any shop that writes in the place before that day | "This is before the first day of GCash, 2027-01-10." |
+| C | a place without a first number | done, as before |
+| C | a first number for a place where any shop wrote something earlier | "Ice 90 on 2027-01-05 in GCash is before this first day. Pick an earlier first day, or take that back first." It names the earliest one |
+| C | the same, and the earliest one is on or before the date the books are closed until | "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books first, or take that back if it is a cost of its own." |
+| D. One today for a shop | a closing, first numbers or a cost after the day of the shop, which ends at day_ends_at | "This day is after today." |
+| E. The number of a place | the place is the drawer, or wallet_in has it | old debts and other money are taken off its number |
+| E | any other place | such money is only its entry. A sale that was paid into it is added to Sold as the part "paid_into" |
+| F. A shop holds a place when it has a money line there, or a first number that stands, also when that is 0 | a shop without a drawer needs one, and any shop holds Cash on Hand, also this shop itself | the shop gets a drawer account of its own. Cash on Hand becomes its drawer only while nothing has moved there: no money line of any shop and no first number. The price: such a shop has its earlier cash in Cash on Hand and its drawer in a second account |
+| F | a shop that has its drawer is saved again | it keeps the drawer, whatever moved there since |
+| F | another shop has a first number for a place that has its first number already | "GCash has its first number already, with The Carinderia. Leave it out here." |
+| G. The first numbers are for accounts that the books have not used yet | a new or a changed amount for an account that had a balance before the first day that no card wrote: an import, a journal, or the transactions page | "Cash in Bank has 45,571.00 in the books already before 2027-01-18. Leave it out of the first numbers." |
+| G | such a line is left out, is empty, or is 0 | done. The books keep the number that they have |
+| G | a line that stands unchanged on the same first day, while another line is corrected or the same numbers are sent again | done. It is not asked about again |
+| G | an entry that no card wrote and that was taken back, and the entry that takes it back, whatever their dates are | neither counts in that balance |
+| G | an entry that no card wrote, dated on the first day or later | done. A first number is a count at the start of its day. The price: a balance that is imported with the date of the first day counts beside it |
+| H. Money comes in only to cash, a wallet or a bank account | a credit card in the first numbers, in wallet_in, or as the place of a payment or of money_in_no_sale | "BPI Credit Card is a debt, not a place of money. Leave it out." |
+| H | a cost that the credit card pays | done, as before |
+| I. A morning that is typed by hand is the first number of the drawer | the first closing with a drawer, and no first number for it | the part "start" of that day: the amount against Owner's Capital. Rules C and F count from that day, and the Undo of the day takes it back |
+| I | the same, and the account of the drawer had a balance before the day that no card wrote, or the morning is 0 | nothing is posted for the morning. It is the first number all the same |
+| I | the drawer paid something before that day | refused, by rule C: that day is closed first, or the cost is taken back |
+
+**Undo of a day and of the first numbers**
+
+| What comes later | The answer |
+|---|---|
+| Undo of the day | done. All its entries are taken back, the day is open again, and a cost that was saved earlier that day stays. The receipt keeps the row of the day as it was |
+| Undo of the day while a later day of the shop is saved | refused: the last day goes first |
+| Undo of the day when somebody has paid a debt of that day, or a debt that it wrote down | refused: that payment goes first |
+| Undo of a day that is on or before the date the books are closed until | refused: "The books are closed until 2026-12-31. Open them first, then take this day back." A day that is taken back must be closable again. The price: a wrong day in closed books waits until the bookkeeper opens them |
+| Undo of an open day that wrote an old debt into a closed month | asks "write this today?", as for a cost |
+| Undo of the first numbers when their first day is on or before that date | refused: "The books are closed until 2026-12-31. Open them first, then take the first numbers back." A first save for that day is refused there too |
+| Undo of the first numbers | refused while any day of the shop is saved, or when somebody has paid one of these debts. It takes all of them back, also when the receipt was a change |
+
+**Two people at the same moment**
+
+| Who is first | The other one |
+|---|---|
+| A closing | a second closing is refused, with the receipt of the saved day |
+| A closing | a cost from the drawer, or its Undo, is refused by rule B |
+| A closing | a change of the first numbers: the change is refused, by rule A |
+| A cost from the drawer, its Undo, or a change of the first numbers | the closing asks to look again |
+
+**What day.close answers.** Every answer except done writes nothing. The first row that fits counts.
+
+| What is there | The answer |
+|---|---|
+| The day is saved already | refused, with the receipt of the saved day |
+| A cost of the evening has the words and the amount of a saved cost of that day | "Is this another one?" No: leave it out of the card |
+| The day is in a closed month | refused |
+| The day is after today, before the year 2000 or before the first day of the shop | refused |
+| A shop with a drawer and no count | "Count the drawer." |
+| A shop without a drawer and a number for a drawer | "Leave this empty." |
+| A shop without a box, and less stays than was counted | "Leave this empty." |
+| The costs of an open day took more from the drawer than was in it | refused, also with a typed morning number: "Close 2027-01-05 first. More was paid from the drawer that day than was in it." A morning is never below zero |
+| The same, and that open day is in the closed books | refused: "On 2026-12-31 more was paid from the drawer than was in it, and the books are closed until 2026-12-31. Take that cost back, or open the books and close that day." |
+| The morning number is not the known one | "Check the numbers", with the known one |
+| Nobody knows the morning number, and it is empty | "Write what was in the drawer in the morning." |
+| A person pays an old debt | the table below |
+| A place would have sold less than 0, or more stays than was counted | "Check the numbers" |
+| A later day is saved, and it did not begin with what stays. The shop has a box, and the amount that fits is not above the count | "Write 2,000 as what stays for tomorrow." |
+| The same, without a box, or the amount that fits is above the count | "2027-01-16 is saved and began with 2,000. Check the count, or take 2027-01-16 back first." |
+| A gap of 100 or more without an answer | "What happened?" |
+| It writes in a place before the day of its first number | refused, by rule C |
+| An old debt from before begins in a closed month | done, without a question. Its entry is on the day that is closed, and the card shows that date and the tax day |
+| Anything else | done |
+
+**An old debt that is paid**
+
+| The person owes | "Did they owe this from before?" | What happens |
+|---|---|---|
+| anything, and the person is in "not paid" of the same evening too | not asked | refused, before any question: "Tess is in 'not paid' and in 'paid an old debt' today. What they bought and paid today is a normal sale. Write only what they still owe, or only what they paid of their old debt." In one evening a person is in "not paid" or in "paid an old debt", never in both |
+| as much, or more | not asked | the debt is paid |
+| something, but less | not asked | "Check the numbers": the rest is a sale of today |
+| nothing | not answered | the question |
+| nothing | yes, and the shop has a first day | the debt is written on the first day, and then it is paid |
+| nothing | yes, and the shop has no first day | the debt is written on the day of the payment, and then it is paid |
+| nothing | no, and the place is the drawer or has a number in wallet_in | it is a sale. The money is in the number of that place already |
+| nothing | no, and the place has no number | it is a sale, and all of it is added to Sold |
+| nothing that a card wrote, and an import or a journal has a balance of what people owe us | yes | the debt is written in full, as above. Which debts that balance holds cannot be known from a sum. Decided price: if it holds this debt already, the account of what people owe us and Owner's Capital are too high by it until the bookkeeper corrects it |
 
 **Tests of the sum**
 
@@ -637,10 +760,14 @@ What a card does when something around it changes. Each row has its test in `act
 - `jen_closes_her_day`: five entries, one receipt. Drawer 2,700, box 6,400, GCash 14,669, owed to us 905. The 300 is not a cost.
 - `one_undo_takes_the_whole_day_back`. `the_carwash_and_software_close_too`: box 14,650, GCash 16,890, owed to us 1,030; Software GCash 27,540.
 - `a_day_has_one_total`. `an_unpaid_plate_is_inside_the_total`: 3,850, not 4,110. `ice_said_again_is_asked_once`: cost 90, or 180.
+- `a_day_in_the_closed_books_is_not_taken_back`: 1,500 stays on December 30 and 2,700 on December 31, and the books are closed until December 31. The Undo of December 31 is refused, 0 rows. January 1 begins with 2,700. After the books are opened the days are taken back, and December 31 is closed again.
 - `a_person_can_not_pay_more_than_owed`: Tess owes 350 and pays 400: a question.
+- `a_person_is_in_one_list_of_an_evening`: Tess is in "not paid" and in "paid an old debt": refused, 0 rows. Only her 350 in "paid an old debt": done, and the 50 that she bought and paid is in Sold.
 - `a_debt_we_did_not_know`: the first numbers are empty and Tess pays 150. One question: "Did Tess owe this from before?" Yes: 150 is owed from the first day of the books, against Owner's Capital, and then it is paid. Sold stays 3,850. No: the 150 stays in the sales of today, sold is 4,000.
 - `ice_after_the_closing_is_refused`: 0 new rows, drawer and sold as before.
 - `undo_of_the_morning_ice_waits_for_the_day`: 0 new rows.
+- `a_day_without_a_count_locks_nothing_in_the_drawer`: a shop without a drawer pays Ice 90 from Cash on Hand on January 5, or puts 500 there each evening, and closes January 5 to 10. Then it gets a drawer account of its own, and Cash on Hand keeps its money. The ice is taken back, and January 11 is closed with a typed morning.
+- `a_line_before_the_first_number_says_what_can_be_done`: open and closed books, for a closing and for the first numbers.
 - `act_twice::ice_and_closing_at_the_same_moment`: two real connections. The ice is inside the sum, or it is refused. It is never outside a saved day.
 - `yesterday_missing_is_said_first`. `the_shop_day_ends_at_four`: closed at 00:40 on January 19 is the day of January 18.
 - `a_wrong_amount_leaves_nothing_behind`: 0 rows in all tables.
