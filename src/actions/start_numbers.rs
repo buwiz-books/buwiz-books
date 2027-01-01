@@ -195,8 +195,7 @@ impl Work for StartNumbers {
                 not_known_yet.push(place.name);
                 continue;
             };
-            assert_no_other_start(workspace_id, shop.id, &place).await?;
-            assert_fits_the_first_day(workspace_id, &place, InPlace::FirstNumber(self.first_day)).await?;
+            assert_can_be_the_first_number(workspace_id, shop.id, &place, self.first_day).await?;
             places.push((place, amount.clone()));
         }
         let mut people = People::of(workspace_id).await?;
@@ -253,12 +252,14 @@ impl Work for StartNumbers {
         let owed_by = owed_at_the_start(workspace_id, shop.id).await?;
         assert_nobody_paid_too_much(workspace_id, &owed_by, Without::StartOf(shop.id), &owed).await?;
 
+        let last = last_receipt(workspace_id, shop.id).await?;
         Ok(StartPlan {
             first_day: self.first_day,
             takes_back: books::take_back_lines(workspace_id, &record(shop.id, self.first_day, "")).await?,
-            next_version: last_receipt(workspace_id, shop.id)
-                .await?
-                .map_or(1, |(_, version, _)| version + 1),
+            next_version: last.as_ref().map_or(1, |(_, version, _)| version + 1),
+            before: last
+                .filter(|(action, ..)| action == "start.numbers")
+                .map(|(_, version, blanks)| json!({ "version": version, "first_day": blanks["first_day"], "blanks": blanks })),
             closed_month,
             shop,
             currency,
@@ -338,19 +339,21 @@ async fn owed_at_the_start(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result
 pub(super) struct Holder {
     pub shop_id: Uuid,
     shop: String,
-    /// The first day of the shop, when the place has its first number there.
+    /// The day of the first number of the place, when it has it there.
     first_day: Option<Date>,
 }
 
 /// Decided: a money line counts also when it was taken back, because its entries stay in the history of the account. The
-/// first numbers are read from the receipts, because a 0 has no line. The price is that every shop of the business is
-/// read.
+/// first numbers are read from the receipts and the first saved day, because a 0 has no line. The price is that every shop
+/// of the business is read.
 pub(super) async fn holders_of(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<Vec<Holder>> {
     #[derive(db::FromRow)]
     struct ShopRow {
         id: Uuid,
         name: String,
         has_lines: bool,
+        /// The first saved day of its drawer. A morning that was typed there is the first number of the drawer.
+        first_counted: Option<Date>,
         version: Option<i32>,
         blanks: Option<Value>,
     }
@@ -360,6 +363,12 @@ pub(super) async fn holders_of(workspace_id: Uuid, place_id: Uuid) -> laravel::R
                     SELECT 1 FROM money_lines m
                     WHERE m.workspace_id = s.workspace_id AND m.shop_id = s.id AND m.place_id = {place_id}
                 ) AS has_lines,
+                (
+                    SELECT MIN(d.day) FROM shop_days d
+                    JOIN financial_accounts p ON p.workspace_id = d.workspace_id AND p.shop_id = d.shop_id
+                    WHERE d.workspace_id = s.workspace_id AND d.shop_id = s.id AND p.id = {place_id}
+                      AND d.state = 'saved' AND d.start_amount IS NOT NULL
+                ) AS first_counted,
                 last.version, last.blanks
          FROM shops s
          LEFT JOIN LATERAL (
@@ -384,7 +393,8 @@ pub(super) async fn holders_of(workspace_id: Uuid, place_id: Uuid) -> laravel::R
             .transpose()?;
         let first_day = start
             .filter(|start| start.amount_in(place_id).is_some())
-            .map(|start| start.first_day);
+            .map(|start| start.first_day)
+            .or(row.first_counted);
         if row.has_lines || first_day.is_some() {
             holders.push(Holder {
                 shop_id: row.id,
@@ -408,6 +418,17 @@ async fn assert_no_other_start(workspace_id: Uuid, shop_id: Uuid, place: &ShopPl
         ))),
         None => Ok(()),
     }
+}
+
+/// Refuses a first number for this place on this day: when it has one in another shop, or when something moved there earlier.
+pub(super) async fn assert_can_be_the_first_number(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    place: &ShopPlace,
+    day: Date,
+) -> laravel::Result<()> {
+    assert_no_other_start(workspace_id, shop_id, place).await?;
+    assert_fits_the_first_day(workspace_id, place, InPlace::FirstNumber(day)).await
 }
 
 /// What a save would write in a place.
@@ -465,6 +486,7 @@ fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
         kind: "start",
         id: shop_id,
         day: first_day,
+        entry_day: None,
         words,
     }
 }
@@ -475,6 +497,8 @@ pub(crate) struct StartPlan {
     currency: String,
     closed_month: Option<String>,
     next_version: i32,
+    /// The first numbers that this change replaces.
+    before: Option<Value>,
     takes_back: Vec<TakeBackLine>,
     not_known_yet: Vec<String>,
     places: Vec<(ShopPlace, Decimal)>,
@@ -632,7 +656,7 @@ impl Plan for StartPlan {
         )
         .await?;
         Ok(Written {
-            before: None,
+            before: self.before,
             records: json!([{
                 "type": "start", "id": self.shop.id, "version": self.next_version, "entries": entries.len(),
             }]),

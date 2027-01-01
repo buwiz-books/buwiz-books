@@ -14,6 +14,8 @@ pub(crate) struct Record<'a> {
     pub kind: &'a str,
     pub id: Uuid,
     pub day: Date,
+    /// The date of a new entry, when that is not `day`. Then `day` is its tax day.
+    pub entry_day: Option<Date>,
     /// The description of its entries.
     pub words: &'a str,
 }
@@ -146,7 +148,7 @@ pub(crate) async fn show(
         if !wanted.is_empty() {
             // On an unchanged day the new entry shares the date of its take-back, so that only the difference moves.
             let same_day = standing.iter().find(|line| line.counts_on() == record.day);
-            let date = same_day.map_or(record.day, |line| line.entry_date);
+            let date = same_day.map_or(record.entry_day.unwrap_or(record.day), |line| line.entry_date);
             let (entry_date, tax_day) = books.days(date, record.day)?;
             let input = DoorEntryInput {
                 entry_date,

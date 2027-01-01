@@ -256,6 +256,7 @@ impl Plan for CostPlan {
             kind: "cost",
             id: cost_id,
             day,
+            entry_day: None,
             words: &what,
         };
         let version = 1;
@@ -344,6 +345,7 @@ impl StandingCost {
             kind: "cost",
             id: self.id,
             day: self.day,
+            entry_day: None,
             words: &self.what,
         }
     }

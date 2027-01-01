@@ -544,10 +544,10 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 **The rules of the closing**
 
 - The day of a shop ends at its day_ends_at. Before that time "today" is still the day before.
-- The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it.
+- The drawer began with what the last saved day before left in it, or else with its first number, and with what its costs moved since. When neither is known, the person writes it, and that is the first number of the drawer, by rule I.
 - What was paid from the drawer earlier that day counts in the sum. It is not posted again.
 - A debt belongs to a person. A person can pay on a day no more than they owe on that day and on every later day.
-- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. The cards know only the debts that they wrote: the first numbers and the sales on credit.
+- An old debt from before is one sale of the kind "old_debt" on the first day of the shop, with an entry of its own. A shop without first numbers writes it on the day of the payment. When the first day is in the closed books, the entry is on the day that is closed, with the first day as its tax day. So it is never after its payment. The cards know only the debts that they wrote: the first numbers and the sales on credit.
 - The gap is asked from 100 up. The answer is a few words and stays with the day. "Yes" to another question never answers it.
 - A shop with a sales account for VAT is refused until sales with VAT are built.
 
@@ -572,6 +572,9 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | G | such a line is left out, is empty, or is 0 | done. The books keep the number that they have |
 | H. Money comes in only to cash, a wallet or a bank account | a credit card in the first numbers, in wallet_in, or as the place of a payment or of money_in_no_sale | "BPI Credit Card is a debt, not a place of money. Leave it out." |
 | H | a cost that the credit card pays | done, as before |
+| I. A morning that is typed by hand is the first number of the drawer | the first closing with a drawer, and no first number for it | the part "start" of that day: the amount against Owner's Capital. Rules C and F count from that day, and the Undo of the day takes it back |
+| I | the same, and the account of the drawer has a balance that no card wrote, or the morning is 0 | nothing is posted for the morning. It is the first number all the same |
+| I | the drawer paid something before that day | refused, by rule C: that day is closed first, or the cost is taken back |
 
 **Undo of a day and of the first numbers**
 
@@ -613,7 +616,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | The same, without a box, or the amount that fits is above the count | "2027-01-16 is saved and began with 2,000. Check the count, or take 2027-01-16 back first." |
 | A gap of 100 or more without an answer | "What happened?" |
 | It writes in a place before the day of its first number | refused, by rule C |
-| An old debt from before begins in a closed month | asks "write this today?", as an Undo. The card shows the date of that entry |
+| An old debt from before begins in a closed month | done, without a question. Its entry is on the day that is closed, and the card shows that date and the tax day |
 | Anything else | done |
 
 **An old debt that is paid**

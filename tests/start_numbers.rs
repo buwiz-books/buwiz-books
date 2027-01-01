@@ -177,6 +177,18 @@ async fn changing_a_start_number_takes_back_and_posts_again(app: Application) ->
     assert_eq!(answer["answer"], "done", "{answer}");
     assert_eq!(answer["receipt"]["records"][0]["entries"], 2);
     assert_eq!(answer["receipt"]["records"][0]["version"], 2);
+    let before: Option<Value> = db::query!("SELECT before FROM action_receipts WHERE repeat_key = 'start-key-2'")
+        .scalar()
+        .await?;
+    let before = before.expect("the first numbers as they were");
+    assert_eq!(
+        (
+            &before["version"],
+            &before["first_day"],
+            &before["blanks"]["places"][1]["amount"]
+        ),
+        (&json!(1), &json!("2027-01-18"), &json!("5830"))
+    );
     let [entries, _, _, receipts, _, _, _, _, parties, ..] = jen.everything().await?;
     // The shop has a receipt too, and the four people are found by their names.
     assert_eq!((entries, receipts, parties), (3, 3, 4));
