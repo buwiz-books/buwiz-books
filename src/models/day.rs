@@ -81,6 +81,7 @@ pub struct MoneyLine {
 
 /// The one row of a shop and a day. It holds the count of the drawer.
 #[model]
+#[derive(PartialEq)]
 pub struct ShopDay {
     pub id: Uuid,
     pub workspace_id: Uuid,

@@ -1380,10 +1380,7 @@ async fn ice_after_the_closing_is_refused(app: Application) -> laravel::Result<(
     ] {
         let refused = jen.press("cost.save", "ice-key-1", ice, json!({})).await?;
         assert_eq!(refused["answer"], "refused", "{refused}");
-        assert_eq!(
-            said(&refused),
-            "This day is saved. Take the day back, add the cost, and close it again."
-        );
+        assert_eq!(said(&refused), "This day is saved. Fix the day to add this cost.");
     }
     assert_eq!(jen.balances([DRAWER, SOLD]).await?, sums);
 
@@ -1423,7 +1420,7 @@ async fn undo_of_the_morning_ice_waits_for_the_day(app: Application) -> laravel:
     assert_eq!(refused["answer"], "refused", "{refused}");
     assert_eq!(
         said(&refused),
-        "This cost is counted in a saved day. Take the day back first."
+        "This cost is counted in a saved day. Fix the day to change it."
     );
     assert_eq!(jen.everything().await?, before);
     assert_eq!(jen.balances([SOLD, COSTS]).await?, [-3_850, 180]);
@@ -1539,7 +1536,7 @@ async fn a_drawer_moves_only_after_the_last_saved_day(app: Application) -> larav
     }
 
     let later = "A later day is saved. Take the days back first.";
-    let own = "This day is saved. Take the day back, add the cost, and close it again.";
+    let own = "This day is saved. Fix the day to add this cost.";
     for (day, from, why) in [
         ("2027-01-15", DRAWER, own),
         ("2027-01-16", DRAWER, later),
@@ -1556,7 +1553,7 @@ async fn a_drawer_moves_only_after_the_last_saved_day(app: Application) -> larav
         assert_eq!(said(&given), why, "{day} {from}: {given}");
         assert_eq!(given["answer"], if why.is_empty() { "done" } else { "refused" });
     }
-    let own = "This cost is counted in a saved day. Take the day back first.";
+    let own = "This cost is counted in a saved day. Fix the day to change it.";
     for (receipt, why) in receipts.iter().zip([own, later, "", own, ""]) {
         let given = jen.undo(receipt, json!({})).await?;
         assert_eq!(said(&given), why, "{given}");

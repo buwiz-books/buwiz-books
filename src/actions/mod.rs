@@ -6,6 +6,9 @@ mod books_tests;
 mod cost_save;
 mod cost_words;
 mod day_close;
+mod day_fix;
+mod day_rest;
+pub mod day_show;
 pub mod day_sum;
 pub(crate) mod door;
 pub(crate) mod evening;
@@ -20,6 +23,8 @@ use kinds::{Blank, Kind};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Effect {
+    /// Only shows something, and leaves no receipt.
+    Show,
     /// Changes a setting.
     Set,
     /// Writes in the books.
@@ -29,6 +34,7 @@ pub(crate) enum Effect {
 impl Effect {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Show => "show",
             Self::Set => "set",
             Self::Book => "book",
         }
@@ -38,14 +44,16 @@ impl Effect {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Who {
     Owner,
-    WhoMayBook,
+    MayBook,
+    Member,
 }
 
 impl Who {
     pub fn includes(self, role: WorkspaceRole) -> bool {
         match self {
             Self::Owner => role == WorkspaceRole::Owner,
-            Self::WhoMayBook => role.can_post_journals(),
+            Self::MayBook => role.can_post_journals(),
+            Self::Member => true,
         }
     }
 }
@@ -62,6 +70,8 @@ pub(crate) enum TakenBack {
     Start,
     /// As a day: all its entries are taken back, and the day is open again.
     Day,
+    /// As a fix: the day is again what it was before the fix.
+    Fix,
     /// It can not be. The words say what to do instead.
     Never(&'static str),
 }
@@ -85,16 +95,22 @@ pub(crate) enum Action {
     ShopSave,
     CostSave,
     DayClose,
+    DayFix,
+    DayRest,
+    DayShow,
     StartNumbers,
     Undo,
 }
 
 impl Action {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 8] = [
         Self::ShopSave,
         Self::CostSave,
         Self::StartNumbers,
         Self::DayClose,
+        Self::DayFix,
+        Self::DayRest,
+        Self::DayShow,
         Self::Undo,
     ];
 
@@ -104,6 +120,9 @@ impl Action {
             Self::CostSave => &COST_SAVE,
             Self::StartNumbers => &START_NUMBERS,
             Self::DayClose => &DAY_CLOSE,
+            Self::DayFix => &DAY_FIX,
+            Self::DayRest => &DAY_REST,
+            Self::DayShow => &DAY_SHOW,
             Self::Undo => &UNDO,
         }
     }
@@ -173,7 +192,7 @@ static COST_SAVE: Listed = Listed {
         may_stay_empty("who_got_it", Kind::Person),
     ],
     effect: Effect::Book,
-    who: Who::WhoMayBook,
+    who: Who::MayBook,
     taken_back: TakenBack::Cost,
 };
 
@@ -207,7 +226,7 @@ static START_NUMBERS: Listed = Listed {
         ),
     ],
     effect: Effect::Book,
-    who: Who::WhoMayBook,
+    who: Who::MayBook,
     taken_back: TakenBack::Start,
 };
 
@@ -262,8 +281,100 @@ static DAY_CLOSE: Listed = Listed {
         may_stay_empty("stays_for_tomorrow", Kind::Money),
     ],
     effect: Effect::Book,
-    who: Who::WhoMayBook,
+    who: Who::MayBook,
     taken_back: TakenBack::Day,
+};
+
+/// A line of the saved day, by the ID that `day.show` gives it. Empty adds a new line.
+const LINE: Blank = may_stay_empty("line", Kind::Record);
+
+static DAY_FIX: Listed = Listed {
+    name: "day.fix",
+    version: 1,
+    words: "Fix the day",
+    // Only what changes: an empty blank stays as it was saved. In a line, 0 takes the line out.
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("day", Kind::Day),
+        may_stay_empty("drawer_now", Kind::Money),
+        // A sale for the drawer that came after the count, and whether the total has it already.
+        may_stay_empty("sale_after", Kind::Money),
+        may_stay_empty("is_inside", Kind::YesNo),
+        may_stay_empty(
+            "paid_out",
+            Kind::Lines(&[
+                LINE,
+                may_stay_empty("what", Kind::Words { longest: 120 }),
+                may_stay_empty("amount", Kind::Money),
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("from", Kind::Place),
+            ]),
+        ),
+        // The new number of a place.
+        may_stay_empty(
+            "wallet_in",
+            Kind::Lines(&[needed("place", Kind::Place), needed("amount", Kind::Money)]),
+        ),
+        may_stay_empty(
+            "not_paid",
+            Kind::Lines(&[
+                LINE,
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("amount", Kind::Money),
+            ]),
+        ),
+        may_stay_empty(
+            "old_debts_paid",
+            Kind::Lines(&[
+                LINE,
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("amount", Kind::Money),
+                may_stay_empty("place", Kind::Place),
+            ]),
+        ),
+        may_stay_empty("i_took", Kind::Money),
+        may_stay_empty(
+            "money_in_no_sale",
+            Kind::Lines(&[
+                LINE,
+                may_stay_empty("why", Kind::Choice(&["owner_put", "deposit", "borrowed"])),
+                may_stay_empty("amount", Kind::Money),
+                may_stay_empty("person", Kind::Who),
+                may_stay_empty("place", Kind::Place),
+            ]),
+        ),
+        may_stay_empty("said_total", Kind::Money),
+        may_stay_empty("stays_for_tomorrow", Kind::Money),
+    ],
+    effect: Effect::Book,
+    who: Who::MayBook,
+    taken_back: TakenBack::Fix,
+};
+
+static DAY_REST: Listed = Listed {
+    name: "day.rest",
+    version: 1,
+    words: "We were closed",
+    blanks: &[
+        needed("shop", Kind::Shop),
+        needed("day", Kind::Day),
+        needed("how_often", Kind::Choice(&["once", "every_week"])),
+    ],
+    effect: Effect::Set,
+    who: Who::MayBook,
+    // Decided: a closing and a cost win over a rest day, so a wrong one needs no Undo. The price is that the open days of
+    // the shop are changed on its own card.
+    taken_back: TakenBack::Never("A rest day is not taken back. Close the day, or change the open days of the shop."),
+};
+
+static DAY_SHOW: Listed = Listed {
+    name: "day.show",
+    version: 1,
+    words: "How was the day?",
+    blanks: &[needed("shop", Kind::Shop), needed("day", Kind::Day)],
+    effect: Effect::Show,
+    who: Who::Member,
+    taken_back: TakenBack::Never("This was only shown, so there is nothing to take back."),
 };
 
 static UNDO: Listed = Listed {
@@ -275,7 +386,7 @@ static UNDO: Listed = Listed {
         needed("receipt", Kind::Record),
     ],
     effect: Effect::Book,
-    who: Who::WhoMayBook,
+    who: Who::MayBook,
     // Decided: what an Undo took back is saved again with a new card, so that there is one way to book it. The price is
     // that it is typed again.
     taken_back: TakenBack::Never("An Undo is not taken back. Save it again instead."),

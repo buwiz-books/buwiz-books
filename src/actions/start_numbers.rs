@@ -9,7 +9,7 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::books::{self, Part, Record, TakeBackLine};
+use super::books::{self, Part, PlannedLine, Record};
 use super::door::{Plan, Save, Work, Written, closed_month};
 use super::evening::{
     self, CUSTOMER_DEPOSITS, FIRST_DAY, LineAccount, People, Person, Without, assert_nobody_paid_too_much, saved_record,
@@ -191,7 +191,7 @@ impl Work for StartNumbers {
         let mut not_known_yet = Vec::new();
         let mut places = Vec::new();
         for (place_id, amount) in &self.places {
-            let place = evening::place_of(workspace_id, &shop, *place_id).await?;
+            let place = evening::place_of(workspace_id, shop.id, shop.drawer_place_id, *place_id).await?;
             evening::assert_holds_money(&place)?;
             let Some(amount) = amount else {
                 not_known_yet.push(place.name);
@@ -285,7 +285,7 @@ impl Work for StartNumbers {
         } else {
             (
                 self.closed_month(workspace_id, old.as_ref()).await?,
-                books::take_back_lines(workspace_id, &record).await?,
+                books::planned_lines(workspace_id, &record, Vec::new()).await?,
             )
         };
 
@@ -486,6 +486,8 @@ fn before_this_first_day(line: &str, day: Date, closed: Option<Date>) -> String 
 pub(super) enum InPlace {
     /// A money line on this day.
     Line(Date),
+    /// A money line on this day that an Undo of a fix brings back.
+    LineThatComesBack(Date),
     /// The first number of the place, on this first day.
     FirstNumber(Date),
 }
@@ -499,13 +501,19 @@ pub(super) async fn assert_fits_the_first_day(
 ) -> laravel::Result<()> {
     let place_id = place.id;
     match writes {
-        InPlace::Line(day) => {
+        InPlace::Line(day) | InPlace::LineThatComesBack(day) => {
             let holders = holders_of(workspace_id, place_id).await?;
             match holders.iter().find_map(|holder| holder.first_day) {
-                Some(first_day) if day < first_day => Err(laravel::Error::msg(format!(
-                    "This is before the first day of {}, {first_day}.",
-                    place.name
-                ))),
+                Some(first_day) if day < first_day => {
+                    let name = &place.name;
+                    let refusal = format!("This is before the first day of {name}, {first_day}.");
+                    Err(laravel::Error::msg(match writes {
+                        InPlace::LineThatComesBack(_) => format!(
+                            "{refusal} Fix the day instead, or change the first numbers of {name} to {day} or earlier."
+                        ),
+                        InPlace::Line(_) | InPlace::FirstNumber(_) => refusal,
+                    }))
+                }
                 Some(_) | None => Ok(()),
             }
         }
@@ -532,13 +540,14 @@ pub(super) async fn assert_fits_the_first_day(
     }
 }
 
-fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
+fn record(shop_id: Uuid, first_day: Date, words: &str) -> Record<'static> {
     Record {
         kind: "start",
         id: shop_id,
         day: first_day,
         entry_day: None,
-        words,
+        words: words.into(),
+        keeps: &[],
     }
 }
 
@@ -552,7 +561,7 @@ pub(crate) struct StartPlan {
     is_written: bool,
     /// The first numbers that this change replaces.
     before: Option<Value>,
-    takes_back: Vec<TakeBackLine>,
+    takes_back: Vec<PlannedLine>,
     not_known_yet: Vec<String>,
     places: Vec<(ShopPlace, Decimal)>,
     owed_to_us: Vec<(Person, Decimal)>,
@@ -705,6 +714,7 @@ impl Plan for StartPlan {
             vec![Part {
                 name: "start".into(),
                 lines,
+                entry_day: None,
             }],
         )
         .await?;

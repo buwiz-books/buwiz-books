@@ -10,9 +10,11 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::books::PlannedLine;
 use super::cost_words::CostAccount;
+use super::door::{Answer, DayToFix};
 use super::kinds::{Who, name_key};
-use super::receipts::Receipt;
+use super::receipts::{self, Receipt};
 use crate::accounting::CategoryMappingService;
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
@@ -30,6 +32,12 @@ pub(super) const CUSTOMER_DEPOSITS: MappedAccount = MappedAccount {
     subtype: "customer_deposits",
     first_number: 20200,
 };
+
+/// IDs as one value for `string_to_array`.
+pub(super) fn in_one(ids: &[Uuid]) -> String {
+    let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    ids.join(",")
+}
 
 pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<()> {
     db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR NO KEY UPDATE")
@@ -68,24 +76,70 @@ pub(crate) fn shop_today_and_its_end(timezone: &str, shop: &Shop) -> (Date, u64)
     (today, left.max(0).unsigned_abs().div_ceil(1000))
 }
 
+/// The first and the last saved day of this shop from `from` on that counted its drawer.
+async fn days_that_counted(workspace_id: Uuid, shop_id: Uuid, from: Date) -> laravel::Result<Option<(Date, Date)>> {
+    let days: Option<(Option<Date>, Option<Date>)> = db::query!(
+        "SELECT MIN(day), MAX(day) FROM shop_days
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {from}
+           AND counted_amount IS NOT NULL"
+    )
+    .select_one_as()
+    .await?;
+    Ok(days.and_then(|(first, last)| first.zip(last)))
+}
+
+/// Decided: a fix of a day and its Undo change what is in the drawer only while no later saved day counted it, by the same
+/// rule as for a cost. Any other fix is free. The price is that such a fix takes the later days back first.
+pub(super) async fn assert_drawer_may_move(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    day: Date,
+    lines: &[(PlannedLine, CostAccount)],
+) -> laravel::Result<()> {
+    let drawer: Option<Uuid> = db::query!(
+        "SELECT account_id FROM financial_accounts WHERE workspace_id = {workspace_id} AND shop_id = {shop_id}"
+    )
+    .scalar()
+    .await?;
+    let of_the_drawer = lines.iter().filter(|(line, _)| Some(line.account_id) == drawer);
+    let moves_by: Decimal = of_the_drawer.map(|(line, _)| &line.amount).sum();
+    let Ok(from) = day.tomorrow() else {
+        return Ok(());
+    };
+    if moves_by.is_zero() {
+        return Ok(());
+    }
+    let Some((next, last)) = days_that_counted(workspace_id, shop_id, from).await? else {
+        return Ok(());
+    };
+    let take_back = "This changes what stays in the drawer, and later days are saved.";
+    Err(match PeriodCloseService::closed_through(workspace_id).await? {
+        Some(closed) if next <= closed => laravel::Error::msg(format!(
+            "{take_back} The books are closed until {closed}. Open them first, then take the later days back, the last \
+             one first: {last}."
+        )),
+        Some(_) | None => laravel::Error::msg(format!(
+            "{take_back} Take the later days back first, the last one first: {last}."
+        )),
+    })
+}
+
 /// Decided: a drawer moves only after the last saved day that counted it, because each such day stands on what was in it
-/// before. The price is that a forgotten cost takes the days back first. Other places are not in that count.
+/// before. The price is that a forgotten cost goes through a fix of the day. Other places are not in that count.
 pub(super) async fn assert_drawer_is_open(
     workspace_id: Uuid,
     shop_id: Uuid,
     day: Date,
     day_is_saved: &'static str,
 ) -> laravel::Result<()> {
-    let saved: Option<Option<Date>> = db::query!(
-        "SELECT MIN(day) FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND state = 'saved' AND day >= {day}
-           AND counted_amount IS NOT NULL"
-    )
-    .scalar()
-    .await?;
-    match saved.flatten() {
+    match days_that_counted(workspace_id, shop_id, day).await? {
         None => Ok(()),
-        Some(saved) if saved == day => Err(laravel::Error::msg(day_is_saved)),
+        Some((saved, _)) if saved == day => Err(Answer::Refused {
+            why: day_is_saved.into(),
+            receipt: None,
+            fix_day: Some(DayToFix { shop: shop_id, day }),
+        }
+        .into()),
         Some(_) => Err(laravel::Error::msg("A later day is saved. Take the days back first.")),
     }
 }
@@ -136,14 +190,127 @@ pub(super) async fn hold_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> la
 }
 
 pub(super) async fn saved_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<ShopDay>> {
+    let row = row_of_day(workspace_id, shop_id, day).await?;
+    Ok(row.filter(|row| row.state == "saved"))
+}
+
+/// The row of a day in any state. A day that nobody has touched has none.
+pub(super) async fn row_of_day(workspace_id: Uuid, shop_id: Uuid, day: Date) -> laravel::Result<Option<ShopDay>> {
     db::query!(
         "SELECT id, workspace_id, shop_id, day, state, start_amount, counted_amount, should_be, said_total, gap,
                 gap_answer, stays_for_tomorrow, sure, saved_by, saved_at, rev, created_at, updated_at
          FROM shop_days
-         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day} AND state = 'saved'"
+         WHERE workspace_id = {workspace_id} AND shop_id = {shop_id} AND day = {day}"
     )
     .select_one_as()
     .await
+}
+
+/// The version whose content a record has now. That is its last version, or the older one that an Undo brought back.
+///
+/// Decided: an Undo of a fix makes a new version that says which one it brought back, because a version of a part has one
+/// new entry. The price is that the receipt of the last version is looked up before an older receipt is taken back.
+pub(super) async fn version_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+    rev: i32,
+) -> laravel::Result<i32> {
+    let brought_back: Option<Option<i32>> = db::query!(
+        "SELECT (saved.record->>'brings_back')::integer FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND r.action = 'undo' AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text AND (saved.record->>'version')::integer = {rev}"
+    )
+    .scalar()
+    .await?;
+    Ok(brought_back.flatten().unwrap_or(rev))
+}
+
+/// The receipt of what a saved day holds now.
+pub(super) async fn receipt_of(workspace_id: Uuid, day: &ShopDay) -> laravel::Result<Option<Receipt>> {
+    match receipt_that_counts(workspace_id, "shop_day", day.id, day.rev).await? {
+        Some(id) => receipts::with_id(workspace_id, id).await,
+        None => Ok(None),
+    }
+}
+
+/// The receipt that saved what a record has now.
+async fn receipt_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+    rev: i32,
+) -> laravel::Result<Option<Uuid>> {
+    let version = version_that_counts(workspace_id, record_type, record_id, rev).await?;
+    db::query!(
+        "SELECT r.id FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND r.action <> 'undo' AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text AND (saved.record->>'version')::integer = {version}"
+    )
+    .scalar()
+    .await
+}
+
+/// The receipt that an Undo of this entry takes now. None for an entry that no card wrote, and for one that is taken back
+/// or takes another one back.
+///
+/// Decided: a debt from before goes by the receipt of its day, because a day is taken back with its debts. The price is
+/// that the button on its entry takes the whole closing or fix back. A cost that an older fix changed has none, until the
+/// newer fix is taken back.
+pub(crate) async fn receipt_for_undo(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<Option<Uuid>> {
+    let record: Option<(String, Uuid)> = db::query!(
+        "SELECT CASE WHEN s.shop_day_id IS NULL THEN source.record_type ELSE 'shop_day' END,
+                COALESCE(s.shop_day_id, source.record_id)
+         FROM entry_sources source
+         JOIN journal_headers h ON h.workspace_id = source.workspace_id AND h.id = source.journal_id
+         LEFT JOIN sales s
+             ON s.workspace_id = source.workspace_id AND s.id = source.record_id AND source.record_type = 'sale'
+         WHERE source.workspace_id = {workspace_id} AND source.journal_id = {journal_id} AND NOT source.takes_back
+           AND h.reversed_by_journal_id IS NULL"
+    )
+    .select_one_as()
+    .await?;
+    let Some((record_type, record_id)) = record else {
+        return Ok(None);
+    };
+    let Some(receipt_id) = newest_receipt_that_counts(workspace_id, &record_type, record_id).await? else {
+        return Ok(None);
+    };
+    let fixed_day: Option<Uuid> = db::query!(
+        "SELECT (saved.record->>'id')::uuid FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND r.id = {receipt_id} AND r.action = 'day.fix'
+           AND saved.record->>'type' = 'shop_day'"
+    )
+    .scalar()
+    .await?;
+    let stands = match fixed_day {
+        Some(day_id) => newest_receipt_that_counts(workspace_id, "shop_day", day_id).await? == Some(receipt_id),
+        None => true,
+    };
+    Ok(stands.then_some(receipt_id))
+}
+
+/// The receipt that saved what the newest version of a record has.
+async fn newest_receipt_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+) -> laravel::Result<Option<Uuid>> {
+    let rev: Option<Option<i32>> = db::query!(
+        "SELECT MAX((saved.record->>'version')::integer) FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text"
+    )
+    .scalar()
+    .await?;
+    match rev.flatten() {
+        Some(rev) => receipt_that_counts(workspace_id, record_type, record_id, rev).await,
+        None => Ok(None),
+    }
 }
 
 /// Takes the tokens of these places, the workspace row and the token for new people, in this order.
@@ -180,28 +347,73 @@ pub(super) async fn business(workspace_id: Uuid) -> laravel::Result<(String, Str
         .ok_or_else(|| laravel::Error::msg("Workspace not found"))
 }
 
-/// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
-/// drawer except the one that the shop has now.
-pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) -> laravel::Result<ShopPlace> {
-    let place: ShopPlace = db::query!(
-        "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
+/// A place of this business, as it is now.
+#[derive(db::FromRow)]
+struct FoundPlace {
+    account_id: Uuid,
+    name: String,
+    account_kind: String,
+    shop_id: Option<Uuid>,
+    is_active: bool,
+    has_the_currency: bool,
+}
+
+/// A place of this business in its currency, and whether it is active.
+async fn find_place(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<(ShopPlace, bool)> {
+    let found: FoundPlace = db::query!(
+        "SELECT p.account_id, p.name, p.account_kind, p.shop_id, p.is_active,
+                p.currency_code = w.functional_currency AS has_the_currency
          FROM financial_accounts p
          JOIN workspaces w ON w.id = p.workspace_id
-         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id} AND p.is_active
-           AND p.currency_code = w.functional_currency"
+         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id}"
     )
     .select_one_as()
     .await?
-    .ok_or_else(|| {
-        laravel::Error::msg("This place of money is not in this business, is closed, or holds another currency.")
-    })?;
-    if place.shop_id.is_some_and(|shop_id| shop_id != shop.id) {
+    .ok_or_else(|| laravel::Error::msg("This place of money is not in this business."))?;
+    if !found.has_the_currency {
+        return Err(laravel::Error::msg(format!(
+            "{} holds another currency than this business. Choose another place.",
+            found.name
+        )));
+    }
+    let place = ShopPlace {
+        id: place_id,
+        account_id: found.account_id,
+        name: found.name,
+        account_kind: found.account_kind,
+        shop_id: found.shop_id,
+    };
+    Ok((place, found.is_active))
+}
+
+/// A place that a saved day has already. It stays valid when it is not active any more, or is no drawer of the shop now.
+pub(super) async fn place_as_saved(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<ShopPlace> {
+    let (place, _) = find_place(workspace_id, place_id).await?;
+    Ok(place)
+}
+
+/// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
+/// drawer except the one that the shop has now.
+pub(super) async fn place_of(
+    workspace_id: Uuid,
+    shop_id: Uuid,
+    drawer_id: Option<Uuid>,
+    place_id: Uuid,
+) -> laravel::Result<ShopPlace> {
+    let (place, is_active) = find_place(workspace_id, place_id).await?;
+    if !is_active {
+        return Err(laravel::Error::msg(format!(
+            "{} is not active. Activate it first, or choose another place.",
+            place.name
+        )));
+    }
+    if place.shop_id.is_some_and(|of_shop| of_shop != shop_id) {
         return Err(laravel::Error::msg(format!(
             "{} is the drawer of another shop.",
             place.name
         )));
     }
-    if place.shop_id.is_some() && shop.drawer_place_id != Some(place.id) {
+    if place.shop_id.is_some() && drawer_id != Some(place.id) {
         return Err(laravel::Error::msg(format!(
             "{} is not the drawer of this shop now.",
             place.name
@@ -266,6 +478,19 @@ impl People {
         Ok(Self { all: all.collect() })
     }
 
+    /// Adds people of a saved day who are not active any more, so that the rest of that day can be fixed.
+    pub fn know(&mut self, people: &[(Uuid, String)]) {
+        for (id, name) in people {
+            if self.all.iter().all(|person| person.id != *id) {
+                self.all.push(Person {
+                    id: *id,
+                    name: name.clone(),
+                    is_new: false,
+                });
+            }
+        }
+    }
+
     /// Decided: a typed name is the person whose name looks the same, by the rule of the door for names, and else a new
     /// person. When two people have it, it is refused. The price is that a second Tess needs another name.
     pub fn find(&mut self, who: &Who) -> laravel::Result<Person> {
@@ -317,7 +542,8 @@ impl People {
             let (id, name) = (person.id, &person.name);
             db::query!(
                 "INSERT INTO parties (id, workspace_id, name, party_type)
-                 VALUES ({id}, {workspace_id}, {name}, 'other')"
+                 VALUES ({id}, {workspace_id}, {name}, 'other')
+                 ON CONFLICT (id) DO NOTHING"
             )
             .insert()
             .await?;
@@ -434,6 +660,25 @@ pub(super) async fn assert_nobody_paid_too_much(
     Ok(())
 }
 
+/// The account of a place of money, and whether it is active.
+async fn account_of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<(CostAccount, bool)> {
+    let account_id = place.account_id;
+    let account: Option<(Uuid, String, String, bool)> = db::query!(
+        "SELECT id, account_number, name, is_active FROM accounts
+         WHERE workspace_id = {workspace_id} AND id = {account_id}"
+    )
+    .select_one_as()
+    .await?;
+    let (id, account_number, name, is_active) =
+        account.ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+    let account = CostAccount {
+        id,
+        account_number,
+        name,
+    };
+    Ok((account, is_active))
+}
+
 /// The account of a line.
 pub(super) enum LineAccount {
     Known(CostAccount),
@@ -477,26 +722,20 @@ impl LineAccount {
     }
 
     pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
-        let account_id = place.account_id;
-        let account: Option<(Uuid, String, String, bool)> = db::query!(
-            "SELECT id, account_number, name, is_active FROM accounts
-             WHERE workspace_id = {workspace_id} AND id = {account_id}"
-        )
-        .select_one_as()
-        .await?;
-        let (id, account_number, name, is_active) =
-            account.ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+        let (account, is_active) = account_of_place(workspace_id, place).await?;
         if !is_active {
             return Err(laravel::Error::msg(format!(
-                "The account '{account_number} {name}' of {} is not active. Activate it first.",
-                place.name
+                "The account '{} {}' of {} is not active. Activate it first.",
+                account.account_number, account.name, place.name
             )));
         }
-        Ok(Self::Known(CostAccount {
-            id,
-            account_number,
-            name,
-        }))
+        Ok(Self::Known(account))
+    }
+
+    /// The account of a place that a saved day has already, also when it is not active any more.
+    pub async fn of_place_as_saved(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
+        let (account, _) = account_of_place(workspace_id, place).await?;
+        Ok(Self::Known(account))
     }
 
     pub fn name(&self) -> &str {

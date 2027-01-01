@@ -552,6 +552,23 @@ async fn an_undo_waits_for_the_closing_of_the_month_and_is_asked(_app: Applicati
     .await
 }
 
+/// Waits until this many connections wait for a lock.
+async fn once_waiting(count: i64) -> laravel::Result<()> {
+    for _ in 0..1500 {
+        let waiting: Option<i64> = db::query!(
+            "SELECT COUNT(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        .scalar()
+        .await?;
+        if waiting == Some(count) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Ok(())
+}
+
 /// Two saves in the evening of January 18: the second one starts when the first one has done all but its receipt.
 async fn one_after_the_other(
     jen: &Business,
@@ -561,18 +578,7 @@ async fn one_after_the_other(
 ) -> laravel::Result<(Value, Value)> {
     third.batch(HOLD_RECEIPTS).await?;
     let second = async {
-        for _ in 0..1500 {
-            let waiting: Option<i64> = db::query!(
-                "SELECT COUNT(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            )
-            .scalar()
-            .await?;
-            if waiting == Some(1) {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        once_waiting(1).await?;
         Ok::<_, laravel::Error>(jen.knock(&jen.owner, second).await.json())
     };
     let (first, second, released) = tokio::join!(
@@ -604,9 +610,9 @@ async fn close_again(jen: &Business, mut closing: Value, asked: &Value) -> larav
     jen.balance("40100").await
 }
 
-const DAY_IS_SAVED: &str = "This day is saved. Take the day back, add the cost, and close it again.";
+const DAY_IS_SAVED: &str = "This day is saved. Fix the day to add this cost.";
 const DAYS_ARE_SAVED: &str = "Days are saved with these numbers. Take the days back first, last one first.";
-const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Take the day back first.";
+const COST_IS_COUNTED: &str = "This cost is counted in a saved day. Fix the day to change it.";
 
 /// A change of the currency holds the places and then takes the row of the business, so nobody may hold that row before
 /// the places.
@@ -766,6 +772,151 @@ async fn first_numbers_and_closing_at_the_same_moment(_app: Application) -> lara
                 );
                 assert_eq!(jen.balance("40100").await?, Decimal::from(-3_760));
             }
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// The body of a fix of January 18, as somebody saw it.
+async fn seen_fix(jen: &Business, key: &str, shop_id: Uuid, changes: Value) -> Value {
+    let fix = with(json!({ "shop": shop_id, "day": "2027-01-18" }), changes);
+    jen.seen("day.fix", key, fix).await
+}
+
+#[laravel::test]
+async fn two_fixes_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let evening = evening_without_ice(&jen, shop_id).await?;
+        jen.done("day.close", "day-key-1", evening, json!({})).await?;
+        let one = seen_fix(&jen, "fix-key-1", shop_id, json!({ "i_took": "400" })).await;
+        let other = seen_fix(&jen, "fix-key-2", shop_id, json!({ "drawer_now": "3,370" })).await;
+        let (saved, asked) = one_after_the_other(&jen, &mut third, one, other.clone()).await?;
+        assert_eq!(saved["answer"], "done", "{saved}");
+        // The second one sees the first fix, and both count.
+        assert_eq!(close_again(&jen, other, &asked).await?, Decimal::from(-3_960));
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test]
+async fn a_fix_and_an_undo_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for undo_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+            let taken_back = jen
+                .seen("undo", &day, undo_body(&day, json!({}))["blanks"].clone())
+                .await;
+            let fix = seen_fix(&jen, "fix-key-1", shop_id, json!({ "i_took": "400" })).await;
+            let (first, second, why, sold) = if undo_is_first {
+                let why = "This day is not saved yet, so there is nothing to fix.";
+                (taken_back, fix, why, 0)
+            } else {
+                let why = "Something newer changed this day. Take that back first.";
+                (fix, taken_back, why, -3_860)
+            };
+            let (saved, refused) = one_after_the_other(&jen, &mut third, first, second).await?;
+            assert_eq!(saved["answer"], "done", "{saved}");
+            assert_eq!((&refused["answer"], &refused["why"]), (&json!("refused"), &json!(why)));
+            assert_eq!(jen.balance("40100").await?, Decimal::from(sold));
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// A day with money is no rest day, so the one who is first decides what the other one is told.
+#[laravel::test]
+async fn a_rest_day_and_a_cost_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for cost_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let start = jen.start_of_the_carinderia(shop_id).await?;
+            jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+            // The box pays it, so that the two share only the row of the day.
+            let box_at_home = json!({ "paid_from": jen.place("10110").await? });
+            let ice = with(jen.ice(shop_id).await?, box_at_home);
+            let ice = jen.seen("cost.save", "ice-key-1", ice).await;
+            let monday = json!({ "shop": shop_id, "day": "2027-01-18", "how_often": "once" });
+            let rest = jen.seen("day.rest", "rest-key-1", monday).await;
+            if cost_is_first {
+                let (saved, refused) = one_after_the_other(&jen, &mut third, ice, rest).await?;
+                assert_eq!(saved["answer"], "done", "{saved}");
+                let why = "Ice 90 is saved for 2027-01-18, so it is not a rest day.";
+                assert_eq!((&refused["answer"], &refused["why"]), (&json!("refused"), &json!(why)));
+            } else {
+                // The cost comes second and makes it an open day again.
+                let (rested, saved) = one_after_the_other(&jen, &mut third, rest, ice).await?;
+                assert_eq!((&rested["answer"], &saved["answer"]), (&json!("done"), &json!("done")));
+            }
+            let state: Option<String> = db::query!("SELECT state FROM shop_days WHERE shop_id = {shop_id}")
+                .scalar()
+                .await?;
+            assert_eq!(state.as_deref(), Some("open"), "{cost_is_first}");
+            assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// A reader is held after the row of the day and before its receipt. The change is saved in between.
+#[laravel::test]
+async fn a_day_that_changes_while_it_is_read_is_shown_in_one_version(_app: Application) -> laravel::Result<()> {
+    for is_undo in [false, true] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let evening = evening_without_ice(&jen, shop_id).await?;
+            let day = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+            let change = if is_undo {
+                jen.seen("undo", &day, undo_body(&day, json!({}))["blanks"].clone())
+                    .await
+            } else {
+                let changes = json!({ "drawer_now": "3,370", "wallet_in": jen.places(&[("10120", "800")]).await? });
+                seen_fix(&jen, "fix-key-1", shop_id, changes).await
+            };
+            let show = async || {
+                let body = json!({
+                    "action": "day.show", "version": 1, "repeat_key": "show-key-1", "save": false,
+                    "blanks": { "shop": shop_id, "day": "2027-01-18" },
+                });
+                jen.knock(&jen.owner, body).await.json()
+            };
+            let before = show().await;
+            third.batch(HOLD_RECEIPTS).await?;
+            // It waits behind the change, and the reader waits behind it.
+            let barrier = async {
+                once_waiting(1).await?;
+                let mut fourth = db::begin().await?;
+                fourth
+                    .scope(async |_| {
+                        db::query!("LOCK TABLE action_receipts IN ACCESS EXCLUSIVE MODE")
+                            .statement()
+                            .await
+                    })
+                    .await?;
+                fourth.commit().await
+            };
+            let reader = async {
+                once_waiting(2).await?;
+                Ok::<_, laravel::Error>(show().await)
+            };
+            let (changed, freed, shown, released) = tokio::join!(
+                jen.knock(&jen.owner, change),
+                barrier,
+                reader,
+                finish_once_waited_for(&mut third, 3, "")
+            );
+            released?;
+            freed?;
+            assert_eq!(changed.json()["answer"], "done");
+            let (shown, after) = (shown?, show().await);
+            assert_ne!(before, after);
+            assert!(shown == before || shown == after, "{shown}\n{before}\n{after}");
+            assert_eq!(after["state"], if is_undo { "open" } else { "saved" });
             Ok(())
         })
         .await?;

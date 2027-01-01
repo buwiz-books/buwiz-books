@@ -595,7 +595,7 @@ What a card does when something around it changes. Each row has its test in `act
 | src/actions/day_sum.rs | new | The sum, and the parts for the journal: sales, costs, owner, old_debts, other_in, to_box. It names roles such as "drawer", not account numbers. |
 | src/actions/start_numbers.rs | new | First day, amount in each place, who owes you, what you owe. An empty line is "not known yet", never 0. An old bill is a row in costs with the account Owner's Capital and came_from 'start': it is owed, but it never counts as a cost. |
 | src/actions/day_close.rs | new | Finds the morning number, the costs of the day and the open days before. Writes the rows. Copies the income account and its tax labels into the sale. With save true it first makes the row of the day (ON CONFLICT DO NOTHING), then locks it (FOR UPDATE), then reads the state again. If the day is saved already, it answers with the saved day. A look makes no row. |
-| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | When a cost is paid from the drawer of a shop, both take the row of that shop day right after the key token, in the same way as day.close. If the day is saved, the answer is refused and nothing is written. cost.save says: "This day is saved. Take the day back, add the cost, and close it again." Undo says: "This cost is counted in a saved day. Take the day back first." From 9 on, both point to "Fix the day". A cost from the bank, GCash or the box is saved as before, because it is not in the count of the drawer. |
+| src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | When a cost is paid from the drawer of a shop, both take the row of that shop day right after the key token, in the same way as day.close. If the day is saved, the answer is refused and nothing is written. cost.save says: "This day is saved. Fix the day to add this cost." Undo says: "This cost is counted in a saved day. Fix the day to change it." Both answers name the shop and the day for the button "Fix the day" (9). A cost from the bank, GCash or the box is saved as before, because it is not in the count of the drawer. |
 | src/actions/mod.rs | made in 3 | Two more actions. |
 | src/models/day.rs | made in 4b | ShopDay and Sale. |
 | src/lock_order.rs | exists | The shop day row stands after the key token and before level 2. |
@@ -651,8 +651,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | Rule | What comes | The answer |
 |---|---|---|
 | A. The first numbers are open only while no day of the shop is saved | a first save, a change of any line, or their Undo | "Days are saved with these numbers. Take the days back first, last one first." A wrong first number that is found later is corrected by taking the days back, or by a journal entry of the bookkeeper |
-| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Take the day back, add the cost, and close it again." |
-| B | its Undo | "This cost is counted in a saved day. Take the day back first." |
+| B. A cost paid from a shop's drawer, and its Undo, is refused when that shop has a saved day on or after the cost's day that counted the drawer | a cost from the drawer on a saved day | "This day is saved. Fix the day to add this cost." The answer has `fix_day` with the shop and the day |
+| B | its Undo | "This cost is counted in a saved day. Fix the day to change it." The same `fix_day` |
 | B | such a cost, or its Undo, on an open day with a saved day after it | "A later day is saved. Take the days back first." |
 | B | such a cost, or its Undo, when the shop had no drawer on those saved days, so they have no count of it | done |
 | B | a cost from the box, GCash or the bank, or its Undo | done, as before |
@@ -809,6 +809,121 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 
 **Routes.** GET /w/{slug}/today takes shop and day. No other route.
 
+**What day.fix takes**
+
+shop, day, and only what changes. An empty blank stays as it was saved.
+
+| Blank | What it means |
+|---|---|
+| drawer_now, i_took, said_total, stays_for_tomorrow | the new number |
+| sale_after, is_inside | a sale for the drawer that came after the count. Inside the total already: nothing changes. Not inside: it is added to the drawer, to what stays and to the total that was said. Not together with a new number for these |
+| wallet_in | the new number of a place. The other places stay |
+| paid_out, not_paid, old_debts_paid, money_in_no_sale | with `line`, the ID that day.show gives: only the filled blanks change, and the amount 0 takes the line out. Without `line`: a new line |
+
+The morning number is not in it. A wrong morning takes the days back, by rules A and I of 8.
+
+**What day.fix answers.** Every answer except done writes nothing. The first row that fits counts.
+
+| What is there | The answer |
+|---|---|
+| The day is not saved | refused: "This day is not saved yet, so there is nothing to fix." |
+| A new cost has the words and the amount of a saved cost of that day | "Is this another one?" |
+| The day changes while its card is made | refused: "Someone is changing this day. Load it again." |
+| A line that the saved day does not have any more | refused: "This line is not in the saved day any more. Look at the day again." |
+| A cost that the drawer paid before the closing gets another place | refused: take it out here, and save it again from the other place |
+| What a closing refuses or asks about the evening | the same answer. A gap and an old debt that did not change are not asked again |
+| The fix names a place or an account that the day does not have yet, and it is not active | refused, with its name, at the look already: "Cash in Bank is not active. Activate it first, or choose another place." |
+| An old debt that was paid gets another amount, and this day wrote the debt from before | done. The debt from before gets the new amount too, without a question. What the person owes from other days stays as it is |
+| The same, and this day wrote no debt from before | as in a closing: compared with what the person owes. When they paid all of it already, the answer is "Romy owes 150 and can not pay 200. The rest is a sale of today." |
+| Rule 2. Nothing is different | refused, without any question and also in closed books: "Nothing is different. The day stays as it is saved." with the receipt of the day |
+| Rule 1, which is rule B of 8 for a fix. The change moves the drawer of the shop: its lines paid from or into the drawer, its count and what stays do not add up to zero. And a later day that counted the drawer is saved. Also on a day that did not count it, such as ice from the drawer | refused: "This changes what stays in the drawer, and later days are saved. Take the later days back first, the last one first: 2027-01-19." When one of them is in the closed books: "Open them first, then take the later days back" |
+| Rule 1. Anything else changes, and later days are saved | done |
+| A person would have paid more than they owe on a later day | refused: that payment goes first |
+| Rule 4. The entries that change are in closed books | "Write this today?" Yes: the take-back and the new entry are dated today, with the day as their tax day |
+| Anything else | done. Rule 3: one receipt. The card shows the day as it was and as it will be, and the entries that are taken back and posted. Only the parts that change are posted again |
+
+**What a saved day holds stays valid.** For a fix and for the Undo of a fix.
+
+| What is not active any more, or has changed | The answer |
+|---|---|
+| A person, a place or an account that any row of the saved day has already: a cost of the closing or from before it, not paid, an old debt that was paid, money in that is no sale, what the owner took, the sales, what went to the box, the gap, a debt from before, a typed morning | done, for a fix of that row. Its person and its place stay valid for a second line too. One list in the code names every kind of row. A cost keeps its account while its words stay |
+| The account of a line that the fix adds, when the day holds another account of the same name or kind that is not active any more | the account that cost.save gives the same words today, or that a closing gives the same line. An account that is not active is only for a line that stands |
+| The mapping of an account, such as what people owe us, points at another one by now | a line that stands, also a changed one: the account the day had. A line the fix adds: the account of today, as in a closing |
+| Two lines of one person with the same amount, such as a deposit of 200 and 200 borrowed | each keeps its own account. A line is found by its own row: the receipt of the day names the account of each row |
+| A day whose receipt does not name these accounts yet | a fix takes the accounts of today |
+| A place or an account that only the fix names, also when only the first numbers of the shop name it | refused, with its name |
+| A place that holds another currency by now | refused, with its name |
+
+**The card is true.** What the save checks, the look checks too: the accounts, the places, the first days, the later days and the bank matches. So a look that says "ready" is followed by a save that is done, when nothing changed in between.
+
+| What the save posts | What the card shows |
+|---|---|
+| A line | the name of its account, its side, its amount, its day and its tax day |
+| Two lines for two accounts that the save makes, such as a deposit of 200 and 500 borrowed, also from one person | two lines, each under its own name |
+| A part of the day that the fix does not name, except the sales, which follow every change | nothing. Each of its accounts holds what it held before |
+
+**What a fix writes.** The rows of the evening become replaced, and the new ones point to them. A cost with a receipt of its own, and the row of the day, stay one row with the next version. A debt from before that did not change keeps its row.
+
+**Undo of a fix**
+
+| What is there | The answer |
+|---|---|
+| The fix is the newest change of its day | done. The rows, the numbers and the entries of the day before the fix count again, in a new version of the day |
+| An entry that comes back | it has the words of the entry it was, such as "The day of The Carinderia". "The fix of …" is only the title of the card |
+| The Undo button on the page of an entry | it takes the receipt that stands for the entry now: the newest fix, or else the closing, and never the receipt of an Undo. An entry that is taken back, or takes another one back, has no button. Neither has a cost that an older fix changed, while a newer fix stands |
+| A part that the fix changed, added or took out | every entry of the Undo is on the day on which the fix wrote that part, with the day of the shop as its tax day |
+| A newer fix is there. The Undo of a closing that a fix changed is refused in the same way | refused: "Something newer changed this day. Take that back first." |
+| An old cost that a fix changed | refused: "Something newer changed this cost. Take that back first." After the Undo of the fix it can be taken back again |
+| It moves the drawer, and a later day that counted the drawer is saved | refused, as in rule 1 |
+| A money line that comes back is before the first day of its place, by rule C of 8 | refused: "This is before the first day of GCash, 2027-01-20. Fix the day instead, or change the first numbers of GCash to 2027-01-18 or earlier." |
+| A place, an account or a person of the day before the fix is not active any more | done |
+| The entries of the fix are in closed books | "Write this today?" The day stays saved, so it is not refused like the Undo of a closing. A fix that was written in the open month is taken back there without a question, with the same tax day |
+
+**What day.rest answers** (shop, day, how_often: once or every_week)
+
+| What is there | The answer |
+|---|---|
+| every_week, from somebody who is not the owner | 403, at the look already, with the words that shop.save answers. once is for everyone who may book |
+| The day is saved | refused: "2027-01-18 is saved, so it is not a rest day." with the receipt of the day |
+| Rule 5. Money of the shop on that day | refused, and it names it: "Ice 90 is saved for 2027-01-18, so it is not a rest day." A first number is a count, and not money of the day |
+| The day is after today, before the year 2000 or before the first day of the shop | refused |
+| every_week on the only open weekday of the shop | refused: "A shop is open on at least one day of the week." |
+| It is a rest day already, and nothing else changes | refused: "2027-01-18 is a rest day already." |
+| once | done. The day is a rest day. 0 entries, also in closed books |
+| every_week | done. The same, and the weekday leaves the open days of the shop. The price: earlier days of that weekday are not missing any more either. The owner puts the weekday back with the open days in shop.save |
+| Its Undo | refused. A closing wins over a rest day, and a cost makes it an open day again |
+
+missing_days(shop, from, to) gives the days on which the shop is open and that are neither saved nor a rest day. It never gives a day before the first day of the shop. The closing uses it for the open days before.
+
+**What day.show answers** (shop, day). Rule 6: it only reads, also with save true. Every member may ask, also a viewer.
+
+| The day | The answer |
+|---|---|
+| saved | sold, paid out, what each place got, debts, the drawer, what stays, the gap, and the ID of each line for day.fix. Costs of other places are in other_costs |
+| open | the costs so far. No number of the drawer and nothing that it should have, so that the person counts first |
+| a rest day, or a weekday on which the shop is closed and that has no cost | "rest" |
+
+One answer is one version of the day. The row of the day is read before the rest and again after it, and when it changed, everything is read again.
+
+| What happens while the day is read | The answer |
+|---|---|
+| A fix, a closing or an Undo is saved | the day as it is after it. A day that was taken back is an open day |
+| The day changes three times in a row | refused: "Someone is changing this day. Load it again." |
+
+No answer names a profit.
+
+**Two people at the same moment**
+
+| Who is first | The other one |
+|---|---|
+| A fix | a second fix is asked to look again, and then both count |
+| A fix | an Undo of the closing is refused: something newer changed the day |
+| An Undo of the closing | a fix is refused: the day is not saved |
+| A cost, or a closing | a rest day is refused |
+| A rest day | a cost is saved, and makes it an open day again |
+
+All of them take the row of the shop day first, and then the row of the shop, as in 8. A cost from any place takes the row of its day from now on, so that a rest day sees it.
+
 **What the page says after Save.** "Saved at 8:41 pm." Sold 3,850. Undo. "Leave 2,700 in the drawer. Put 570 in the box at home." "One invoice for all small sales of today: 3,850."
 
 **Tests**
@@ -824,6 +939,20 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.
 - `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
 - `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The take-back of 3,850 and the new entry of 3,950 have entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
+- `what_a_saved_day_holds_stays_valid`: every place, account and mapping of the day is set inactive or moved. Three fixes and their Undo are done, and only the old accounts move. `what_a_fix_names_first_has_to_be_active`.
+- `every_row_of_a_saved_day_stays_valid`: for each kind of row, its person and place are set inactive, and a second line like it is done. Then its account is set inactive too, and a fix of the row is done.
+- `an_added_cost_gets_the_account_of_cost_save`: Water, Light bill, Rent and Charcoal, on a day that holds inactive accounts of the same names.
+- `an_entry_that_comes_back_has_its_words`: after the Undo the entries read "The day of The Carinderia" and "Romy owed this from before". Every Undo of a fix in these tests is checked for the words, accounts and amounts of all entries.
+- `the_entry_page_gives_the_receipt_that_stands`: the closing, then the fix, and after each Undo the one before. `the_page_of_an_earlier_cost_gives_the_receipt_that_stands` walks the same for a cost with a receipt of its own.
+- `a_fix_never_moves_a_drawer_under_a_later_day`: January 15 did not count the drawer, and January 16 began with 1,000. Ice 90 from the drawer on January 15 is refused, and from GCash it is done. The Undo of such a fix is under the same rule.
+- `a_day_that_changes_while_it_is_read_is_shown_in_one_version`: with a fix, and with the Undo of the closing. `a_day_is_read_again_while_it_changes`: three times at most.
+- `two_equal_lines_of_one_person_keep_their_accounts`. `an_added_line_takes_the_account_of_today`: 200 that the owner put in goes to the new account, and 100 that becomes 150 stays in the old one.
+- `an_undo_of_a_fix_keeps_the_first_day_of_a_place`: and both steps that the answer names work. `an_undo_of_a_fix_looks_at_the_currency_of_a_place`.
+- `the_card_shows_every_line_under_its_own_account`. Every look in these tests that is ready is followed by a save that is done and posts what the card showed, account by account.
+- `an_undo_of_a_fix_writes_where_the_fix_wrote`: six kinds of a fix of December 31, in open and in closed books, with an Undo in January, in February, and after January is closed. What was taken out on January 18 comes back on January 18, and February has nothing.
+- `a_debt_from_before_stays_in_step_with_its_payment`: 150 becomes 90, 120, 0 and 200, with and without a debt that the day wrote, and with and without 100 from another day.
+- `a_shop_without_a_drawer_is_fixed_too`: 5,000 becomes 5,500.
+- `only_the_owner_closes_a_weekday`: an admin and an accountant get 403 for every week, and done for once. `a_rest_day_and_a_cost_at_the_same_moment`.
 - `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.
 - `a_business_in_another_country_has_no_invoice_line`.
 - `one_day_never_says_profit`.
