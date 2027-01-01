@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, assert_every_typing, cut, lists, readings};
+use words::{answer, assert_every_typing, assert_pesos_hide_nothing, cut, lists, readings};
 
 fn amount(text: &str) -> Decimal {
     text.parse().expect("an amount")
@@ -19,6 +19,7 @@ fn assert_read(rows: &[(&str, &[&str])]) {
     for (text, expected) in rows {
         assert_eq!(readings(text), *expected, "{text}");
         assert_every_typing(text, &lists(), &answer("day.close", &json!([])));
+        assert_pesos_hide_nothing(text, &lists());
         assert_whole(text, &cut(text));
     }
 }
@@ -523,6 +524,53 @@ fn times_and_dates_in_every_common_form() {
 }
 
 #[test]
+fn a_money_word_always_has_a_number() {
+    assert_read(&[
+        ("limangraan pesos", &["ask"]),
+        ("Yelo twenny pesos, sabon 250", &["ask", "250"]),
+        ("Yelo twenny P", &["ask"]),
+        ("Yelo ilang piso", &["ask"]),
+        ("isang libo limangraan pesos", &["ask"]),
+        ("disi pesos", &["ask"]),
+        ("Yelo Php, sabon 250", &["ask", "250"]),
+        ("Yelo ₱ daw", &["ask"]),
+    ]);
+}
+
+#[test]
+fn a_number_with_a_money_word_is_money() {
+    assert_read(&[
+        ("mesa 50 pesos 300 upuan", &["50", "300"]),
+        ("#50 pesos 300", &["ask", "300"]),
+        ("Table 80 pesos 500 chair", &["80", "500"]),
+        ("table no. 5 pesos 300", &["5", "300"]),
+        ("alas 8 pesos 500", &["8", "500"]),
+        ("Enero 8 pesos 500", &["8", "500"]),
+        ("20 pesos sasakyan", &["20"]),
+        ("mesa 5 ₱300", &["label", "300"]),
+        ("mesa 5 P 300", &["label", "300"]),
+        ("mesa ₱50 300 upuan", &["ask"]),
+        ("five grand pesos", &["5000"]),
+        ("tig-isa pesos", &["ask"]),
+    ]);
+}
+
+#[test]
+fn a_part_of_a_number_word_is_never_left_out() {
+    assert_read(&[
+        ("disi otso", &["ask"]),
+        ("disi grand", &["ask"]),
+        ("ika2027 Feb.", &["ask"]),
+        ("yelo disi otso", &["ask"]),
+        ("dieci ocho", &["ask"]),
+        ("labing walo", &["ask"]),
+        ("six teen", &["ask"]),
+        ("disi-otso", &["18"]),
+        ("Yelo disi 90", &["90"]),
+    ]);
+}
+
+#[test]
 fn a_date_is_sure_only_in_a_whole_form() {
     assert_read(&[
         ("noong January 18", &["date"]),
@@ -538,6 +586,12 @@ fn a_date_is_sure_only_in_a_whole_form() {
         ("Kaha Dec. 24", &["ask"]),
         ("18 Dec. Kaha 500", &["date", "500"]),
         ("Mar. 18, 2027", &["date", "date"]),
+        ("Jul. 18", &["date"]),
+        ("Jun. 18, 2027", &["date", "date"]),
+        ("Jun. 18", &["ask"]),
+        ("Noong Hul. 18 ₱500", &["date", "500"]),
+        ("3 set", &["ask"]),
+        ("Septyembre 20", &["date"]),
         // A point after a whole month ends the sentence.
         ("Bayad ng July. 20 sasakyan", &["count"]),
         ("Sweldo ni August 20", &["20"]),

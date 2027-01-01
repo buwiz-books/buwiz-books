@@ -14,7 +14,6 @@ pub enum Hint {
     StillOwed,
 }
 
-/// What a form says about its numbers.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Says {
     Way(Hint),
@@ -37,8 +36,8 @@ pub enum Says {
 ///
 /// "(na)" can be left out, and "si/sina" is one of the two. N is a number with or without a money mark. PERSON is a name:
 /// a person of the short list, one word, or words that all begin with a capital. LISTED is a person of the short list.
-/// LABEL is one word or more, and THING is one word that is no place for money. In the forms of a count
-/// it is no name.
+/// LABEL is one word or more, and THING is one word that is no place for money. In the forms of a count it is no
+/// name.
 ///
 /// In the forms of a count, COUNT is a number below 100 without a money mark. COUNTED is a thing that is counted and can
 /// not name a cost, MEASURE is such as "kilo", and ANY is each word that is counted. TIMES is "@", "*", "x", "times" or
@@ -129,7 +128,6 @@ pub const FORMS: &[(&str, Says)] = &[
 /// The longest label and the longest name. A longer one is in no form.
 const LONGEST: usize = 6;
 
-/// Which part of a date a number can be.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum DatePart {
     Day,
@@ -255,7 +253,6 @@ pub(super) fn matching(items: &[Item], known: &Known) -> Option<Match> {
     })
 }
 
-/// The form of a clause with a count.
 pub(super) fn matching_a_count(items: &[Item]) -> Option<Match> {
     longest(items, &Known::default(), |says| {
         matches!(says, Says::Count | Says::CountThenAmount)

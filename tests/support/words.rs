@@ -27,7 +27,6 @@ pub fn lists() -> Lists {
     }
 }
 
-/// Things that the tests count.
 const COUNTED: [&str; 16] = [
     "sasakyan", "cars", "washer", "washers", "helper", "helpers", "tao", "orders", "motor", "tray", "sako", "kilo",
     "dosena", "pcs", "araw", "piraso",
@@ -41,12 +40,28 @@ fn is_counted(piece: Option<&&PieceKind>) -> bool {
     matches!(piece, Some(PieceKind::Word(word)) if COUNTED.contains(&plainly(word.shown()).as_str()))
 }
 
+/// The point after "Mr." ends no clause.
+fn is_after_a_short_form(pieces: &[&PieceKind], at: usize) -> bool {
+    let short = [
+        "mr", "mrs", "ms", "dr", "gng", "g", "bb", "st", "sta", "sto", "no", "blk", "brgy",
+    ];
+    let before = at.checked_sub(1).map(|before| pieces[before]);
+    matches!(pieces[at], PieceKind::Mark('.'))
+        && matches!(before, Some(PieceKind::Word(word)) if short.contains(&plainly(word.shown()).as_str()))
+}
+
 /// A count in digits stands alone in its clause with its thing, or before an amount, and it is the only one. No clause
 /// begins with an amount that has a name.
 pub fn assert_counts_hide_nothing(cut: &Cut) {
-    let pieces: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
+    let all: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
+    let pieces = all
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !is_after_a_short_form(&all, *at));
+    let pieces: Vec<&PieceKind> = pieces.map(|(_, piece)| *piece).collect();
     let is_plain = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if plainly(number.shown()).chars().all(|sign| sign.is_ascii_digit() || sign == '.'));
     let is_sure = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.reading == Reading::NotMoney(NotMoney::Count));
+    let is_no_amount = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if matches!(number.reading, Reading::NotMoney(_)));
     if !pieces.iter().any(|piece| is_plain(piece) && is_sure(piece)) {
         return;
     }
@@ -70,7 +85,7 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
             assert!(others || rest.iter().skip(1).all(is_small), "{text:#?}");
         }
         let named_amount = matches!(clause, [first, PieceKind::Word(next), ..] if is_plain(first)
-            && !is_sure(first) && !is_counted(clause.get(1))
+            && !is_no_amount(first) && !is_counted(clause.get(1))
             && !["each", "apiece", "per", "kada", "bawat", "x", "times", "na"].contains(&plainly(next.shown()).as_str()));
         assert!(!named_amount, "{text:#?}");
     }
@@ -81,8 +96,9 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
 /// before it, it is only sure at the start of a line.
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
     let sure = "january|february|march|july|august|september|october|november|december|feb|apr|jul|aug|sep|sept|oct|nov|dec|\
-                enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre";
-    let any = format!("{sure}|jan|mar|april|may|mayo|june|jun");
+                enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|septyembre|oktubre|nobyembre|disyembre|\
+                ene|peb|abr|hun|hul|okt|nob";
+    let any = format!("{sure}|jan|mar|april|may|mayo|june|jun|ago|set|dis");
     let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?P<year>(?: ,)? 20[23]\d)");
     // "n" is a number that is no date, and "₱n" one that has its money mark in itself.
     let mark = r"(?: (?:₱|p|php|piso|pesos?)(?: \.)?)";
@@ -318,7 +334,6 @@ pub fn assert_the_same_or_asked((how, typing): Typing, text: &str, lists: &Lists
     }
 }
 
-/// Every typing of a text.
 pub fn assert_every_typing(text: &str, lists: &Lists, answer: &Answer) {
     let the_same = [IN_FULL_WIDTH, WITH_UNSEEN_SIGNS];
     let spaces = WITH_OTHER_SPACES.into_iter().chain(WITH_A_SPACE_AFTER_IT);
@@ -327,6 +342,35 @@ pub fn assert_every_typing(text: &str, lists: &Lists, answer: &Answer) {
     }
     for typing in [WITH_A_FULL_STOP, IN_CAPITALS] {
         assert_the_same_or_asked(typing, text, lists, answer);
+    }
+}
+
+/// With "pesos" after any of its numbers, a text has all its numbers, and that one is money or it is asked.
+pub fn assert_pesos_hide_nothing(text: &str, lists: &Lists) {
+    let plain = cut_with(text, lists);
+    let shown = |cut: &Cut| {
+        cut.numbers()
+            .map(|number| number.shown().to_string())
+            .collect::<Vec<_>>()
+    };
+    let numbers = plain
+        .pieces
+        .iter()
+        .filter(|piece| matches!(piece.kind, PieceKind::Number(_)));
+    for (position, piece) in numbers.enumerate() {
+        let (before, after) = text.split_at(piece.at.end);
+        let typed = format!("{before} pesos {after}");
+        let other = cut_with(&typed, lists);
+        assert!(other.numbers().count() >= plain.numbers().count(), "{typed:?}");
+        let all = shown(&other).join(" ");
+        let is_kept = |number: &String| number.split_whitespace().all(|word| all.contains(word));
+        assert!(shown(&plain).iter().all(is_kept), "{typed:?} {all:?}");
+        let number = other.numbers().nth(position).expect("the same number");
+        let is_money = match number.reading {
+            Reading::One(_) | Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => true,
+            Reading::NotMoney(_) | Reading::Weak(_) => false,
+        };
+        assert!(is_money, "{typed:?} {:?}", number.reading);
     }
 }
 

@@ -216,6 +216,6 @@ git commit -qm postgres-client
 client=$(git rev-parse HEAD)
 
 # These are the PostgreSQL commands of the backup test...
-assert_selection rust "$settings" "$client" '' true true
+assert_selection rust "$exam" "$client" '' true true
 
 echo 'select-checks scenarios passed'

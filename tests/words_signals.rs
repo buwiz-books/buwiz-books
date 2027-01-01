@@ -4,6 +4,7 @@
 
 use app::words::forms::{FORMS, Hint, Says};
 use app::words::numbers::{Cut, NotMoney, Number, Reading};
+use app::words::signals::{OTHER_MONEY, ROOTS, forms_of};
 use app::words::slip::{Answer, Lists};
 use proptest::prelude::*;
 use regex::Regex;
@@ -194,6 +195,57 @@ fn a_code_of_another_money_beside_an_amount_never_passes() {
         }
     }
     assert!(!saved(&cut("Yelo PHP 90.")).is_empty());
+}
+
+#[test]
+fn each_code_and_each_name_of_another_money_never_passes() {
+    for (code, names) in OTHER_MONEY {
+        assert_all_asked(&[format!("yelo {code} 90."), format!("yelo 90 {code}, sabon 250.")]);
+        for name in names {
+            assert_all_asked(&[
+                format!("yelo 90 {name}."),
+                format!("yelo 90 {name}s, sabon 250."),
+                format!("{name} 90 yelo."),
+            ]);
+        }
+    }
+    // Their name is "peso" or a word of every day, or they are no money that somebody pays with.
+    let without = OTHER_MONEY.iter().filter(|(_, names)| names.is_empty());
+    let without: Vec<&str> = without.map(|(code, _)| *code).collect();
+    let expected = "ARS BOV BWP CHW CLF CLP CUC DOP MXN MXV PGK USN UYI UYU UYW WST XAG XAU XBA XBB XBC XBD XDR XPD XPT XSU \
+                    XTS XUA XXX ZWG";
+    assert_eq!(without.join(" "), expected);
+}
+
+#[test]
+fn each_form_of_a_root_about_paying_never_passes() {
+    let forms = ROOTS.iter().flat_map(|root| forms_of(root));
+    let forms: Vec<String> = forms
+        .flat_map(|form| [form.clone(), format!("i{form}"), format!("na{form}an")])
+        .collect();
+    for made in [
+        "binayad", "ibinayad", "nayad", "mayad", "bumayad", "bayar", "sumingil", "kinolekt", "kumuha", "ngolekt",
+    ] {
+        assert!(forms.iter().any(|form| form == made), "{made}");
+    }
+    let english = ["payed", "debt", "debts", "koleksyon"].map(String::from);
+    for form in forms.iter().chain(&english) {
+        let mut all = places("yelo", &format!("tubig {form}"), "₱90");
+        all.extend([
+            format!("{form} ni Tess 90."),
+            format!("Tess {form} 90."),
+            format!("Tess 90, {form}."),
+        ]);
+        let silent = |text: &&String| !saved(&cut(text)).is_empty() && !is_a_form(text);
+        assert_eq!(all.iter().find(silent), None);
+    }
+}
+
+/// "Bayad ni Tess 90" and "utang ni Tess 90" are rows of the forms.
+fn is_a_form(text: &str) -> bool {
+    ["bayad ni Tess", "utang ni Tess"]
+        .iter()
+        .any(|form| text.starts_with(form))
 }
 
 #[test]
@@ -744,8 +796,8 @@ fn with_names(people: &[&str], places: &[&str]) -> Lists {
 fn a_point_ends_the_sentence_after_every_other_word() {
     let lists = with_names(&["Jan Reyes", "Won Santos", "August Cruz"], &[]);
     let words = [
-        "Ben", "Tess", "Dodong", "Jan", "Won", "August", "May", "Nanay", "Ate", "Mang", "Gcash", "BDO", "J", "Ana",
-        "po", "Dec", "usd", "pala", "bayad", "kilo", "three",
+        "Ben", "Ben Jr", "Ben Sr", "Ben & Co", "Ben Inc", "Tess", "Dodong", "Jan", "Won", "August", "May", "Nanay",
+        "Ate", "Mang", "Gcash", "BDO", "J", "Ana", "po", "Dec", "usd", "pala", "bayad", "kilo", "three",
     ];
     for before in [
         "Nagbayad si",
@@ -793,7 +845,7 @@ fn a_point_ends_the_sentence_after_every_other_word() {
 #[test]
 fn a_point_after_a_short_form_ends_nothing() {
     let short = [
-        "Mr", "Mrs", "Ms", "Dr", "Gng", "G", "Bb", "Jr", "Sr", "St", "Sta", "Sto", "Blk", "Brgy", "Co", "Inc",
+        "Mr", "Mrs", "Ms", "Dr", "Gng", "G", "Bb", "St", "Sta", "Sto", "Blk", "Brgy",
     ];
     for short in short
         .iter()

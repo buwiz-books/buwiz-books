@@ -1,6 +1,9 @@
 //! The words and signs that change what a number means, in families. A signal never passes silently: a number with one in
 //! its part of the sentence has a form of the tables in docs/plans/blueprint/steps/step-1.md, or it is asked.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+
 use super::{is_money_word, number_words};
 
 /// Words that stand between a signal and its number without a meaning of their own.
@@ -76,48 +79,186 @@ pub(super) fn is_other_money_sign(sign: char) -> bool {
     )
 }
 
-pub(super) fn is_other_money(key: &str) -> bool {
-    matches!(
-        key,
-        "dolyar"
-            | "dolyares"
-            | "dollar"
-            | "dollars"
-            | "usd"
-            | "euro"
-            | "euros"
-            | "yen"
-            | "yuan"
-            | "won"
-            | "baht"
-            | "rupee"
-            | "rupees"
-            | "pound"
-            | "pounds"
-            | "riyal"
-            | "riyals"
-            | "dirham"
-            | "dirhams"
-            | "ringgit"
-            | "dong"
-    )
-}
-
-/// The codes of ISO 4217 without the peso, and without the ones that are also words or names of every day, such as ANG,
-/// ALL, TOP and RON. Those are a code only when they touch a number.
-const CODES: [&str; 7] = [
-    "AED AFN AMD AOA ARS AUD AWG AZN BBD BDT BGN BHD BIF BMD BND BOV BRL BSD BTN BWP BYN BZD CAD CDF CHF CHW",
-    "CLF CLP CNY CRC CUC CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GHS GIP GMD GNF GTQ GYD HKD HNL",
-    "HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD",
-    "MDL MKD MMK MNT MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PGK PKR PLN PYG QAR RSD",
-    "RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SRD SSP STN SVC SYP SZL THB TJS TMT TND TTD TWD TZS UAH UGX USD",
-    "USN UYI UYU UYW UZS VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS",
-    "XUA XXX YER ZAR ZMW ZWG ZWL",
+/// The codes of ISO 4217 without the peso, each with the names of its money. A name that is also a word of every day, such
+/// as "kina" and "gold", is left out, and so is "peso". So are the codes that are such a word or a name: ALL ANG BAM BOB CHE
+/// COP COU CUP GEL KGS MAD MGA MOP PEN RON RUB SOS TOP TRY. Those are a code only when they touch a number.
+pub const OTHER_MONEY: [(&str, &[&str]); 163] = [
+    ("AED", &["dirham"]),
+    ("AFN", &["afghani"]),
+    ("AMD", &["dram"]),
+    ("AOA", &["kwanza"]),
+    ("ARS", &[]),
+    ("AUD", &["dollar"]),
+    ("AWG", &["florin"]),
+    ("AZN", &["manat"]),
+    ("BBD", &["dollar"]),
+    ("BDT", &["taka"]),
+    ("BGN", &["leva"]),
+    ("BHD", &["dinar"]),
+    ("BIF", &["franc"]),
+    ("BMD", &["dollar"]),
+    ("BND", &["dollar"]),
+    ("BOV", &[]),
+    ("BRL", &["reais"]),
+    ("BSD", &["dollar"]),
+    ("BTN", &["ngultrum"]),
+    ("BWP", &[]),
+    ("BYN", &["rubles", "ruble"]),
+    ("BZD", &["dollar"]),
+    ("CAD", &["dollar"]),
+    ("CDF", &["franc"]),
+    ("CHF", &["franc"]),
+    ("CHW", &[]),
+    ("CLF", &[]),
+    ("CLP", &[]),
+    ("CNY", &["yuan", "renminbi", "rmb"]),
+    ("CRC", &["colones"]),
+    ("CUC", &[]),
+    ("CVE", &["escudo"]),
+    ("CZK", &["koruna"]),
+    ("DJF", &["franc"]),
+    ("DKK", &["krone", "kroner"]),
+    ("DOP", &[]),
+    ("DZD", &["dinar"]),
+    ("EGP", &["pound"]),
+    ("ERN", &["nakfa"]),
+    ("ETB", &["birr"]),
+    ("EUR", &["euro"]),
+    ("FJD", &["dollar"]),
+    ("FKP", &["pound"]),
+    ("GBP", &["pound", "sterling"]),
+    ("GHS", &["cedi"]),
+    ("GIP", &["pound"]),
+    ("GMD", &["dalasi"]),
+    ("GNF", &["franc"]),
+    ("GTQ", &["quetzal"]),
+    ("GYD", &["dollar"]),
+    ("HKD", &["dollar"]),
+    ("HNL", &["lempira"]),
+    ("HRK", &["kuna"]),
+    ("HTG", &["gourde"]),
+    ("HUF", &["forint"]),
+    ("IDR", &["rupiah"]),
+    ("ILS", &["shekel"]),
+    ("INR", &["rupee"]),
+    ("IQD", &["dinar"]),
+    ("IRR", &["rial"]),
+    ("ISK", &["krona", "kronur"]),
+    ("JMD", &["dollar"]),
+    ("JOD", &["dinar"]),
+    ("JPY", &["yen"]),
+    ("KES", &["shilling"]),
+    ("KHR", &["riel"]),
+    ("KMF", &["franc"]),
+    ("KPW", &["won"]),
+    ("KRW", &["won"]),
+    ("KWD", &["dinar"]),
+    ("KYD", &["dollar"]),
+    ("KZT", &["tenge"]),
+    ("LAK", &["kip"]),
+    ("LBP", &["pound"]),
+    ("LKR", &["rupee"]),
+    ("LRD", &["dollar"]),
+    ("LSL", &["maloti"]),
+    ("LYD", &["dinar"]),
+    ("MDL", &["lei"]),
+    ("MKD", &["denar"]),
+    ("MMK", &["kyat"]),
+    ("MNT", &["tugrik"]),
+    ("MRU", &["ouguiya"]),
+    ("MUR", &["rupee"]),
+    ("MVR", &["rufiyaa"]),
+    ("MWK", &["kwacha"]),
+    ("MXN", &[]),
+    ("MXV", &[]),
+    ("MYR", &["ringgit"]),
+    ("MZN", &["metical"]),
+    ("NAD", &["dollar"]),
+    ("NGN", &["naira"]),
+    ("NIO", &["cordoba"]),
+    ("NOK", &["krone", "kroner"]),
+    ("NPR", &["rupee"]),
+    ("NZD", &["dollar"]),
+    ("OMR", &["rial"]),
+    ("PAB", &["balboa"]),
+    ("PGK", &[]),
+    ("PKR", &["rupee"]),
+    ("PLN", &["zloty"]),
+    ("PYG", &["guarani"]),
+    ("QAR", &["riyal"]),
+    ("RSD", &["dinar"]),
+    ("RWF", &["franc"]),
+    ("SAR", &["riyal"]),
+    ("SBD", &["dollar"]),
+    ("SCR", &["rupee"]),
+    ("SDG", &["pound"]),
+    ("SEK", &["krona", "kronor"]),
+    ("SGD", &["dollar"]),
+    ("SHP", &["pound"]),
+    ("SLE", &["leones"]),
+    ("SLL", &["leones"]),
+    ("SRD", &["dollar"]),
+    ("SSP", &["pound"]),
+    ("STN", &["dobra"]),
+    ("SVC", &["colones"]),
+    ("SYP", &["pound"]),
+    ("SZL", &["lilangeni", "emalangeni"]),
+    ("THB", &["baht"]),
+    ("TJS", &["somoni"]),
+    ("TMT", &["manat"]),
+    ("TND", &["dinar"]),
+    ("TTD", &["dollar"]),
+    ("TWD", &["dollar"]),
+    ("TZS", &["shilling"]),
+    ("UAH", &["hryvnia"]),
+    ("UGX", &["shilling"]),
+    ("USD", &["dollar", "dolyar", "dolyares", "dolares", "usd"]),
+    ("USN", &[]),
+    ("UYI", &[]),
+    ("UYU", &[]),
+    ("UYW", &[]),
+    ("UZS", &["soum"]),
+    ("VED", &["bolivar"]),
+    ("VES", &["bolivar", "bolivares"]),
+    ("VND", &["dong"]),
+    ("VUV", &["vatu"]),
+    ("WST", &[]),
+    ("XAF", &["franc"]),
+    ("XAG", &[]),
+    ("XAU", &[]),
+    ("XBA", &[]),
+    ("XBB", &[]),
+    ("XBC", &[]),
+    ("XBD", &[]),
+    ("XCD", &["dollar"]),
+    ("XCG", &["guilder"]),
+    ("XDR", &[]),
+    ("XOF", &["franc"]),
+    ("XPD", &[]),
+    ("XPF", &["franc"]),
+    ("XPT", &[]),
+    ("XSU", &[]),
+    ("XTS", &[]),
+    ("XUA", &[]),
+    ("XXX", &[]),
+    ("YER", &["rial"]),
+    ("ZAR", &["rand"]),
+    ("ZMW", &["kwacha"]),
+    ("ZWG", &[]),
+    ("ZWL", &["dollar"]),
 ];
 
-/// A code in capitals. In small letters it is a code only when it touches a number, and then no number is read.
+static NAMES_OF_OTHER_MONEY: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| OTHER_MONEY.iter().flat_map(|(_, names)| *names).copied().collect());
+
+pub(super) fn is_other_money(key: &str) -> bool {
+    let one = key.strip_suffix('s').unwrap_or(key);
+    NAMES_OF_OTHER_MONEY.contains(key) || NAMES_OF_OTHER_MONEY.contains(one)
+}
+
+/// In small letters a code is one only when it touches a number, and then no number is read.
 pub(super) fn is_other_money_code(typed: &str) -> bool {
-    typed.len() == 3 && CODES.iter().any(|line| line.split(' ').any(|code| code == typed))
+    OTHER_MONEY.iter().any(|(code, _)| *code == typed)
 }
 
 /// A word that makes another amount of the number: a part of the money, more of it, or less.
@@ -128,12 +269,38 @@ pub(super) fn changes_the_number(key: &str) -> bool {
     )
 }
 
+/// The Tagalog roots about paying and owing.
+pub const ROOTS: [&str; 5] = ["bayad", "utang", "singil", "kuha", "kolekt"];
+
+/// The forms of a root with a change inside it: bayad is also binayad, bumayad, nayad, mayad and, before an ending, bayar.
+/// What Tagalog puts around a root changes nothing in it, as in "sisingilin" and "pinambayad".
+pub fn forms_of(root: &str) -> Vec<String> {
+    let mut roots = vec![root.to_string()];
+    roots.extend(root.strip_suffix('d').map(|start| format!("{start}r")));
+    let forms = |root: String| {
+        let (first, rest) = root.split_at(1);
+        if "aeiou".contains(first) {
+            return vec![root];
+        }
+        let inside = ["in", "um"].map(|inside| format!("{first}{inside}{rest}"));
+        let changed = ["n", "m", "ng"].map(|sound| format!("{sound}{rest}"));
+        [vec![root.clone()], inside.to_vec(), changed.to_vec()].concat()
+    };
+    roots.into_iter().flat_map(forms).collect()
+}
+
+static FORMS_ABOUT_PAYING: LazyLock<Vec<String>> = LazyLock::new(|| ROOTS.into_iter().flat_map(forms_of).collect());
+
 /// The families of "bayad", "pay", "utang", "owe", "singil" and "collect", and of money that is taken or given back.
 ///
-/// Decided: a Tagalog root is found inside a word, because its parts stand around it, as in "sisingilin" and "pinambayad".
+/// Decided: a root is found inside a word, because its parts stand around it.
 pub(super) fn is_about_paying(key: &str) -> bool {
-    const ROOTS: [&str; 8] = ["bayad", "bayar", "nayar", "utang", "ingil", "collect", "olekt", "paid"];
-    const PAY_AND_OWE: [&str; 39] = [
+    const INSIDE: [&str; 3] = ["paid", "collect", "koleksyon"];
+    const PAY_AND_OWE: [&str; 43] = [
+        "payed",
+        "debt",
+        "debts",
+        "indebted",
         "pay",
         "pays",
         "paying",
@@ -179,10 +346,7 @@ pub(super) fn is_about_paying(key: &str) -> bool {
         "took"
             | "take"
             | "taken"
-            | "kinuha"
-            | "kumuha"
             | "kunin"
-            | "nakuha"
             | "kukunin"
             | "binalik"
             | "ibinalik"
@@ -194,7 +358,10 @@ pub(super) fn is_about_paying(key: &str) -> bool {
             | "refund"
             | "refunded"
     );
-    is_taken || PAY_AND_OWE.contains(&key) || ROOTS.iter().any(|part| key.contains(part))
+    is_taken
+        || PAY_AND_OWE.contains(&key)
+        || INSIDE.iter().any(|part| key.contains(part))
+        || FORMS_ABOUT_PAYING.iter().any(|form| key.contains(form))
 }
 
 /// A word that takes back what was said. "Ay" and the words for "no" need more than the word.
@@ -291,7 +458,6 @@ pub(super) fn is_doubt(key: &str) -> bool {
     )
 }
 
-/// An order to the app.
 pub(super) fn is_order(key: &str) -> bool {
     matches!(
         key,
@@ -329,27 +495,12 @@ pub(super) fn is_order(key: &str) -> bool {
 
 /// A short form with a point that ends no sentence, as in "Mr. Cruz" and "Sto. Niño".
 ///
-/// Decided: the list is closed. After each other word a point ends the sentence, because "Nagbayad si Ben. Kaha 3,270" is
+/// Decided: the list is closed, and it has only what stands before a name or a number. After each other word a point ends the sentence, because "Nagbayad si Ben. Kaha 3,270" is
 /// two of them.
 pub(super) fn is_short_form(key: &str) -> bool {
     matches!(
         key,
-        "mr" | "mrs"
-            | "ms"
-            | "dr"
-            | "gng"
-            | "g"
-            | "bb"
-            | "jr"
-            | "sr"
-            | "st"
-            | "sta"
-            | "sto"
-            | "no"
-            | "blk"
-            | "brgy"
-            | "co"
-            | "inc"
+        "mr" | "mrs" | "ms" | "dr" | "gng" | "g" | "bb" | "st" | "sta" | "sto" | "no" | "blk" | "brgy"
     )
 }
 

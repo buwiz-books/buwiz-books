@@ -117,7 +117,6 @@ pub enum Person {
     New(String),
 }
 
-/// A blank that holds an amount.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Blank {
     DrawerNow,
@@ -215,7 +214,6 @@ impl Checked {
     }
 }
 
-/// Where one number ends up.
 enum Found {
     Filled(Blank, Amount),
     Open(Question),
@@ -271,7 +269,6 @@ impl Checked {
     }
 }
 
-/// A line of the answer with what it points at.
 struct Pointed {
     goes_to: GoesTo,
     what: String,

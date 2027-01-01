@@ -17,8 +17,8 @@ use super::signals::{
 use super::slip::Lists;
 use super::{
     NumberWord, Part, can_name_a_cost, has_a_second_meaning, is_a_small_unit, is_any_month, is_counted,
-    is_like_a_number, is_measure, is_money_word, is_part_of_the_day, is_percent_word, is_short_month, links_a_count,
-    number_words, unit,
+    is_like_a_number, is_measure, is_money_word, is_money_word_after_its_number, is_part_of_the_day, is_percent_word,
+    links_a_count, number_words, unit,
 };
 use crate::actions::kinds::{is_unseen, money, name_key};
 
@@ -155,6 +155,14 @@ impl Reading {
                 total,
             })
         })
+    }
+
+    /// The word for one is an amount beside a word for the money.
+    fn without_doubt(self) -> Self {
+        match self {
+            Self::Weak(amount) => Self::One(amount),
+            Self::One(_) | Self::Choose(_) | Self::Apart { .. } | Self::Ask(_) | Self::NotMoney(_) => self,
+        }
     }
 
     /// An amount for each of several.
@@ -339,7 +347,11 @@ fn read_runs(tokens: &[Token], ends: &[End], range: Range<usize>) -> Vec<ReadRun
     let mut start = range.start;
     while start < range.end {
         let end = end_of_number(tokens, ends, start);
-        if end > start {
+        // In "isang libo limangraan pesos" the whole number is asked, with its last word.
+        let is_asked_before = is_money_without_a_number(tokens, start)
+            && is_after_nearly_a_number(tokens, start)
+            && runs.last().is_some_and(|run: &ReadRun| run.end == start);
+        if end > start && !is_asked_before {
             let run = Run { tokens, start, end };
             let (reading, is_for_each) = run.read();
             runs.push(ReadRun {
@@ -713,7 +725,7 @@ fn is_point_of_a_month(tokens: &[Token], position: usize) -> bool {
     tokens[position].sort == Sort::Mark('.')
         && position
             .checked_sub(1)
-            .is_some_and(|before| tokens[before].is_word(is_short_month))
+            .is_some_and(|before| tokens[before].is_word(is_any_month))
 }
 
 fn is_point_in_a_time(tokens: &[Token], position: usize) -> bool {
@@ -945,7 +957,7 @@ fn find_the_marks(tokens: &mut [Token]) {
         let is_p = token.key == "p" && !is_point_in_a_time(tokens, position + 1);
         tokens[position].is_money_mark = token.sort == Sort::Mark('₱')
             || token.is_word(is_money_word)
-            || (is_p && owner(tokens, position).is_some());
+            || (is_p && (owner(tokens, position).is_some() || is_after_nearly_a_number(tokens, position)));
     }
 }
 
@@ -974,6 +986,11 @@ fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
     }
 }
 
+fn is_after_nearly_a_number(tokens: &[Token], position: usize) -> bool {
+    let before = position.checked_sub(1).map(|before| &tokens[before]);
+    before.is_some_and(|before| before.is_like_a_number)
+}
+
 /// "Market-Php 500" is one word up to the number.
 fn ends_with_a_mark(key: &str) -> bool {
     key.rsplit_once('-')
@@ -987,17 +1004,21 @@ enum Side {
     Before,
 }
 
-/// The number that a money mark belongs to: the one right after it, and else the one right before it.
+/// The number that a money mark belongs to: the one right after it, and else the one right before it. "Pesos" belongs first
+/// to the one before it.
 fn owner(tokens: &[Token], mark: usize) -> Option<Side> {
-    if tokens.get(mark + 1).is_some_and(Token::is_number) {
-        return Some(Side::After);
-    }
-    let is_after_it = match &tokens[..mark] {
+    let has_one_after = tokens.get(mark + 1).is_some_and(Token::is_number);
+    let has_one_before = match &tokens[..mark] {
         [.., number, na] if na.key == "na" => number.is_number(),
         [.., number] => number.is_number(),
         [] => false,
     };
-    is_after_it.then_some(Side::Before)
+    let is_before = has_one_before && (!has_one_after || tokens[mark].is_word(is_money_word_after_its_number));
+    match (is_before, has_one_after) {
+        (true, _) => Some(Side::Before),
+        (false, true) => Some(Side::After),
+        (false, false) => None,
+    }
 }
 
 /// "3x ₱500" is 3, a sign for "times" and 500.
@@ -1103,8 +1124,9 @@ fn is_named_by_the_word_before(tokens: &[Token], start: usize) -> bool {
     let is_small = bare(&tokens[start].key).is_some_and(|number| number < 100);
     let is_day = bare(&tokens[start].key).is_some_and(|day| day <= 31);
     let names_a_day = |word: &str| matches!(word, "alas" | "ika") || is_any_month(word);
-    // "Table 5 Php 500": the mark belongs to the number after it.
-    let has_a_mark = tokens.get(start + 1).is_some_and(|next| next.is_money_mark);
+    // "Table 5 Php 500": the mark belongs to the number after it, and in "table 50 pesos 300" to the one before it.
+    let has_a_mark =
+        tokens.get(start + 1).is_some_and(|next| next.is_money_mark) && owner(tokens, start + 1) == Some(Side::After);
     let next = tokens.get(start + 1 + usize::from(has_a_mark));
     let has_digits_after = next.is_some_and(|next| next.sort == Sort::Digits);
     let is_after_its_word = start
@@ -1140,7 +1162,8 @@ fn is_one_of_each(tokens: &[Token], start: usize) -> bool {
 fn is_part(tokens: &[Token], ends: &[End], position: usize) -> bool {
     let token = &tokens[position];
     if token.key == "grand" {
-        return is_last_word_of_its_clause(tokens, ends, position);
+        let is_before_money = tokens.get(position + 1).is_some_and(|next| next.is_word(is_money_word));
+        return is_before_money || is_last_word_of_its_clause(tokens, ends, position);
     }
     let comes_after_a_word = position
         .checked_sub(1)
@@ -1166,6 +1189,7 @@ fn begins_a_number(tokens: &[Token], ends: &[End], start: usize) -> bool {
             let joint = usize::from(next.is_some_and(|next| matches!(next.key.as_str(), "at" | "and" | "y")));
             let number = tokens.get(start + 1 + joint);
             number.is_some_and(|number| number.sort == Sort::Word && number.is_number())
+                && is_part(tokens, ends, start + 1 + joint)
         }
         _ => token.is_number(),
     }
@@ -1173,10 +1197,7 @@ fn begins_a_number(tokens: &[Token], ends: &[End], start: usize) -> bool {
 
 /// A word or a sign for money with no number beside it: what it names must not vanish.
 fn is_money_without_a_number(tokens: &[Token], position: usize) -> bool {
-    let is_after_nearly_a_number = position
-        .checked_sub(1)
-        .is_some_and(|before| tokens[before].is_like_a_number);
-    tokens[position].is_money_mark && owner(tokens, position).is_none() && !is_after_nearly_a_number
+    tokens[position].is_money_mark && owner(tokens, position).is_none()
 }
 
 /// How many tokens from `end` on still belong to the number before them.
@@ -1225,7 +1246,6 @@ fn is_unfinished(token: &Token) -> bool {
     parts.is_some_and(|parts| matches!(parts, [word] if matches!(word.part, Part::Unit(2..))))
 }
 
-/// A sign that ends a part of a sentence.
 fn ends_a_part(sign: char) -> bool {
     matches!(sign, ',' | '.' | ';' | '!' | '?' | '(' | ')' | '\n')
 }
@@ -1291,7 +1311,7 @@ impl Run<'_> {
             return (Reading::NotMoney(why), false);
         }
         if is_for_each {
-            return (reading, true);
+            return (if is_money { reading.without_doubt() } else { reading }, true);
         }
         if !is_money && self.adds_a_small_number() && self.has_a_word_after(0) {
             return (UNCLEAR, false);
@@ -1304,15 +1324,7 @@ impl Run<'_> {
             return (UNCLEAR, false);
         }
         if is_money || (is_before_a_mark && matches!(reading, Reading::Weak(_))) {
-            let reading = match reading {
-                Reading::Weak(amount) => Reading::One(amount),
-                Reading::One(_)
-                | Reading::Choose(_)
-                | Reading::Apart { .. }
-                | Reading::Ask(_)
-                | Reading::NotMoney(_) => reading,
-            };
-            return (reading, false);
+            return (reading.without_doubt(), false);
         }
         (self.as_a_count().or_else(|| self.as_a_date()).unwrap_or(reading), false)
     }
@@ -1340,7 +1352,6 @@ impl Run<'_> {
             .is_some_and(|next| next.sort == Sort::Word && !next.is_number() && next.each().is_none())
     }
 
-    /// Whether a money mark belongs to the number.
     fn has_a_money_mark(&self) -> bool {
         let owns = |mark: usize, side: Side| {
             let is_one = self.tokens.get(mark).is_some_and(|token| token.is_money_mark);
@@ -1636,7 +1647,7 @@ fn read_digits(key: &str) -> (Reading, bool) {
         "" | "p" | "php" => (read_body(body, tail), false),
         "tig" | "tig-" if tail.is_empty() => (read_plain(body), true),
         "alas" | "alas-" if tail.is_empty() && is_hour(body) => (Reading::NotMoney(NotMoney::Time), false),
-        "ika" | "ika-" if tail.is_empty() && bare(body).is_some() => (IS_IT_MONEY, false),
+        "ika" | "ika-" if tail.is_empty() && bare(body).is_some_and(|day| day <= 31) => (IS_IT_MONEY, false),
         _ => unclear,
     }
 }

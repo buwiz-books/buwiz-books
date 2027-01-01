@@ -4,8 +4,11 @@
 pub mod forms;
 pub mod numbers;
 mod said;
-mod signals;
+pub mod signals;
 pub mod slip;
+
+use std::collections::HashSet;
+use std::sync::LazyLock;
 
 /// A part of a number in words.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,7 +42,6 @@ struct NumberWord {
     is_tagalog: bool,
 }
 
-/// A word that our code never adds up.
 const LOOSE: NumberWord = NumberWord {
     part: Part::Loose,
     is_tagalog: false,
@@ -90,10 +92,7 @@ static TAGALOG: NumberList = &[
     (Part::Hundred, &["daan", "raan"]),
     (Part::Thousand, &["libo"]),
     (Part::OneThousand, &["sanlibo", "isanlibo", "isanglibo"]),
-    (
-        Part::Loose,
-        &["kalahati", "milyon", "bilyon", "labing", "labin", "labim", "pu", "napu"],
-    ),
+    (Part::Loose, &["kalahati", "milyon", "bilyon", "pu", "napu"]),
 ];
 
 /// Spanish numbers in the spelling of today and in the old one, and English numbers. "Once" is left out: it is an
@@ -242,6 +241,27 @@ fn number_word(key: &str) -> Option<NumberWord> {
     })
 }
 
+fn listed_number_words() -> impl Iterator<Item = &'static str> {
+    let lists = TAGALOG.iter().chain(SPANISH_STYLE_AND_ENGLISH);
+    lists.flat_map(|(_, words)| words.iter().copied())
+}
+
+/// Parts of a number word that are also words of every day.
+const PARTS_OF_EVERY_DAY: [&str; 7] = ["do", "na", "sam", "san", "to", "yon", "lion"];
+
+/// What is left of each listed number word without another one at its end or at its start, such as "disi", "labing" and
+/// "teen". Written apart, as in "disi otso", it changes the word beside it.
+static PARTS_OF_NUMBER_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    let rest = |word: &'static str| {
+        let others = listed_number_words().filter(move |other| *other != word);
+        others.flat_map(move |other| [word.strip_suffix(other), word.strip_prefix(other)])
+    };
+    let parts = listed_number_words().flat_map(rest).flatten();
+    parts
+        .filter(|part| part.len() > 1 && !PARTS_OF_EVERY_DAY.contains(part) && number_word(part).is_none())
+        .collect()
+});
+
 /// Whether a word that no list knows looks like a number with another spelling.
 fn is_like_a_number(key: &str) -> bool {
     const ENDS: [&str; 12] = [
@@ -281,10 +301,10 @@ fn is_like_a_number(key: &str) -> bool {
         .strip_suffix("n't")
         .is_some_and(|verb| ENGLISH_VERBS.contains(&verb));
     let has_a_joint = (key.ends_with("'t") && !is_english_not) || key.ends_with("'y");
-    let lists = TAGALOG.iter().chain(SPANISH_STYLE_AND_ENGLISH);
     has_a_joint
+        || PARTS_OF_NUMBER_WORDS.contains(key)
         || ENDS.iter().any(|end| key.len() > end.len() && key.ends_with(end))
-        || lists.flat_map(|(_, words)| *words).any(|word| is_near(key, word))
+        || listed_number_words().any(|word| is_near(key, word))
 }
 
 /// Whether two words differ in one letter, or in two when they are long. A short word is near too many others.
@@ -332,11 +352,14 @@ fn has_two_letters_swapped(key: &str, word: &str) -> bool {
 
 /// A word that says that the number beside it is money.
 fn is_money_word(key: &str) -> bool {
-    // Also at the end of a longer word, such as "singkwentapesos".
-    key == "php"
-        || ["peso", "pesos", "piso", "pisos", "pisong"]
-            .iter()
-            .any(|end| key.ends_with(end))
+    key == "php" || is_money_word_after_its_number(key)
+}
+
+/// "90 pesos", and also at the end of a longer word, such as "singkwentapesos". "Php" stands on both sides.
+fn is_money_word_after_its_number(key: &str) -> bool {
+    ["peso", "pesos", "piso", "pisos", "pisong"]
+        .iter()
+        .any(|end| key.ends_with(end))
 }
 
 fn is_percent_word(key: &str) -> bool {
@@ -371,42 +394,35 @@ fn is_counted(key: &str) -> bool {
         )
 }
 
+/// The units that something is counted in, each with all its spellings.
+const UNITS: [(&str, &[&str]); 15] = [
+    (
+        "kilo",
+        &["kilo", "kilos", "kg", "kgs", "kilogram", "kilograms", "kilogramo"],
+    ),
+    ("gram", &["gramo", "gram", "grams", "g"]),
+    ("liter", &["litro", "liter", "liters", "litre", "litres", "l"]),
+    ("ml", &["ml"]),
+    ("mg", &["mg"]),
+    ("cm", &["cm"]),
+    ("mm", &["mm"]),
+    ("piece", &["piraso", "piece", "pieces", "pc", "pcs"]),
+    ("dozen", &["dosena", "dozen", "dozens"]),
+    ("time", &["beses"]),
+    ("minute", &["minuto", "minute", "minutes", "mins"]),
+    ("hour", &["oras", "hour", "hours", "hrs"]),
+    ("day", &["day", "days"]),
+    ("week", &["week", "weeks"]),
+    ("month", &["month", "months"]),
+];
+
+fn listed_unit(key: &str) -> Option<&'static str> {
+    let line = UNITS.iter().find(|(_, spellings)| spellings.contains(&key));
+    line.map(|(unit, _)| *unit)
+}
+
 fn is_measure(key: &str) -> bool {
-    matches!(
-        key,
-        "kilo"
-            | "kilos"
-            | "kg"
-            | "kgs"
-            | "g"
-            | "gramo"
-            | "grams"
-            | "litro"
-            | "liter"
-            | "liters"
-            | "litre"
-            | "litres"
-            | "ml"
-            | "mg"
-            | "cm"
-            | "mm"
-            | "l"
-            | "pc"
-            | "pcs"
-            | "pieces"
-            | "dosena"
-            | "dozen"
-            | "beses"
-            | "days"
-            | "oras"
-            | "hours"
-            | "hrs"
-            | "minuto"
-            | "minutes"
-            | "mins"
-            | "weeks"
-            | "months"
-    )
+    listed_unit(key).is_some() && !has_a_second_meaning(key)
 }
 
 /// A person or an order: it can also name a cost, so only a linker makes a sure count of the number before it.
@@ -435,13 +451,9 @@ fn can_name_a_cost(key: &str) -> bool {
 /// The unit of a count or of a price, the same for all its spellings.
 fn unit(key: &str) -> &str {
     match key {
-        "kilo" | "kilos" | "kg" | "kgs" => "kilo",
-        "litro" | "liter" | "liters" | "litre" | "litres" | "l" => "liter",
-        "pc" | "pcs" | "pieces" | "piece" | "piraso" => "piece",
-        "g" | "gramo" | "gram" | "grams" => "gram",
         "people" => "tao",
         "boxes" => "box",
-        _ => key.strip_suffix('s').unwrap_or(key),
+        _ => listed_unit(key).unwrap_or_else(|| key.strip_suffix('s').unwrap_or(key)),
     }
 }
 
@@ -483,58 +495,108 @@ fn links_a_count(key: &str) -> bool {
     )
 }
 
-fn is_month(key: &str) -> bool {
-    matches!(
-        key,
-        "january"
-            | "february"
-            | "march"
-            | "july"
-            | "august"
-            | "september"
-            | "october"
-            | "november"
-            | "december"
-            | "feb"
-            | "apr"
-            | "jul"
-            | "aug"
-            | "sep"
-            | "sept"
-            | "oct"
-            | "nov"
-            | "dec"
-            | "enero"
-            | "pebrero"
-            | "marso"
-            | "abril"
-            | "hunyo"
-            | "hulyo"
-            | "agosto"
-            | "setyembre"
-            | "oktubre"
-            | "nobyembre"
-            | "disyembre"
-    )
-}
+/// The months with their spellings. Each has a short form too: see `is_any_month`.
+const MONTHS: [&[&str]; 12] = [
+    &["january", "enero"],
+    &["february", "pebrero"],
+    &["march", "marso"],
+    &["april", "abril"],
+    &["may", "mayo"],
+    &["june", "hunyo"],
+    &["july", "hulyo"],
+    &["august", "agosto"],
+    &["september", "sept", "setyembre", "septyembre"],
+    &["october", "oktubre"],
+    &["november", "nobyembre"],
+    &["december", "disyembre"],
+];
 
-/// A month that is also a name of a person or another word, as in "utang ni Jun 20" and "may 20 sa kaha".
-fn is_month_or_another_word(key: &str) -> bool {
-    matches!(key, "jan" | "mar" | "april" | "may" | "mayo" | "june" | "jun")
-}
-
+/// A month, also by its first three letters. A point can follow each of them.
 fn is_any_month(key: &str) -> bool {
-    is_month(key) || is_month_or_another_word(key)
+    let is_it = |month: &&str| *month == key || (key.len() == 3 && month.starts_with(key));
+    MONTHS.iter().flat_map(|months| *months).any(is_it)
 }
 
-/// A short form of a month that a point can follow.
-fn is_short_month(key: &str) -> bool {
-    matches!(
-        key,
-        "jan" | "feb" | "mar" | "apr" | "aug" | "sep" | "sept" | "oct" | "nov" | "dec"
-    )
+/// A month that is no name of a person and no other word, as in "utang ni Jun 20", "may 20 sa kaha" and "3 set".
+fn is_month(key: &str) -> bool {
+    const OTHER_WORDS: [&str; 10] = ["jan", "mar", "april", "may", "mayo", "june", "jun", "ago", "set", "dis"];
+    is_any_month(key) && !OTHER_WORDS.contains(&key)
 }
 
 fn is_part_of_the_day(key: &str) -> bool {
     matches!(key, "umaga" | "tanghali" | "hapon" | "gabi" | "madaling")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numbers::{Cut, NotMoney, Reading, cut};
+    use super::slip::Lists;
+    use super::*;
+
+    fn read(text: &str) -> Cut {
+        let lists = Lists {
+            accounts: Vec::new(),
+            people: Vec::new(),
+            places: Vec::new(),
+        };
+        cut(text, &lists).expect("a short text")
+    }
+
+    fn readings(text: &str) -> Vec<Reading> {
+        read(text).numbers().map(|number| number.reading.clone()).collect()
+    }
+
+    fn is_asked(reading: &Reading) -> bool {
+        match reading {
+            Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => true,
+            Reading::One(_) | Reading::NotMoney(_) | Reading::Weak(_) => false,
+        }
+    }
+
+    #[test]
+    fn every_month_and_its_short_form_is_a_date_with_and_without_a_point() {
+        let date = Reading::NotMoney(NotMoney::Date);
+        for month in MONTHS.iter().flat_map(|months| *months) {
+            for spelling in [*month, &month[..3]] {
+                for point in ["", "."] {
+                    let text = format!("{spelling}{point} 18, 2027");
+                    assert_eq!(readings(&text), [date.clone(), date.clone()], "{text}");
+                    let text = format!("{spelling}{point} 18");
+                    let [day] = &readings(&text)[..] else { panic!("{text}") };
+                    assert!(*day == date || (is_asked(day) && !is_month(spelling)), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_spelling_of_a_unit_is_counted() {
+        for spelling in UNITS.iter().flat_map(|(_, spellings)| *spellings) {
+            let text = format!("yelo 3 {spelling} 250");
+            let count = &readings(&text)[0];
+            let is_sure = *count == Reading::NotMoney(NotMoney::Count);
+            assert!(is_sure || (is_asked(count) && has_a_second_meaning(spelling)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_word_written_in_two_is_the_same_number_or_asked() {
+        for word in listed_number_words() {
+            for at in 2..word.len() - 1 {
+                let (first, second) = word.split_at(at);
+                let has_no_number = number_word(first).is_none() && number_word(second).is_none();
+                // "Mil yon" is a thousand of that.
+                if has_no_number || PARTS_OF_EVERY_DAY.contains(&second) {
+                    continue;
+                }
+                let whole = readings(word);
+                for frame in ["", "yelo "] {
+                    let text = format!("{frame}{first} {second}");
+                    let parts = readings(&text);
+                    let is_right = parts == whole || parts.iter().all(is_asked);
+                    assert!(is_right, "{text} {parts:?}");
+                }
+            }
+        }
+    }
 }

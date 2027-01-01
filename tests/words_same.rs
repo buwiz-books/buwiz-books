@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 mod words;
 use words::{
     IN_CAPITALS, IN_FULL_WIDTH, WITH_A_FULL_STOP, WITH_A_SPACE_AFTER_IT, WITH_OTHER_SPACES, WITH_UNSEEN_SIGNS, answer,
-    assert_the_same, assert_the_same_or_asked, cut, lists,
+    assert_pesos_hide_nothing, assert_the_same, assert_the_same_or_asked, cut, lists,
 };
 
 #[derive(Deserialize)]
@@ -122,7 +122,7 @@ static TEXTS: LazyLock<Vec<(String, Lists, Answer)>> = LazyLock::new(|| {
 
 const WORDS: &str = "nagbayad binayaran bayad utang paid hindi magbabayad not pay owes unpaid pala mali mean i-save -> took daw \
                      wala didn't si ni kay sa ng na po ang i we by was mo will no yelo sweldo tubig Ben Tess Dodong Nanay Mr. \
-                     Gng. No. Sto. Jan. Feb. Mar Mayo August noong ika won USD usd sgd TOP dong k grand each per tig x @ / × # \
+                     Gng. No. Sto. Jan. Feb. Jul. Ago. disi otso labing teen limangraan twenny mesa dinar payed kuha Jr. Mar Mayo August noong ika won USD usd sgd TOP dong k grand each per tig x @ / × # \
                      table alas am pm p.m. % washer kilo sasakyan pcs araw kaha GCash bank box at home drawer limang daan \
                      siyamnapu tatlong isang libo one fifty pesos piso ₱ Php Php. P - – + ( ) & $ : ay or";
 const NUMBERS: &str = "90 150 3,270 3 20 2027 1/20 1/20/2027 90.50 ₱95 P500 500.00 1k5 9:30 50% 3x 20th tig-50 3270 1.500 9p.m. \
@@ -183,3 +183,13 @@ property!(
     [WITH_A_FULL_STOP]
 );
 property!(capitals_never_make_it_surer, assert_the_same_or_asked, [IN_CAPITALS]);
+
+#[test]
+fn pesos_after_a_number_hide_no_number() {
+    for (text, lists, _) in &*TEXTS {
+        assert_pesos_hide_nothing(text, lists);
+    }
+    proptest!(|((text, _) in any_text())| {
+        assert_pesos_hide_nothing(&text, &lists());
+    });
+}
