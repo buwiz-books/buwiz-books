@@ -38,6 +38,7 @@ export function SavedDay({
     isToday,
     onUndoing,
     onUndone,
+    onNotSaved,
     onOpen,
     onChanged,
     focus,
@@ -54,8 +55,10 @@ export function SavedDay({
     /** Whether it is the day that the shop has now. */
     isToday: boolean;
     onUndoing: () => void;
-    /** Asks for the newest values of the page. */
-    onUndone: () => Promise<PageAnswer<object>>;
+    /** The save with this receipt was taken back here. Asks for the newest values of the page. */
+    onUndone: (receipt?: string) => Promise<PageAnswer<object>>;
+    /** The door says that the day is not saved. */
+    onNotSaved: () => void;
     /** Shows the boxes of the day that was taken back. */
     onOpen: () => void;
     /** The day is not saved any more, and not by an Undo on this card. */
@@ -89,9 +92,9 @@ export function SavedDay({
     const isReading = busy || (!saved && pageAnswer === 'asked');
     // The amount of the page can be the one of another save.
     const oneInvoice = known?.receipt_id === receipt ? known?.one_invoice : null;
-    const askPage = async () => {
+    const askPage = async (undone?: string) => {
         setPageAnswer('asked');
-        const answer = await onUndone();
+        const answer = await onUndone(undone);
         setPageAnswer(answer.kind === 'values' ? 'here' : answer.kind);
     };
     /** After an Undo both are asked again, whichever had no answer. */
@@ -108,6 +111,9 @@ export function SavedDay({
         setHasChanged(true);
         void card.act.press();
     }, [known, now, isUndoing, pageAnswer]);
+    useEffect(() => {
+        if (now && now.state !== 'saved') onNotSaved();
+    }, [now]);
     useEffect(() => {
         if (hasChanged && now && now.state !== 'saved') onChanged(now.state);
     }, [hasChanged, now]);
@@ -205,7 +211,7 @@ export function SavedDay({
                         setHasChanged(false);
                         setIsUndoing(false);
                         void card.act.press();
-                        void askPage();
+                        void askPage(receipt);
                     }}
                 />
             )}
@@ -214,7 +220,7 @@ export function SavedDay({
                     {t('Close the day')}
                 </button>
             )}
-            {!isReading && !isUndoing && <GoOn next={next && saved ? { ...next, unsaved: undefined } : next} />}
+            {!isReading && !isUndoing && <GoOn next={next} />}
         </section>
     );
 }

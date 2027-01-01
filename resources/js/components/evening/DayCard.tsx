@@ -1,6 +1,6 @@
 import { Link, usePage } from '@inertiajs/react';
 import type { FocusAfterPress } from '@/components/act/QuestionCard';
-import { SaveCard, ShownLines } from '@/components/act/SaveCard';
+import { SaveCard, ShownLines, type Loaded } from '@/components/act/SaveCard';
 import { Boxes, type NamedPerson, type OfferedShop } from '@/components/evening/Boxes';
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
@@ -39,7 +39,7 @@ export function DayCard({
 }
 
 /** Above a card with something on it, of a day that somebody saved on another phone. */
-export function SavedAlready({ unsaved, onLoad }: { unsaved: Unsaved; onLoad: () => void }) {
+export function SavedAlready({ unsaved, onLoad }: { unsaved: Unsaved; onLoad: () => Promise<Loaded> }) {
     const { t, locale } = useTexts();
     return (
         <div className="space-y-3">

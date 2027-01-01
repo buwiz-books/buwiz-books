@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { VisitOptions } from '@inertiajs/core';
 import {
     DAY,
     DONE,
@@ -16,10 +17,16 @@ import {
     startServer,
     stopServer,
     tap,
+    type Mounted,
     type Reply,
 } from './testEvening';
+import type { Evening } from './Boxes';
 
-const page = vi.hoisted(() => ({ url: '', locale: 'en', visit: vi.fn<(url: string) => void>() }));
+const page = vi.hoisted(() => ({
+    url: '',
+    locale: 'en',
+    visit: vi.fn<(url: string, options: VisitOptions) => void>(),
+}));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -43,6 +50,7 @@ beforeEach(() => {
     page.url = '/w/carinderia/today';
     page.locale = 'en';
     startServer();
+    page.visit.mockReset();
 });
 afterEach(stopServer);
 
@@ -439,7 +447,7 @@ describe('the table of the day that changes', () => {
         page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-16';
         const mounted = await open({ evening: { ...OPEN, day: '2027-01-16' } });
         await tap(mounted, 'Go on to January 18, 2027');
-        expect(page.visit).toHaveBeenCalledWith('/w/carinderia/today?shop=shop-1');
+        expect(page.visit).toHaveBeenCalledWith('/w/carinderia/today?shop=shop-1', expect.anything());
     });
 
     it.each<[string, () => ReturnType<typeof open>]>([
@@ -494,6 +502,115 @@ it.each<[string, (mounted: Awaited<ReturnType<typeof open>>) => Promise<void>]>(
         seen_hash: 'undo-1',
     });
     expect(saved.text()).toContain('Saved at 8:41 pm.');
+});
+
+describe('a card is emptied only when what replaces it is there', () => {
+    const GO_ON = 'Go on to January 19, 2027';
+    const ON_THE_19TH = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
+    const NO_ANSWER = 'No answer yet. Try again.';
+    const comes = async (mounted: Mounted, evening: Evening, ...replies: Reply[]) => {
+        server.page = { ...PAGE, evening };
+        server.replies.push(...replies);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+    const byRequest = {
+        show: async () => {
+            const mounted = await openWithCount();
+            await comes(mounted, ON_THE_19TH);
+            return mounted;
+        },
+        button: GO_ON,
+        again: () => open({}, READY),
+    };
+    const byVisit = {
+        show: async () => {
+            page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-18';
+            return byRequest.show();
+        },
+        button: GO_ON,
+        again: () => open({}, READY),
+    };
+    const loadAgain = {
+        show: async () => {
+            const mounted = await openWithCount();
+            await comes(mounted, SAVED, refused(SAVED_ALREADY, { receipt: RECEIPT }));
+            return mounted;
+        },
+        button: 'Load again',
+        again: () => open({ evening: SAVED }, refused(SAVED_ALREADY, { receipt: RECEIPT })),
+    };
+    const noPage = () => (server.page = null);
+    const answers = (how: (options: VisitOptions) => unknown) => () =>
+        page.visit.mockImplementation((_url, options) => void how(options));
+
+    it.each<[string, typeof byRequest, () => unknown, string]>([
+        ['"Go on" by a request', byRequest, noPage, NO_ANSWER],
+        ['"Go on" by a visit, no network', byVisit, answers((to) => to.onNetworkError?.(new Error())), NO_ANSWER],
+        [
+            'a visit, the server fails',
+            byVisit,
+            answers((to) => to.onHttpException?.({ status: 500 } as never)),
+            NO_ANSWER,
+        ],
+        [
+            'a visit, signed out',
+            byVisit,
+            answers((to) => to.onHttpException?.({ status: 401 } as never)),
+            'You are signed out. Your numbers are kept.',
+        ],
+        [
+            'a visit that leads to the sign-in page',
+            byVisit,
+            answers((to) => to.onSuccess?.({ component: 'auth/Login' } as never)),
+            NO_ANSWER,
+        ],
+        ['a visit that is stopped', byVisit, answers((to) => to.onFinish?.({} as never)), NO_ANSWER],
+        ['"Load again"', loadAgain, noPage, NO_ANSWER],
+    ])('it does not arrive, and the numbers stay, also after a reload: %s', async (_name, way, fails, words) => {
+        const mounted = await way.show();
+        fails();
+        await tap(mounted, way.button);
+        await tap(mounted, 'Leave them');
+        expect(mounted.text()).toContain(words);
+        expect(mounted.text()).toContain(way.button);
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+        expect(valueOf(await way.again(), 'drawer_now')).toBe('3,270');
+    });
+
+    it.each<[string, typeof byRequest, () => unknown, Reply[]]>([
+        ['"Go on" by a request', byRequest, () => {}, []],
+        ['"Go on" by a visit', byVisit, answers((to) => to.onSuccess?.({ component: 'Today/Show' } as never)), []],
+        ['"Load again"', loadAgain, () => {}, [DAY, { answer: 'ready', lines: [], seen_hash: 'undo-1' }]],
+    ])('it arrives, and nothing of the card is kept: %s', async (_name, way, arrives, replies) => {
+        const mounted = await way.show();
+        arrives();
+        await tap(mounted, way.button);
+        expect(keptInTab()).toHaveLength(1);
+        await tap(mounted, 'Leave them', ...replies);
+        expect(keptInTab()).toEqual([]);
+        expect(mounted.text()).not.toContain(NO_ANSWER);
+    });
+
+    it('a number that is typed while the page is on its way stays', async () => {
+        const mounted = await byVisit.show();
+        await tap(mounted, GO_ON);
+        await tap(mounted, 'Leave them');
+        expect(keptInTab()).toHaveLength(1);
+        mounted.change('drawer_now', '3,280');
+        page.visit.mock.calls[0][1].onSuccess?.({ component: 'Today/Show' } as never);
+        await look(READY);
+        expect(keptInTab()).toHaveLength(1);
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,280');
+    });
+
+    it('another shop has a card of its own, so the numbers of the first one stay', async () => {
+        const shops = [...PAGE.shops, { ...PAGE.shops[0], id: 'shop-2', name: 'Night Food' }];
+        await openWithCount();
+        const other = await open({ shops, evening: { ...OPEN, shop: 'shop-2' } });
+        expect(valueOf(other, 'drawer_now')).toBe('');
+        expect(valueOf(await open({ shops }, READY), 'drawer_now')).toBe('3,270');
+    });
 });
 
 it('of two shops the address names one', async () => {

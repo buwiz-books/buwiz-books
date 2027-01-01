@@ -73,17 +73,73 @@ interface OptionsProps extends BlankProps {
     alsoChange?: (id: string) => Record<string, string | boolean>;
 }
 
-/** Whether a choice holds something that is not offered any more. Then its card shows it as "—". */
-export function isGone(value: unknown, options: Array<{ id: string }>): boolean {
+/** Whether a choice holds something that is not offered any more. */
+function isGone(value: unknown, options: Array<{ id: string }>): boolean {
     return value !== '' && !options.some(({ id }) => id === value);
 }
 
+/**
+ * The mark "—" of a choice that is not offered any more, in a list, among chips or over an empty text field.
+ *
+ * Decided: it is a mark and never a value, because what stands in a field is what the door gets. The price is that an
+ * empty text field needs a text over it.
+ */
+export function GoneMark({ id, value, as }: { id: string; value: string; as: 'option' | 'chip' | 'text' }) {
+    const { t } = useTexts();
+    const words = t('Not offered any more');
+    switch (as) {
+        case 'option':
+            return (
+                <option value={value} aria-label={words}>
+                    —
+                </option>
+            );
+        case 'chip':
+            return (
+                <label className={`${CHIP} ${EDGE}`}>
+                    <input
+                        id={`${id}-gone`}
+                        type="radio"
+                        name={id}
+                        aria-label={words}
+                        checked
+                        readOnly
+                        className={CHIP_INPUT}
+                    />
+                    —
+                </label>
+            );
+        case 'text':
+            return (
+                <span
+                    id={`${id}-gone`}
+                    role="img"
+                    aria-label={words}
+                    className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-base"
+                >
+                    —
+                </span>
+            );
+    }
+}
+
 export function GoneChip({ card, name, options }: Pick<OptionsProps, 'card' | 'name' | 'options'>) {
-    if (!isGone(card.view.blanks[name], options)) return null;
+    const value = card.view.blanks[name];
+    return isGone(value, options) ? <GoneMark id={name} value={value as string} as="chip" /> : null;
+}
+
+/** What a list offers, and first the choice that it holds and does not offer any more. */
+export function Options({ id, value, none, options }: { id: string; value: string; none: string; options: Option[] }) {
     return (
-        <label className={`${CHIP} ${EDGE}`}>
-            <input id={`${name}-gone`} type="radio" name={name} checked readOnly className={CHIP_INPUT} />—
-        </label>
+        <>
+            {isGone(value, options) && <GoneMark id={id} value={value} as="option" />}
+            <option value="">{none}</option>
+            {options.map((option) => (
+                <option key={option.id} value={option.id}>
+                    {option.name}
+                </option>
+            ))}
+        </>
     );
 }
 
@@ -145,13 +201,7 @@ export function PickBlank({ card, name, label, options, none }: BlankProps & { o
                 aria-describedby={why ? `${name}-why` : undefined}
                 className={`${BOX} text-base ${why ? EDGE_WRONG : EDGE}`}
             >
-                {isGone(value, options) && <option value={value}>—</option>}
-                <option value="">{none}</option>
-                {options.map((option) => (
-                    <option key={option.id} value={option.id}>
-                        {option.name}
-                    </option>
-                ))}
+                <Options id={name} value={value} none={none} options={options} />
             </select>
             <Why id={name} why={why} />
         </div>

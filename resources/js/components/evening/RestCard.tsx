@@ -74,6 +74,8 @@ export function ShopAndDay({ name, day, here }: { name: string; day: string; her
 export interface Unsaved {
     day: string;
     isChoice: boolean;
+    /** Whether the tab or the phone really holds it. */
+    isKept: boolean;
 }
 
 /** The day that the shop has by now, when the card shows another one. */
@@ -86,20 +88,15 @@ export interface NextDay {
 
 export function GoOn({ next }: { next?: NextDay }) {
     const { t, locale } = useTexts();
-    const { isLoading, failure, start } = useLoad(next?.go ?? (async () => 'loaded'));
     if (!next) return null;
     const label = t('Go on to :day', { day: dayInWords(next.day, locale, 'long') });
-    return (
-        <>
-            {failure && <NotLoaded failure={failure} />}
-            <AskFirst label={isLoading ? t('One moment…') : label} unsaved={next.unsaved} go={() => void start()} />
-        </>
-    );
+    return <AskFirst label={label} unsaved={next.unsaved} go={next.go} />;
 }
 
-/** A button that leaves the card. It asks first when something on it is not saved. */
-export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: Unsaved; go: () => void }) {
+/** A button that leaves the card. It asks first when something on it is not saved, and says when it could not leave. */
+export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: Unsaved; go: () => Promise<Loaded> }) {
     const { t, locale } = useTexts();
+    const { isLoading, failure, start } = useLoad(go);
     const [isAsking, setIsAsking] = useState(false);
     const focus = useFocusAfterPress();
     if (isAsking && unsaved) {
@@ -117,7 +114,7 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: Unsa
                     onClick={() => {
                         focus.pressed();
                         setIsAsking(false);
-                        go();
+                        void start();
                     }}
                     className={QUIET_BUTTON}
                 >
@@ -137,14 +134,22 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: Unsa
         );
     }
     return (
-        <button
-            ref={focus.here}
-            type="button"
-            onClick={() => (unsaved ? setIsAsking(true) : go())}
-            className={QUIET_BUTTON}
-        >
-            {label}
-        </button>
+        <>
+            {failure && <NotLoaded failure={failure} isKept={unsaved?.isKept} />}
+            <button
+                ref={focus.here}
+                type="button"
+                aria-disabled={isLoading}
+                onClick={() => {
+                    if (isLoading) return;
+                    if (unsaved) setIsAsking(true);
+                    else void start();
+                }}
+                className={QUIET_BUTTON}
+            >
+                {isLoading ? t('One moment…') : label}
+            </button>
+        </>
     );
 }
 

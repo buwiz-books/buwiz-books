@@ -984,18 +984,18 @@ it('a person who does not close the shop any more stays on its card, and the doo
     replies.push({ answer: 'refused', why: 'The person who closes is not in this business.' });
     const again = mount(<TodayShop canSave shops={[CARWASH]} people={[]} />);
     await vi.advanceTimersByTimeAsync(0);
-    const names = () => JSON.stringify(again.find((props) => props.id === 'who_closes').children);
-    expect(names()).toContain('"—"');
+    const has = () => again.text().includes('Who closes?—');
+    expect(has()).toBe(true);
     const why = 'The person who closes is not in this business.';
     await save(again, { answer: 'refused', why });
     again.change('name', 'Carwash');
-    expect(names()).toContain('"—"');
+    expect(has()).toBe(true);
     await look({ answer: 'refused', why });
     expect(sent.at(-1)?.blanks.who_closes).toBe('1');
     await save(again, { answer: 'refused', why });
     expect(again.text()).toContain(why);
     again.change('who_closes', '');
-    expect(names()).not.toContain('"—"');
+    expect(has()).toBe(false);
     await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
 });
 

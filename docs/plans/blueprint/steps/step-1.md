@@ -490,7 +490,7 @@ What a card does when something around it changes. Each row has its test in `act
 | The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
 | The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out." with Sign in, and "Your numbers are kept." only when the tab or the phone holds this card. The button is there again. | as they were |
 | The blanks are replaced as a whole: a card brought back, the next card, another shop, load again | Ignores every answer that is still on its way, because it belongs to the card before. | of the new card |
-| A person, a place or a shop is not offered any more | The choice stays on every card, also in a line of an evening and after a change of another blank, until the person takes another one or empties it. A blank that holds a value always has its field, also when nothing else is offered (who got it, paid from, which shop, stays in the drawer), a list and the chips show the value as "—", and the door refuses it with its sentence. A field that was there because of its value stays for the life of the card when it is emptied (who got it). | kept, with the choice |
+| A person, a place or a shop is not offered any more | The choice stays on every card, also in a line of an evening and after a change of another blank, until the person takes another one or empties it. A blank that holds a value always has its field, also when nothing else is offered (who got it, paid from, which shop, stays in the drawer), the card shows the mark "—" (`GoneMark`: in a list, among chips, or over an empty text field, for a screen reader "Not offered any more"), and the door refuses it with its sentence. A field that was there because of its value stays for the life of the card when it is emptied (who got it). A mark is never the value of a field: a text field holds only what the person types, so the first letter takes the place of the choice, and Backspace empties it. `Boxes.test: the mark of a person who is not offered any more` | kept, with the choice |
 | A blank changes | The tab holds what is on the card now, so a reload brings back the newest numbers. | written again, under the same key |
 | The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The same request again is offered: "No answer yet. Save again." | kept, with the lock, in the tab and on the phone |
 | "Save again" got no answer that opens the card | Has one way out, "Leave this one". It asks "It may be saved. Look at the entries first. Leave it?" with "Leave it" and "Keep". "Leave it" starts an empty card. A card that was saved and is typed again meets the question "another one?" (a cost), or is refused for its name (a shop). | dropped when it is left, with a new key |
@@ -1026,6 +1026,7 @@ Decided: the closing and "We were closed" are one thing for the page, the card i
 | open, boxes empty, and nothing was saved or taken back here, also after a press on Save or a number that was cleared | Save. "We were closed" | The card is the evening of the new day, as soon as the page has that day. Only this state follows by itself, and not on an address that names the day |
 | open, something typed, also a kept card after a reload | Save | and "Go on", above the boxes. It asks first |
 | open, and the number is cleared after the new day came | Save. "We were closed" | stays until the page asks again for its newest values, so that the day does not change while a number is typed again. "Go on" does not ask |
+| "Go on" after a save that the door answered with "done", also when the day can not be read after it | Undo, or "Load again" | "Go on" does not ask. `SavedDay.test: "not saved" is said only of what the door did not save` |
 | "Go on" with numbers that are not saved, also after an Undo | "Your numbers for January 18, 2027 are not saved. Leave them?" with "Leave them" and "Keep" | "Leave them" goes on. "Keep" stays, and the focus goes back to "Go on" |
 | locked, or a request is on its way | "Save again", and "Leave this one" as in 6 | no "Go on" until there is an answer |
 | the card of "We were closed" | Save. "We were open" opens the boxes | and "Go on". With "every week" chosen it asks first |
@@ -1038,8 +1039,21 @@ Decided: the closing and "We were closed" are one thing for the page, the card i
 - A page that is loaded again begins on the day of the shop, or on the day of a kept card that holds something.
 - The box for what stays is empty and names no number of the shop, because that number is often what the drawer began with.
 - A line that is empty again is no line, so there is no button to take one out.
-- "Go on" asks for the evening of the day that the shop has now and leaves the card only when it is there. Without an answer it says so, and the numbers stay. On an address that names a day it goes to the address of the shop.
+- "Go on" asks for the evening of the day that the shop has now. On an address that names a day it goes to the address of the shop.
 - A person is typed by name. The names of the business are offered, and the door finds the person or makes a new one.
+
+Decided: numbers are "not saved" when the card holds something and the last answer of the door for exactly this content was not "done". After an Undo that was done they are not saved again. Reason: a reading that fails later does not change what was saved. Price: a save that was taken back on another phone counts as saved until the page has read the day. "Go on" and "Load again" ask only by this rule.
+
+Decided: a card is emptied only when what replaces it is there. Reason: without a network the person would lose both. Price: they wait for the answer. `DayCard.test: a card is emptied only when what replaces it is there` walks each way.
+
+| The person leaves the card by | It arrives | It does not arrive |
+|---|---|---|
+| "Go on", by a request | the evening of the new day, and the old card is not kept | the numbers stay, also after a reload, with "No answer yet. Try again." |
+| "Go on", by a visit to the address of the shop | the same | the same, also when the visit leads to the sign-in page. Signed out it says so |
+| "Load again" under "January 18, 2027 is saved already." | the saved day, and the card is not kept | the same |
+| another shop, or an open day of the sum | that evening. The numbers stay kept for their own address | the card stays as it is |
+
+What is typed while the answer is on its way stays on the card too.
 
 **Tests**
 

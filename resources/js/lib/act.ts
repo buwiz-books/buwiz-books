@@ -106,6 +106,12 @@ export class Act {
         return this.options.action === 'day.close' || this.options.action === 'day.rest';
     }
 
+    /** Whether the last answer of the door for exactly this content was "done", and nobody took that save back. */
+    get isSaved(): boolean {
+        const { says } = this.view;
+        return says?.kind === 'saved' && isSaveOfTheCard(says);
+    }
+
     get isUntouched(): boolean {
         return !this.isTouched && !this.view.says;
     }
@@ -244,14 +250,20 @@ export class Act {
      * The next card, with a new key. The typed numbers stay when the receipt is not their save, or was taken back: then
      * the card carries `saved` with them, which is what the receipt says about the shop.
      */
-    next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }, isTakenBack = false) {
+    next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
-        if (isSaveOfTheCard(says) && !isTakenBack) return this.start(empty);
+        if (this.isSaved) return this.start(empty);
         const typed = { ...this.view.blanks, ...saved.blanks };
         this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
         this.isTouched = true;
         this.keepInTab();
+    }
+
+    /** The save of this card does not stand any more, so what is on the card is not saved. */
+    takeBack() {
+        const { says } = this.view;
+        if (says?.kind === 'saved') this.set({ says: { ...says, how: 'already_taken_back' } });
     }
 
     /**
@@ -439,7 +451,8 @@ export class Act {
         return card;
     }
 
-    private forget() {
+    /** Nothing of this card is kept for a page that opens later. */
+    forget() {
         const { keepAs } = this.options;
         if (!keepAs) return;
         phoneStorage.remove(`${keepAs}:${this.key}`);

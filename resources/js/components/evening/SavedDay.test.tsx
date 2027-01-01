@@ -591,6 +591,48 @@ describe('an Undo whose day is not read', () => {
     });
 });
 
+describe('"not saved" is said only of what the door did not save', () => {
+    const goesOn = async (mounted: Mounted) => {
+        server.page = { ...PAGE, evening: ON_THE_19TH };
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+        await tap(mounted, 'Go on to January 19, 2027');
+    };
+    const saves = async (...replies: Reply[]) => savesAs(SAVED, ...replies);
+    const savesAs = async (evening: Evening, ...replies: Reply[]) => {
+        const mounted = await openWithCount();
+        server.page = { ...PAGE, evening };
+        server.days['2027-01-18'] = SAVED;
+        await save(mounted, ...replies);
+        return mounted;
+    };
+    const undoes = async (receipt_id: string, ...replies: Reply[]) => {
+        const mounted = await savesAs({ ...SAVED, receipt_id }, DONE, { ...DAY, receipt_id }, LOOK_AT_UNDO);
+        await tap(mounted, 'Undo', UNDONE, ...replies);
+        return mounted;
+    };
+    const OTHER = { answer: 'refused', why: 'It was saved before, with other values.', receipt: RECEIPT };
+
+    it.each<[string, () => Promise<Mounted>, boolean]>([
+        ['saved, and the day is not read', () => saves(DONE, 'lost'), false],
+        ['saved already, and the day is not read', () => saves({ ...DONE, answer: 'already_done' }, 'lost'), false],
+        ['saved, and the day is read', () => saves(DONE, DAY, LOOK_AT_UNDO), false],
+        ['saved before with other values', () => saves(OTHER, 'lost'), true],
+        ['saved and taken back before', () => saves({ ...DONE, answer: 'already_taken_back' }, 'lost'), true],
+        ['taken back, and the day is not read', () => undoes('receipt-1', 'lost'), true],
+        ['taken back, and the day is read', () => undoes('receipt-1', OPEN_DAY), true],
+        ['the Undo of a fix, and the day is not read', () => undoes('fix-2', 'lost'), false],
+    ])('"Go on" asks by the last answer of the door: %s', async (_name, show, isAsked) => {
+        const mounted = await show();
+        await goesOn(mounted);
+        expect(mounted.text().includes('are not saved. Leave them?')).toBe(isAsked);
+        if (isAsked) return;
+        expect(mounted.text()).toContain('January 19, 2027');
+        expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('');
+        await look({ answer: 'needs_blank', blanks: [] });
+    });
+});
+
 it('an Undo that is refused says why, and the day stays', async () => {
     const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
     await tap(mounted, 'Undo', { answer: 'refused', why: 'A later day is saved. Take the days back first.' });

@@ -186,6 +186,49 @@ it.each<[string, Line, string]>([
     expect(mounted.text().includes('—')).toBe(line[blank] === 'box' || list === 'money_in_no_sale');
 });
 
+describe('the mark of a person who is not offered any more', () => {
+    const GONE = '0195f0aa-0000-7000-8000-000000000001';
+    const PERSON = 'not_paid.0.person';
+    const openGone = async () => {
+        const { blanks } = emptyEvening(OPEN, CARINDERIA);
+        const kept = { key: 'card-1', answers: {}, filledFrom: '', isLocked: false, shown: null, at: 1 };
+        const not_paid = [{ person: GONE, amount: '90' }];
+        server.tab.set(KEPT_AS, JSON.stringify({ ...kept, blanks: { ...blanks, not_paid } }));
+        return open({}, READY);
+    };
+    const sent = () => (server.sent.at(-1)!.blanks.not_paid as Line[])[0].person;
+
+    it('stands over an empty field, and the line keeps the choice', async () => {
+        const mounted = await openGone();
+        const field = mounted.find((props) => props.id === PERSON);
+        expect(field.value).toBe('');
+        const mark = mounted.find((props) => props.id === field['aria-describedby']);
+        expect(mark).toMatchObject({ children: '—', 'aria-label': 'Not offered any more' });
+        expect(sent()).toBe(GONE);
+    });
+
+    it('goes when a name is typed, and the line sends only what was typed', async () => {
+        const mounted = await openGone();
+        const field = mounted.find((props) => props.id === PERSON);
+        mounted.change(PERSON, `${field.value as string}Ana`);
+        expect(mounted.text()).not.toContain('—');
+        expect(mounted.find((props) => props.id === PERSON).value).toBe('Ana');
+        await look(READY);
+        expect(sent()).toBe('Ana');
+    });
+
+    it('goes when the person empties the field', async () => {
+        const mounted = await openGone();
+        const press = mounted.find((props) => props.id === PERSON).onKeyDown as (event: object) => void;
+        press({ key: 'Tab' });
+        expect(mounted.text()).toContain('—');
+        press({ key: 'Backspace' });
+        expect(mounted.text()).not.toContain('—');
+        await look(READY);
+        expect(sent()).toBe('');
+    });
+});
+
 it('a box that the door asked for, or that held something, stays on the card', async () => {
     const mounted = await open();
     const why = 'Write what was in the drawer in the morning.';

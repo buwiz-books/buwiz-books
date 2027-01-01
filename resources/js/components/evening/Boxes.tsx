@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
-import { BOX, EDGE, EDGE_WRONG, Group, isGone, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
+import { BOX, EDGE, EDGE_WRONG, GoneMark, Group, LABEL, Options, TextBlank, Why, whyOf } from '@/components/act/Blank';
 import { filledBlanks, type Card, type Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { nameKey } from '@/lib/nameKey';
@@ -274,9 +274,12 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
 const isId = (value: string, people: NamedPerson[]) => people.some(({ id }) => id === value);
 const LOOKS_LIKE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+/** The line holds the ID of a person who is not offered any more. */
+const isGonePerson = (value: string, people: NamedPerson[]) => LOOKS_LIKE_ID.test(value) && !isId(value, people);
+
 /** A line holds a typed name, or the ID of a person who was chosen among namesakes. */
 function nameOf(value: string, people: NamedPerson[]): string {
-    return people.find(({ id }) => id === value)?.name ?? (LOOKS_LIKE_ID.test(value) ? '—' : value);
+    return people.find(({ id }) => id === value)?.name ?? (isGonePerson(value, people) ? '' : value);
 }
 
 function namesakesOf(value: string, people: NamedPerson[]): NamedPerson[] {
@@ -457,30 +460,30 @@ function Cell({
                 onChange={(event) => onChange(event.target.value)}
                 className={look}
             >
-                {isGone(value, blank.options) && <option value={value}>—</option>}
-                <option value="">{none}</option>
-                {blank.options.map((option) => (
-                    <option key={option.id} value={option.id}>
-                        {option.name}
-                    </option>
-                ))}
+                <Options id={id} value={value} none={none} options={blank.options} />
             </select>
         );
     }
     const isMoney = blank.blank === 'amount';
     const isPerson = blank.blank === 'person';
+    const isGone = isPerson && isGonePerson(value, people);
     const input = (
         <input
             id={id}
             ref={focusWhenAdded}
             aria-label={blank.label}
-            placeholder={blank.label}
+            aria-describedby={isGone ? `${id}-gone` : undefined}
+            placeholder={isGone ? undefined : blank.label}
             inputMode={isMoney ? 'decimal' : undefined}
             list={isPerson ? 'people' : undefined}
             autoComplete="off"
             value={isPerson ? nameOf(value, people) : value}
             readOnly={isReadOnly}
             onChange={(event) => onChange(event.target.value)}
+            // The field is empty already, so only the key says that the person empties it.
+            onKeyDown={(event) => {
+                if (isGone && !isReadOnly && ['Backspace', 'Delete'].includes(event.key)) onChange('');
+            }}
             className={look}
         />
     );
@@ -488,7 +491,10 @@ function Cell({
     const namesakes = namesakesOf(value, people);
     return (
         <div className="min-w-0 space-y-2">
-            {input}
+            <div className="relative">
+                {input}
+                {isGone && <GoneMark id={id} value={value} as="text" />}
+            </div>
             {namesakes.length > 1 && (
                 <select
                     id={`${id}.which`}

@@ -18,7 +18,7 @@ import { GoOn, RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCa
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Card, type Filling } from '@/lib/act';
-import { PAGE_WAIT_MS, useNewest, type PageAnswer } from '@/lib/askPage';
+import { PAGE_WAIT_MS, useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
@@ -216,13 +216,28 @@ function EveningOfShop({
     const isStillUnused = useRef(isUnused);
     isStillUnused.current = isUnused;
 
-    const askDay = (asked: string) => ask(PAGE_WAIT_MS, pathOf(shop.id, asked));
-    /** The evening of the day that the shop has now. */
-    const askShopToday = async (): Promise<Loaded> => {
-        const answer = await askDay(shopToday);
+    const askDay = (asked: string, waitMs = PAGE_WAIT_MS) => ask(waitMs, pathOf(shop.id, asked));
+    /** Whether the page has the evening of that day now. */
+    const arriveAt = async (asked: string, waitMs?: number): Promise<Loaded> => {
+        const answer = await askDay(asked, waitMs);
         if (answer.kind !== 'values') return answer.kind;
         const { evening: got } = answer.values;
-        return got?.shop === shop.id && got.day === shopToday ? 'loaded' : 'none';
+        return got?.shop === shop.id && got.day === asked ? 'loaded' : 'none';
+    };
+    /**
+     * Every way of leaving what is on the cards for something that the server has.
+     *
+     * Decided: a card is emptied only when what replaces it is there, because a person without a network would else lose
+     * both. The price is that they wait for the answer. What is typed while they wait stays too.
+     */
+    const leave = async (arrive: () => Promise<Loaded>, empty: () => void): Promise<Loaded> => {
+        const left = both.map(({ act }) => act.view.blanks);
+        const loaded = await arrive();
+        const isAsLeft = both.every(
+            ({ act }, at) => !isHeldBy(act) && (act.isUntouched || act.view.blanks === left[at]),
+        );
+        if (loaded === 'loaded' && isAsLeft) empty();
+        return loaded;
     };
 
     useEffect(() => {
@@ -232,7 +247,7 @@ function EveningOfShop({
     useEffect(() => {
         if (!isUnused || evening.day !== day || shopToday === day) return;
         setIsFollowing(true);
-        void askShopToday().then((loaded) => {
+        void arriveAt(shopToday).then((loaded) => {
             setIsFollowing(false);
             if (loaded === 'loaded' && isStillUnused.current) onShow(shopToday);
         });
@@ -252,7 +267,7 @@ function EveningOfShop({
         if (!saved) return;
         if (saved.isPressed) focus.pressed();
         void askDay(day);
-    }, [saved]);
+    }, [saved?.receipt]);
     // The door knows something newer about the day than the page.
     useEffect(() => {
         if (doorSays && !saved && state !== known?.state) void askDay(day);
@@ -279,25 +294,25 @@ function EveningOfShop({
         leaveRest(day);
         setOpened({ isRest: false, day, version });
     };
-    const goOn = async (): Promise<Loaded> => {
-        if (dayAsked) {
-            // The address names the day, so the day of the shop has another address.
-            if (!card.act.isUntouched) card.act.load(empty);
-            leaveRest(day);
-            router.visit(workspacePath(workspace?.slug ?? '', `/today?shop=${shop.id}`));
-            return 'loaded';
-        }
-        const loaded = await askShopToday();
-        if (loaded !== 'loaded' || [card, rest].some(({ act }) => isHeldBy(act))) return loaded;
-        setUndone('');
-        setOpened(null);
-        if (!card.act.isUntouched) card.act.load(emptyEvening(onDay(shopToday), shop));
-        leaveRest(shopToday);
-        focus.pressed();
-        onShow(shopToday);
-        return 'loaded';
-    };
-    const unsavedOnCard = work.isEmpty || isRestSaved ? undefined : { day, isChoice: work.isRest };
+    const goOn = () =>
+        dayAsked
+            ? // The address names the day, so the day of the shop has another address.
+              leave(
+                  () => arriveByVisit(workspacePath(workspace?.slug ?? '', `/today?shop=${shop.id}`)),
+                  () => both.forEach(({ act }) => act.forget()),
+              )
+            : leave(
+                  () => arriveAt(shopToday),
+                  () => {
+                      setUndone('');
+                      setOpened(null);
+                      if (!card.act.isUntouched) card.act.load(emptyEvening(onDay(shopToday), shop));
+                      leaveRest(shopToday);
+                      focus.pressed();
+                      onShow(shopToday);
+                  },
+              );
+    const unsavedOnCard = holdsUnsaved(work) ? { day, isChoice: work.isRest, isKept: work.act.isKept } : undefined;
     const next =
         shopToday === day || isHeld || isFollowing ? undefined : { day: shopToday, unsaved: unsavedOnCard, go: goOn };
 
@@ -305,13 +320,17 @@ function EveningOfShop({
         const note = state === 'saved' && !isHeld && unsavedOnCard && (
             <SavedAlready
                 unsaved={unsavedOnCard}
-                onLoad={() => {
-                    setOpened(null);
-                    work.act.load(work.emptyOn(day));
-                    onShow(day);
-                    focus.pressed();
-                    void askDay(day);
-                }}
+                onLoad={() =>
+                    leave(
+                        () => arriveAt(day, WAIT_MS),
+                        () => {
+                            setOpened(null);
+                            work.act.load(work.emptyOn(day));
+                            onShow(day);
+                            focus.pressed();
+                        },
+                    )
+                }
             />
         );
         if (work.isRest && !saved) {
@@ -368,18 +387,21 @@ function EveningOfShop({
                 isToday={day === shopToday}
                 focus={focus}
                 onUndoing={() => setUndone(day)}
-                onUndone={() => {
+                onUndone={(receipt) => {
                     setUndone(day);
+                    // The Undo of a fix leaves the save of the card as it is.
+                    if (receipt && receipt === saved?.receipt.id) work.act.takeBack();
                     return askDay(day);
                 }}
+                onNotSaved={() => card.act.takeBack()}
                 onOpen={() => {
-                    card.act.next(empty, undefined, true);
+                    card.act.next(empty);
                     openBoxes();
                     void askDay(day);
                 }}
                 onChanged={(state) => {
                     // The boxes of a day that was taken back on another phone have what was saved here.
-                    if (state === 'open') card.act.next(empty, undefined, true);
+                    if (state === 'open') card.act.next(empty);
                     else if (!card.act.isUntouched) card.act.load(empty);
                     openBoxes();
                     if (state === 'rest') setOpened(null);
@@ -421,6 +443,33 @@ interface CardOfEvening extends Card {
 
 /** A request is out, or has no answer. */
 const isHeldBy = ({ view }: { view: ActView }) => view.busy || view.isLocked;
+
+/**
+ * Whether the card holds something that is not saved. Every question before a card is left comes from here.
+ *
+ * Decided: the last answer of the door for exactly this content decides, because what the page reads later can fail.
+ * The price is that a save which was taken back on another phone counts as saved until the page has read the day.
+ */
+const holdsUnsaved = ({ isEmpty, act }: CardOfEvening) => !isEmpty && !act.isSaved;
+
+/** Goes to another address of this page, and says whether that page came. A failure leaves everything as it is. */
+function arriveByVisit(url: string): Promise<Loaded> {
+    return new Promise((say) =>
+        router.visit(url, {
+            // The sign-in page is no evening.
+            onSuccess: ({ component }) => say(component === 'Today/Show' ? 'loaded' : 'none'),
+            onHttpException: ({ status }) => {
+                say(status === 401 ? 'signed_out' : 'none');
+                return false;
+            },
+            onNetworkError: () => {
+                say('none');
+                return false;
+            },
+            onFinish: () => say('none'),
+        }),
+    );
+}
 
 /** The state of a day by the save that stands, which the door names. Without one a rest day can still be closed. */
 function stateBy(receipt: Receipt | null, before: Evening['state'] | undefined): Evening['state'] | undefined {
