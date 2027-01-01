@@ -523,6 +523,18 @@ fn is_month_or_another_word(key: &str) -> bool {
     matches!(key, "jan" | "mar" | "april" | "may" | "mayo" | "june" | "jun")
 }
 
+fn is_any_month(key: &str) -> bool {
+    is_month(key) || is_month_or_another_word(key)
+}
+
+/// A short form of a month that a point can follow.
+fn is_short_month(key: &str) -> bool {
+    matches!(
+        key,
+        "jan" | "feb" | "mar" | "apr" | "aug" | "sep" | "sept" | "oct" | "nov" | "dec"
+    )
+}
+
 fn is_part_of_the_day(key: &str) -> bool {
     matches!(key, "umaga" | "tanghali" | "hapon" | "gabi" | "madaling")
 }

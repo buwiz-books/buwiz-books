@@ -231,7 +231,8 @@ fn unclear_numbers_are_asked() {
         ("5²", &["ask"]),
         ("3\u{336}2\u{336}", &["ask"]),
         ("may 18", &["ask"]),
-        ("Utang ni Jun 20", &["ask"]),
+        ("Utang ni Jun 20", &["20"]),
+        ("Jun 20", &["ask"]),
         ("Jan. 18", &["ask"]),
         ("18 June", &["ask"]),
         // One is mostly an article.
@@ -251,15 +252,15 @@ fn counts_times_dates_are_not_money() {
         ("alas 8", &["time"]),
         ("alas-8", &["time"]),
         ("alas otso", &["time"]),
-        ("8 ng gabi", &["time"]),
+        ("8 ng gabi", &["ask"]),
         ("2027-01-18", &["date"]),
         ("1/18/2027", &["date"]),
         ("1/18", &["date"]),
         ("January 18", &["date"]),
         ("Feb. 18", &["date"]),
         ("18 Enero", &["date"]),
-        ("ika-18", &["date"]),
-        ("18th", &["date"]),
+        ("ika-18", &["ask"]),
+        ("18th", &["ask"]),
         ("3%", &["percent"]),
         ("3 %", &["percent"]),
         ("10 percent", &["percent"]),
@@ -334,8 +335,8 @@ fn a_money_mark_makes_it_money() {
 fn the_word_before_says_what_the_first_of_two_numbers_is() {
     assert_read(&[
         ("alas 8 500 yelo", &["time", "500"]),
-        ("ika 8 500 yelo", &["date", "500"]),
-        ("Enero 8 500 yelo", &["date", "500"]),
+        ("ika 8 500 yelo", &["ask", "500"]),
+        ("Enero 8 500 yelo", &["ask", "500"]),
         ("Jan. 8 500 yelo", &["ask", "500"]),
         ("#5 500", &["label", "500"]),
         ("no. 5 500", &["label", "500"]),
@@ -492,7 +493,7 @@ fn a_number_ends_after_a_glued_measure() {
         ("1/2kg", &["count"]),
         ("250ml", &["count"]),
         ("8:30 500", &["time", "500"]),
-        ("2027-01-18 500", &["date", "500"]),
+        ("2027-01-18 500", &["ask", "500"]),
         ("5piraso", &["ask"]),
     ]);
 }
@@ -504,7 +505,7 @@ fn times_and_dates_in_every_common_form() {
         ("8 a.m. yelo 90", &["time", "90"]),
         ("January 18, 2027", &["date", "date"]),
         ("January 18 2027", &["date", "date"]),
-        ("January 18 2030 kaha", &["date", "ask"]),
+        ("January 18 2030 kaha", &["ask", "ask"]),
         ("January 18, 2027. Kaha 3,270", &["date", "date", "3270"]),
         ("18 January 2027", &["date", "date"]),
         ("June 18, 2027", &["date", "date"]),
@@ -515,7 +516,72 @@ fn times_and_dates_in_every_common_form() {
         // A year that a word follows can be an amount.
         ("January 18, 2030 kaha", &["date", "ask"]),
         ("2027", &["2027"]),
-        ("utang ni Jun 20, 90", &["ask", "90"]),
+        ("utang ni Jun 20, 90", &["20", "90"]),
+    ]);
+}
+
+#[test]
+fn a_date_is_sure_only_in_a_whole_form() {
+    assert_read(&[
+        ("noong January 18", &["date"]),
+        ("Petsa: January 18", &["ask"]),
+        ("today is January 18, kaha 500", &["date", "500"]),
+        ("ngayon ay ika-18 ng Enero", &["date"]),
+        ("ika 18 ng Enero, 2027", &["date", "date"]),
+        ("January 18th, 2027, kaha 500", &["date", "date", "500"]),
+        ("on 1/18", &["date"]),
+        ("Closed on 1/18", &["ask"]),
+        ("Sabon 20/5", &["ask"]),
+        ("Dec. 24. Kaha 500", &["date", "500"]),
+        ("Kaha Dec. 24", &["ask"]),
+        ("18 Dec. Kaha 500", &["date", "500"]),
+        ("Mar. 18, 2027", &["date", "date"]),
+        // A point after a whole month ends the sentence.
+        ("Bayad ng July. 20 sasakyan", &["count"]),
+        ("Sweldo ni August 20", &["20"]),
+        ("Sweldo ni Mang August 20", &["20"]),
+        ("August 20 sweldo", &["ask"]),
+        ("August 20, sweldo 500", &["date", "500"]),
+        ("Renta January 18 1,500", &["ask", "1500"]),
+        ("Yelo 20 Enero", &["ask"]),
+        ("18 January 500", &["ask", "500"]),
+    ]);
+}
+
+#[test]
+fn a_money_mark_belongs_to_one_number() {
+    assert_read(&[
+        ("January 18 Php 500", &["date", "500"]),
+        ("Alas 8 Php 500", &["time", "500"]),
+        ("alas 8 ₱500 yelo", &["time", "500"]),
+        ("table 5 Php 500", &["label", "500"]),
+        ("3 kilo ₱250", &["count", "250"]),
+        ("3 kilo P 250", &["count", "250"]),
+        ("P 150", &["150"]),
+        ("P. 150", &["150"]),
+        ("500P", &["500"]),
+        ("500 P", &["500"]),
+        ("500P 90", &["500", "90"]),
+        ("500 P. Yelo 90", &["500", "90"]),
+        ("20 P sasakyan", &["20"]),
+        ("Yelo 90 pesos 250 sabon", &["90", "250"]),
+        ("one peso 50", &["1", "50"]),
+        ("Yelo 90 pesos 3 kilo", &["90", "ask"]),
+        ("8p.m. kaha 500", &["time", "500"]),
+        ("₱8p.m.", &["8"]),
+        ("8 p.m. P 90", &["time", "90"]),
+        ("8 pm Php 90", &["time", "90"]),
+    ]);
+}
+
+#[test]
+fn a_tab_is_a_space_and_a_line_end_is_none() {
+    assert_read(&[
+        ("Yelo\t90\tsabon\t250", &["90", "250"]),
+        ("3\tkilo\t250", &["count", "250"]),
+        ("7\t80", &["ask"]),
+        ("Php.\t500", &["500"]),
+        ("yelo 7\r\n80 sabon", &["7", "80"]),
     ]);
 }
 
@@ -637,7 +703,7 @@ fn very_long_or_odd_text_is_safe() {
     for part in parts {
         let text: String = part.chars().cycle().take(4_000).collect();
         assert_whole(&text, &cut(&text));
-        assert_eq!(app::words::numbers::cut(&(text + "a")), Err(TooLong));
+        assert_eq!(app::words::numbers::cut(&(text + "a"), &[]), Err(TooLong));
     }
     assert!(cut("").pieces.is_empty());
     let peña = cut("Utang ni Pen\u{303}a 90");

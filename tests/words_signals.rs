@@ -4,7 +4,7 @@
 
 use app::words::forms::{FORMS, Hint, Says};
 use app::words::numbers::{Cut, Reading};
-use app::words::slip::{Answer, Checked, Question};
+use app::words::slip::Answer;
 use proptest::prelude::*;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -106,11 +106,6 @@ fn line(number: usize, goes_to: &str, has_words: bool) -> Value {
     })
 }
 
-/// What is open when the answer names everybody. Who it is has its own tests.
-fn is_all_known(checked: &Checked) -> bool {
-    checked.open.iter().all(|open| open.why == Question::Who)
-}
-
 /// Where the amounts go in each answer that may be saved.
 fn saved(cut: &Cut) -> Vec<&'static [&'static str]> {
     let (count, has_words, lists) = (cut.numbers().count(), cut.words().count() > 0, lists());
@@ -126,7 +121,7 @@ fn saved(cut: &Cut) -> Vec<&'static [&'static str]> {
         .filter(|blanks| {
             let checked = check_whole(cut, &lists, &blanks.answer);
             let checked = checked.expect("an answer about this sentence");
-            is_all_known(&checked) && checked.filled.len() + checked.open.len() > 0
+            checked.may_be_saved()
         })
         .map(|blanks| blanks.goes_to.as_slice())
         .collect()
@@ -167,7 +162,6 @@ fn an_amount_for_each_never_passes() {
         "bawat",
         "tig",
         "tig-",
-        "tigtig",
         "tiglilima",
         "tig-isa",
         "bawat washer",
@@ -184,7 +178,7 @@ fn another_money_never_passes() {
 
 #[test]
 fn a_code_of_another_money_beside_an_amount_never_passes() {
-    for code in ["USD", "EUR", "JPY", "SGD", "AED", "SAR", "HKD", "ALL", "XAU"] {
+    for code in ["USD", "EUR", "JPY", "SGD", "AED", "SAR", "HKD", "XAU"] {
         for amount in AMOUNTS {
             for (before, after) in [("", ""), ("po ", " po"), ("na ", " na")] {
                 assert_all_asked(&[
@@ -309,7 +303,8 @@ fn is_about_a_count(says: Says) -> bool {
 }
 
 fn signal_forms() -> impl Iterator<Item = &'static (&'static str, Says)> {
-    FORMS.iter().filter(|(_, says)| !is_about_a_count(*says))
+    let is_one = |says: Says| !is_about_a_count(says) && says != Says::Date;
+    FORMS.iter().filter(move |(_, says)| is_one(*says))
 }
 
 const PAID_IN: &[&str] = &["wallet_in", "old_debts_paid"];
@@ -322,6 +317,12 @@ const PLAIN: &str = "Tess Ben yelo tubig may will na po si sina ng siya sila ako
 const SIGNALS: &str = "nagbayad binayaran bayad utang paid hindi magbabayad not pay owes unpaid pala mali mean i-save isave \
                        save -> took kinuha daw wala walang didn't hasn't didnt hasnt";
 const NAMES: &str = "Tess Ben yelo tubig may will";
+/// The signals that are a name right after "si" and "ni". The others stand around a name.
+static AFTER_SI: LazyLock<Regex> = LazyLock::new(|| {
+    let names = "nagbayad|binayaran|bayad|utang|paid|hindi|magbabayad|not|pay|owes|unpaid|pala|mali|mean|i-save|isave|save|\
+                 didnt|hasnt";
+    Regex::new(&format!(r"\b(si|sina|ni|nina) (?:{names}) ")).expect("a pattern")
+});
 
 /// Another matcher for the same table: a regular expression for the sentences that are sure, over words with a space
 /// after each.
@@ -349,7 +350,7 @@ static SURE: LazyLock<Regex> = LazyLock::new(|| {
             Says::Way(_) => anywhere.push(format!("{}(?:(?:po|na|kahapon) )*", row(form))),
             Says::TakenBack => anywhere.push(row(form)),
             Says::Nothing => at_the_end.push(row(form)),
-            Says::Count | Says::CountThenAmount => {}
+            Says::Count | Says::CountThenAmount | Says::Date => {}
         }
     }
     // A clause without a signal. "Ay" is none between a label and its amount.
@@ -397,7 +398,7 @@ fn sure(cut: &Cut) -> Vec<&'static [&'static str]> {
     answers
         .filter(|blanks| {
             let checked = check_whole(cut, &lists, &blanks.answer);
-            is_all_known(&checked.expect("an answer about this sentence"))
+            checked.expect("an answer about this sentence").open.is_empty()
         })
         .map(|blanks| blanks.goes_to.as_slice())
         .collect()
@@ -411,7 +412,7 @@ fn each_row_of_the_forms_says_what_it_says() {
             let answers = match says {
                 Says::Way(_) | Says::TakenBack => sure(&cut(&sentence)),
                 Says::Nothing => sure(&cut(&format!("yelo 90, {sentence}"))),
-                Says::Count | Says::CountThenAmount => unreachable!("not in the signal forms"),
+                Says::Count | Says::CountThenAmount | Says::Date => unreachable!("not in the signal forms"),
             };
             let expected: &[&str] = match says {
                 Says::Way(Hint::CameToUs) => PAID_IN,
@@ -419,7 +420,7 @@ fn each_row_of_the_forms_says_what_it_says() {
                 Says::Way(Hint::StillOwed) => OWED,
                 Says::TakenBack => &["taken_back"],
                 Says::Nothing => &BLANKS,
-                Says::Count | Says::CountThenAmount => unreachable!("not in the signal forms"),
+                Says::Count | Says::CountThenAmount | Says::Date => unreachable!("not in the signal forms"),
             };
             let mut first: Vec<&str> = answers.iter().map(|answer| answer[0]).collect();
             first.dedup();
@@ -440,7 +441,9 @@ fn assert_as_the_table(words: &[&str]) {
     }
     let sentence = words.join(" ");
     let is_sure = !sure(&cut(&sentence)).is_empty();
-    assert_eq!(is_sure, SURE.is_match(&format!("{sentence} ")), "{sentence}");
+    let with_names = format!("{sentence} ");
+    let with_names = AFTER_SI.replace_all(&with_names, "$1 yelo ");
+    assert_eq!(is_sure, SURE.is_match(&with_names), "{sentence}");
 }
 
 #[test]

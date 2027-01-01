@@ -1,8 +1,7 @@
-//! What a sentence says about each of its amounts: whether it is taken back, which way the money went, which place is named,
-//! and whether a signal leaves it open. A clause with a signal is in a form of `FORMS` from end to end, or it is asked.
+//! What a sentence says about each of its amounts: whether it is taken back, which way the money went, and
+//! whether a signal leaves it open. A clause with a signal is in a form of `FORMS` from end to end, or it is asked.
 
-use super::forms::{Hint, Item, Known, Match, Place, Says, common_place, matching, named, words_of_a_name};
-use super::is_money_word;
+use super::forms::{Hint, Item, Known, Match, Says, common_place, matching, words_of_a_name};
 use super::numbers::{Cut, End, PieceKind, Reading};
 use super::signals::{
     changes_the_number, each_sign, each_word, is_about_paying, is_arrow, is_arrow_to_the_right, is_correcting,
@@ -16,9 +15,6 @@ pub(super) struct Said {
     pub way: Option<Hint>,
     /// A signal in no form.
     pub asks: Option<Question>,
-    /// The places for money and the people that are named with it.
-    pub places: Vec<Place>,
-    pub people: Vec<Vec<String>>,
 }
 
 /// The pieces between two ends.
@@ -26,8 +22,8 @@ struct Clause<'a> {
     items: Vec<Item<'a>>,
     amounts: Vec<usize>,
     asks: Option<Question>,
-    places: Vec<Place>,
-    people: Vec<Vec<String>>,
+    /// It has a word that corrects or a word for "no".
+    corrects: bool,
 }
 
 /// What is said about each piece of the cut. Only an amount can have something.
@@ -37,9 +33,8 @@ pub(super) fn said(cut: &Cut, lists: &Lists) -> Vec<Said> {
         people: words_of(&lists.people),
         places: lists.places.iter().map(|name| words_of_a_place(name)).collect(),
     };
-    let sentences = sentences(cut, &known);
+    let sentences = sentences(cut);
     let mut said = vec![Said::default(); cut.pieces.len()];
-    name_places_and_people(&sentences, &mut said);
     for (position, sentence) in sentences.iter().enumerate() {
         read_sentence(sentence, &known, position + 1 == sentences.len(), &mut said);
     }
@@ -54,7 +49,7 @@ fn words_of_a_place(name: &str) -> Vec<String> {
         .collect()
 }
 
-fn sentences<'a>(cut: &'a Cut, known: &Known) -> Vec<Vec<Clause<'a>>> {
+fn sentences(cut: &Cut) -> Vec<Vec<Clause<'_>>> {
     let mut sentences = vec![Vec::new()];
     let mut start = 0;
     for end in 0..=cut.pieces.len() {
@@ -64,7 +59,7 @@ fn sentences<'a>(cut: &'a Cut, known: &Known) -> Vec<Vec<Clause<'a>>> {
         }
         if start < end {
             let clauses = sentences.last_mut().expect("the sentence that is open");
-            clauses.push(Clause::of(cut, start..end, known));
+            clauses.push(Clause::of(cut, start..end));
         }
         if kind == End::Sentence && sentences.last().is_some_and(|clauses| !clauses.is_empty()) {
             sentences.push(Vec::new());
@@ -76,17 +71,17 @@ fn sentences<'a>(cut: &'a Cut, known: &Known) -> Vec<Vec<Clause<'a>>> {
 }
 
 impl<'a> Clause<'a> {
-    fn of(cut: &'a Cut, range: std::ops::Range<usize>, known: &Known) -> Self {
+    fn of(cut: &'a Cut, range: std::ops::Range<usize>) -> Self {
         let mut clause = Self {
             items: Vec::new(),
             amounts: Vec::new(),
             asks: None,
-            places: Vec::new(),
-            people: Vec::new(),
+            corrects: false,
         };
         for position in range.clone() {
             let has_an_amount = !clause.amounts.is_empty();
             let signal = signal_at(cut, position, position == range.start || has_an_amount);
+            clause.corrects |= signal == Some(Question::WasItCorrected);
             // A word about paying says best what to ask.
             if clause.asks.is_none() || signal == Some(Question::WhichWay) {
                 clause.asks = signal.or(clause.asks);
@@ -96,7 +91,6 @@ impl<'a> Clause<'a> {
                 clause.amounts.push(position);
             }
         }
-        (clause.places, clause.people) = named(&clause.items, known);
         clause
     }
 }
@@ -113,11 +107,12 @@ fn is_amount(piece: &PieceKind) -> bool {
 
 fn item_at(cut: &Cut, position: usize, is_signal: bool) -> Option<Item<'_>> {
     match &cut.pieces[position].kind {
-        PieceKind::Word(word) if is_money_word(&word.key) => None,
+        PieceKind::Word(word) if word.is_a_money_mark => None,
         PieceKind::Word(word) => Some(Item::Word {
             key: &word.key,
             typed: &word.text,
             is_signal,
+            is_a_name: word.is_a_name,
         }),
         kind @ PieceKind::Number(_) if is_amount(kind) => Some(Item::Number(position)),
         PieceKind::Number(_) => Some(Item::Other),
@@ -160,6 +155,7 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
                 matches!(number.reading, Reading::Weak(_)) && number.text.to_lowercase().starts_with("tig");
             is_for_each.then_some(Question::WhichAmount)
         }
+        PieceKind::Word(word) if word.is_a_name => None,
         PieceKind::Word(word) => {
             let key = word.key.as_str();
             let is_in_a_time = key == "m" && position.checked_sub(1).and_then(|at| mark_at(cut, at)) == Some('.');
@@ -190,21 +186,10 @@ fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [S
         let here = &clauses[start..clauses.len().min(start + 3)];
         let items = here.iter().map(|clause| clause.items.as_slice()).collect::<Vec<_>>();
         let found = matching(&items.join(&Item::Comma), known);
-        if let Some(Match {
-            says,
-            person,
-            numbers,
-            length,
-        }) = found
-        {
+        if let Some(Match { says, numbers, length }) = found {
             let taken = clauses_in(here, length);
             if says != Says::Nothing || (is_last && start + taken == clauses.len()) {
                 apply(says, &numbers, said);
-                if let Some(person) = person {
-                    numbers
-                        .iter()
-                        .for_each(|number| said[*number].people = vec![person.clone()]);
-                }
                 start += taken;
                 continue;
             }
@@ -239,52 +224,9 @@ fn clauses_in(clauses: &[Clause], length: usize) -> usize {
 fn apply(says: Says, numbers: &[usize], said: &mut [Said]) {
     match (says, numbers) {
         (Says::Way(hint), numbers) => numbers.iter().for_each(|number| said[*number].way = Some(hint)),
-        (Says::TakenBack, [back, new @ ..]) => {
-            said[*back].is_taken_back = true;
-            // The label of the first number is also the label of the new one.
-            let Said { places, people, .. } = said[*back].clone();
-            for new in new {
-                said[*new].places.extend(&places);
-                said[*new].people.extend(people.iter().cloned());
-            }
-        }
-        (Says::TakenBack, []) | (Says::Nothing | Says::Count | Says::CountThenAmount, _) => {}
+        (Says::TakenBack, [back, ..]) => said[*back].is_taken_back = true,
+        (Says::TakenBack, []) | (Says::Nothing | Says::Count | Says::CountThenAmount | Says::Date, _) => {}
     }
-}
-
-/// A name in a clause without an amount can belong to the amount before it and to the one after it, in the same sentence or
-/// else in the ones beside it.
-fn name_places_and_people(sentences: &[Vec<Clause>], said: &mut [Said]) {
-    for (position, sentence) in sentences.iter().enumerate() {
-        let (before, after) = (&sentences[..position], &sentences[position + 1..]);
-        let has_an_amount = sentence.iter().any(|clause| !clause.amounts.is_empty());
-        for (position, clause) in sentence
-            .iter()
-            .enumerate()
-            .filter(|(_, clause)| !clause.places.is_empty() || !clause.people.is_empty())
-        {
-            let amounts: Vec<usize> = if !clause.amounts.is_empty() {
-                clause.amounts.clone()
-            } else if has_an_amount {
-                amounts_beside(sentence[..position].iter(), sentence[position..].iter())
-            } else {
-                amounts_beside(before.iter().flatten(), after.iter().flatten())
-            };
-            for amount in amounts {
-                said[amount].places.extend(&clause.places);
-                said[amount].people.extend(clause.people.iter().cloned());
-            }
-        }
-    }
-}
-
-fn amounts_beside<'a>(
-    before: impl DoubleEndedIterator<Item = &'a Clause<'a>>,
-    mut after: impl Iterator<Item = &'a Clause<'a>>,
-) -> Vec<usize> {
-    let last = before.rev().find_map(|clause| clause.amounts.last());
-    let first = after.find_map(|clause| clause.amounts.first());
-    last.into_iter().chain(first).copied().collect()
 }
 
 fn ask(said: &mut Said, why: Option<Question>) {
@@ -292,7 +234,8 @@ fn ask(said: &mut Said, why: Option<Question>) {
     said.is_taken_back = false;
 }
 
-/// "Ay mali, sorry po." alone can be about the amount before it or the one after it.
+/// "Ay mali, sorry po." alone can be about the amount before it or the one after it, and "Mali, 100 pala." also about the
+/// one before it.
 fn ask_around_sentences_without_a_number(sentences: &[Vec<Clause>], known: &Known, said: &mut [Said]) {
     let amounts_of = |sentence: &Vec<Clause>| -> Vec<usize> {
         sentence
@@ -304,6 +247,11 @@ fn ask_around_sentences_without_a_number(sentences: &[Vec<Clause>], known: &Know
     for (position, sentence) in sentences.iter().enumerate() {
         let amounts = amounts_of(sentence);
         if let Some(first) = amounts.first() {
+            let mut begin = sentence.iter().take_while(|clause| clause.amounts.is_empty());
+            let begins_with_a_correction = begin.any(|clause| clause.corrects);
+            if let Some(last) = last.filter(|_| begins_with_a_correction) {
+                ask(&mut said[last], Some(Question::WasItCorrected));
+            }
             ask_if(&mut said[*first], waiting.take());
             last = amounts.last().copied();
             continue;

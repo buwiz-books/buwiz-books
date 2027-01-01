@@ -1,16 +1,16 @@
 //! The answer about a sentence, and its check. The answer only points: at a number, at a place for it, at words of the
 //! sentence and at lines of short lists. What the check lets through has only amounts that our code read.
 //!
-//! Decided: the check guarantees the numbers: each one once, none made up and none lost. Where a number goes (the blank, the
-//! person and the place) is a proposal of the answer, and the check refuses the contradictions that the forms and the lists
-//! can see. The card shows every number with its blank, person and place, and nothing is saved without the press.
+//! Decided: the check guarantees the numbers: each once, none made up, none lost. It checks the direction of pay-and-owe
+//! sentences by the listed forms. It does not compare the person or the place of the answer with the words; the card shows
+//! both beside every number, and nothing is saved without the press.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::forms::{Hint, Place, is_same_person};
-use super::numbers::{Amount, Cut, Name, Number, NumberName, PieceKind, Reading, WordName};
+use super::forms::Hint;
+use super::numbers::{Amount, Ask, Cut, Name, Number, NumberName, PieceKind, Reading, WordName};
 use super::said::{Said, said};
 use crate::actions::day_sum::DRAWER;
 use crate::actions::kinds::name_key;
@@ -168,7 +168,7 @@ pub enum Question {
     TwoForOneBlank,
     /// Our code can not read it alone. Its reading has what can be offered.
     WhichAmount,
-    /// The answer calls it money, and our code does not.
+    /// The answer calls it money, and our code does not. Or it can be a part of a date and an amount.
     IsItMoney,
     /// Our code calls it money, and the answer does not.
     IsItNotMoney,
@@ -240,7 +240,7 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
     for (piece, said) in cut.pieces.iter().zip(said(cut, lists)) {
         if let PieceKind::Number(number) = &piece.kind {
             let lines = lines.get(&number.name).map_or(&[][..], Vec::as_slice);
-            found.push((number.name, find(&said, number, answer.action, lines, lists)));
+            found.push((number.name, find(&said, number, answer.action, lines)));
         }
     }
     ask_about_two_for_one_blank(&mut found, &lines);
@@ -411,7 +411,7 @@ fn in_list<const LETTER: char>(list: &[String], name: Option<Name<LETTER>>) -> R
     }
 }
 
-fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed], lists: &Lists) -> Found {
+fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed]) -> Found {
     let line = match lines {
         [] => None,
         [line] => Some(line),
@@ -420,7 +420,8 @@ fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed], lis
     match &number.reading {
         Reading::NotMoney(_) => no_amount(line, Found::NotMoney),
         Reading::Weak(_) => no_amount(line, Found::Weak),
-        Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => {
+        Reading::Ask(Ask::IsItMoney) => Found::Open(Question::IsItMoney),
+        Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(Ask::Times { .. } | Ask::Amount) => {
             let is_back = line.is_some_and(|line| line.goes_to == GoesTo::TakenBack);
             if said.is_taken_back && is_back {
                 Found::TakenBack
@@ -429,7 +430,7 @@ fn find(said: &Said, number: &Number, action: SlipAction, lines: &[Pointed], lis
             }
         }
         Reading::One(amount) => line.map_or(Found::Open(Question::LeftOut), |line| {
-            fill(said, amount, action, line, lists).unwrap_or_else(Found::Open)
+            fill(said, amount, action, line).unwrap_or_else(Found::Open)
         }),
     }
 }
@@ -453,7 +454,7 @@ fn no_amount(line: Option<&Pointed>, found: Found) -> Found {
     }
 }
 
-fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed, lists: &Lists) -> Result<Found, Question> {
+fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed) -> Result<Found, Question> {
     match (said.is_taken_back, line.goes_to == GoesTo::TakenBack) {
         (true, true) => return Ok(Found::TakenBack),
         (false, false) => {}
@@ -465,12 +466,6 @@ fn fill(said: &Said, amount: &Amount, action: SlipAction, line: &Pointed, lists:
     }
     if said.way.is_some_and(|hint| disagrees(hint, line.goes_to)) {
         return Err(Question::WhichWay);
-    }
-    if !is_at_the_named_place(said, line, lists) {
-        return Err(Question::WhichPlace);
-    }
-    if !has_the_named_person(said, line) {
-        return Err(Question::Who);
     }
     if amount.value().is_zero() && needs_more_than_zero(&blank) {
         return Err(Question::Zero);
@@ -544,54 +539,6 @@ fn ask_about_both_lists(found: &mut [(NumberName, Found)]) {
             if not_paid.contains(&key) && paid.contains(&key) {
                 *found = Found::Open(Question::InBothLists);
             }
-        }
-    }
-}
-
-/// Whether the money is where the sentence says. Without a place it is in the drawer.
-fn is_at_the_named_place(said: &Said, line: &Pointed, lists: &Lists) -> bool {
-    match line.goes_to {
-        GoesTo::NotPaid
-        | GoesTo::SaidTotal
-        | GoesTo::MoneyInNoSale
-        | GoesTo::NotMoney
-        | GoesTo::TakenBack
-        | GoesTo::NotSure => true,
-        GoesTo::PaidOut
-        | GoesTo::OldDebtsPaid
-        | GoesTo::WalletIn
-        | GoesTo::CostTotal
-        | GoesTo::DrawerNow
-        | GoesTo::ITook
-        | GoesTo::StaysForTomorrow => {
-            let place = line.place.as_deref().unwrap_or(DRAWER);
-            said.places.iter().all(|named| match named {
-                Place::Listed(named) => lists.places[*named] == place,
-                Place::Drawer => place == DRAWER,
-                Place::Unclear => false,
-            })
-        }
-    }
-}
-
-/// Whether the answer has the person that the sentence names, in a blank that has one.
-fn has_the_named_person(said: &Said, line: &Pointed) -> bool {
-    match line.goes_to {
-        GoesTo::DrawerNow
-        | GoesTo::WalletIn
-        | GoesTo::ITook
-        | GoesTo::MoneyInNoSale
-        | GoesTo::StaysForTomorrow
-        | GoesTo::SaidTotal
-        | GoesTo::NotMoney
-        | GoesTo::TakenBack
-        | GoesTo::NotSure => true,
-        GoesTo::PaidOut | GoesTo::NotPaid | GoesTo::OldDebtsPaid | GoesTo::CostTotal => {
-            said.people.iter().all(|named| match line.people.as_slice() {
-                [Person::Known(name)] => is_same_person(named, name, true),
-                [Person::New(name)] => is_same_person(named, name, false),
-                _ => false,
-            })
         }
     }
 }

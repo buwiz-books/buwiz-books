@@ -2,7 +2,7 @@
 //! docs/plans/blueprint/steps/step-1.md have the same rows.
 
 use super::signals::is_doubt;
-use super::{can_name_a_cost, has_a_second_meaning, is_counted, is_measure};
+use super::{can_name_a_cost, has_a_second_meaning, is_any_month, is_counted, is_measure, is_month};
 use crate::actions::kinds::name_key;
 
 /// The way of the money.
@@ -25,18 +25,23 @@ pub enum Says {
     Count,
     /// The same, when the amount after it is not the smaller number.
     CountThenAmount,
+    /// The numbers are a date, and an amount with a money mark can come after it.
+    Date,
 }
 
 /// A form is matched from the first word of a clause to the last one, and a comma goes on to the next clause.
 ///
 /// "(na)" can be left out, and "si/sina" is one of the two. N is a number with or without a money mark. PERSON is a name:
 /// a person of the short list, one word, or words that all begin with a capital. LISTED is a person of the short list.
-/// LABEL is one word or more, and THING is one word that is no place for
-/// money.
+/// LABEL is one word or more, and THING is one word that is no place for money.
 ///
 /// In the forms of a count, COUNT is a number below 100 without a money mark. COUNTED is a thing that is counted and can
 /// not name a cost, MEASURE is such as "kilo", and ANY is each word that is counted. TIMES is "@", "*", "x", "times" or
 /// "tig", PER is "/", "per", "kada" or "bawat", and TIG-N is such as "tig-400".
+///
+/// In the forms of a date, MONTH is a month with no other meaning and ANY-MONTH each of them. DAY is 1 to 31, also such as
+/// "18th" and "ika-18", YEAR is such as 2027, and DATE is a whole date in digits. LEAD is a word such as "noong" that
+/// begins a date, and ₱N is an amount with a money mark.
 ///
 /// After a form about the way of the money a tail can come: see `tail`.
 pub const FORMS: &[(&str, Says)] = &[
@@ -68,7 +73,7 @@ pub const FORMS: &[(&str, Says)] = &[
     ("nagbayad (na) ako/kami (ng) N", Says::Way(Hint::WentOut)),
     ("nagbayad (na) ako/kami ng THING N", Says::Way(Hint::WentOut)),
     ("i/we (already) paid N", Says::Way(Hint::WentOut)),
-    ("i/we (already) paid PERSON N", Says::Way(Hint::WentOut)),
+    ("i/we (already) paid LABEL N", Says::Way(Hint::WentOut)),
     ("PERSON was/were paid N", Says::Way(Hint::WentOut)),
     ("kinuha ko/namin N", Says::Way(Hint::WentOut)),
     ("i/we took N", Says::Way(Hint::WentOut)),
@@ -105,10 +110,23 @@ pub const FORMS: &[(&str, Says)] = &[
     ("(THING) COUNT ANY N each/apiece", Says::Count),
     ("(THING) COUNT ANY N PER THING", Says::Count),
     ("(THING) COUNT ANY PER THING N", Says::Count),
+    ("(LEAD) MONTH DAY (₱N)", Says::Date),
+    ("(LEAD) ANY-MONTH DAY (,) YEAR", Says::Date),
+    ("(LEAD) (ika) DAY (ng) MONTH (₱N)", Says::Date),
+    ("(LEAD) (ika) DAY (ng) ANY-MONTH (,) YEAR", Says::Date),
+    ("(LEAD) DATE (₱N)", Says::Date),
 ];
 
 /// The longest label and the longest name. A longer one is in no form.
 const LONGEST: usize = 6;
+
+/// Which part of a date a number can be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DatePart {
+    Day,
+    Year,
+    Whole,
+}
 
 /// A piece of a sentence as a form sees it. A money mark is left out.
 #[derive(Debug, Clone, Copy)]
@@ -117,11 +135,14 @@ pub(super) enum Item<'a> {
         key: &'a str,
         typed: &'a str,
         is_signal: bool,
+        is_a_name: bool,
     },
     /// An amount, by its position in the cut.
     Number(usize),
     /// A number that can count what comes after it, and an amount for each. Only the cut makes these.
     Count(usize),
+    /// A number that can be a part of a date. Only the cut makes these.
+    Date(usize, DatePart),
     ForEach,
     Sign(char),
     /// An arrow to the right.
@@ -137,6 +158,7 @@ impl<'a> Item<'a> {
             Self::Word { key, .. } => Some(key),
             Self::Number(_)
             | Self::Count(_)
+            | Self::Date(..)
             | Self::ForEach
             | Self::Sign(_)
             | Self::Arrow
@@ -151,21 +173,14 @@ impl<'a> Item<'a> {
 }
 
 /// The short lists, as their words are compared.
+#[derive(Default)]
 pub(super) struct Known {
     pub people: Vec<Vec<String>>,
     pub places: Vec<Vec<String>>,
 }
 
-#[derive(Default)]
-struct Filled {
-    numbers: Vec<usize>,
-    person: Option<Vec<String>>,
-}
-
 pub(super) struct Match {
     pub says: Says,
-    /// Who fills the slot for a person.
-    pub person: Option<Vec<String>>,
     /// The amounts of the form in their order.
     pub numbers: Vec<usize>,
     /// How many items it takes, up to a comma or the end of the sentence.
@@ -175,31 +190,31 @@ pub(super) struct Match {
 /// The longest form that takes whole clauses from here on, about the words of a sentence.
 pub(super) fn matching(items: &[Item], known: &Known) -> Option<Match> {
     longest(items, known, |says| {
-        !matches!(says, Says::Count | Says::CountThenAmount)
+        matches!(says, Says::Way(_) | Says::TakenBack | Says::Nothing)
     })
 }
 
 /// The form of a clause with a count.
 pub(super) fn matching_a_count(items: &[Item]) -> Option<Match> {
-    let known = Known {
-        people: Vec::new(),
-        places: Vec::new(),
-    };
-    longest(items, &known, |says| {
+    longest(items, &Known::default(), |says| {
         matches!(says, Says::Count | Says::CountThenAmount)
     })
+}
+
+/// The form of a date from here on.
+pub(super) fn matching_a_date(items: &[Item]) -> Option<Match> {
+    longest(items, &Known::default(), |says| says == Says::Date)
 }
 
 fn longest(items: &[Item], known: &Known, is_asked_for: impl Fn(Says) -> bool) -> Option<Match> {
     let forms = FORMS.iter().filter(|(_, says)| is_asked_for(*says));
     let matches = forms.filter_map(|(form, says)| {
         let slots: Vec<&str> = form.split(' ').collect();
-        let mut filled = Filled::default();
-        let rest = rest_after(&slots, items, *says, known, &mut filled)?;
+        let mut numbers = Vec::new();
+        let rest = rest_after(&slots, items, *says, known, &mut numbers)?;
         Some(Match {
             says: *says,
-            person: filled.person,
-            numbers: filled.numbers,
+            numbers,
             length: items.len() - rest,
         })
     });
@@ -207,56 +222,72 @@ fn longest(items: &[Item], known: &Known, is_asked_for: impl Fn(Says) -> bool) -
 }
 
 /// How many items are left after the form, when it ends with a clause.
-fn rest_after(slots: &[&str], items: &[Item], says: Says, known: &Known, filled: &mut Filled) -> Option<usize> {
+fn rest_after(slots: &[&str], items: &[Item], says: Says, known: &Known, numbers: &mut Vec<usize>) -> Option<usize> {
     let Some((slot, slots)) = slots.split_first() else {
         let items = match says {
             Says::Way(_) => tail(items, Some(known)),
             Says::Count | Says::CountThenAmount => tail(items, None),
-            Says::TakenBack | Says::Nothing => items,
+            Says::TakenBack | Says::Nothing | Says::Date => items,
         };
         return matches!(items.first(), None | Some(Item::Comma)).then_some(items.len());
     };
     if let Some(words) = slot.strip_prefix('(').and_then(|slot| slot.strip_suffix(')')) {
         let with = [&[words], slots].concat();
-        return rest_after(&with, items, says, known, filled).or_else(|| rest_after(slots, items, says, known, filled));
+        return rest_after(&with, items, says, known, numbers)
+            .or_else(|| rest_after(slots, items, says, known, numbers));
     }
-    let taken = filled.numbers.len();
+    let taken = numbers.len();
     for length in 1..=LONGEST.min(items.len()) {
         let (here, rest) = items.split_at(length);
         if !fits(slot, here, known) {
             continue;
         }
-        if let [Item::Number(number) | Item::Count(number)] = here {
-            filled.numbers.push(*number);
+        if let [Item::Number(number) | Item::Count(number) | Item::Date(number, _)] = here {
+            numbers.push(*number);
         }
-        if let Some(rest) = rest_after(slots, rest, says, known, filled) {
-            if matches!(*slot, "PERSON" | "LISTED") {
-                filled.person = Some(keys(here));
-            }
+        if let Some(rest) = rest_after(slots, rest, says, known, numbers) {
             return Some(rest);
         }
-        filled.numbers.truncate(taken);
+        numbers.truncate(taken);
     }
     None
-}
-
-fn keys(items: &[Item]) -> Vec<String> {
-    let keys = items.iter().filter_map(Item::key);
-    keys.map(String::from).collect()
 }
 
 fn fits(slot: &str, items: &[Item], known: &Known) -> bool {
     let is_plain = |item: &Item| matches!(item, Item::Word { is_signal: false, .. });
     match (slot, items) {
-        ("N", [Item::Number(_)]) | ("->", [Item::Arrow]) | (",", [Item::Comma]) => true,
-        ("N" | "->" | ",", _) => false,
+        ("N" | "₱N", [Item::Number(_)]) | ("->", [Item::Arrow]) | (",", [Item::Comma]) => true,
+        ("N" | "₱N" | "->" | ",", _) => false,
         ("LABEL", words) => words.iter().all(is_plain),
         ("THING", [word]) => is_plain(word) && word.key().and_then(common_place).is_none(),
         ("THING", _) => false,
         ("LISTED", words) => is_in_list(words, &known.people),
-        ("PERSON", words) => is_in_list(words, &known.people) || is_a_name(words, known),
+        ("PERSON", words) => is_in_list(words, &known.people) || is_a_name(words),
         ("COUNT", [Item::Count(_)]) | ("TIG-N", [Item::ForEach]) => true,
         ("COUNT" | "TIG-N", _) => false,
+        ("DAY", [Item::Date(_, DatePart::Day)])
+        | ("YEAR", [Item::Date(_, DatePart::Year)])
+        | ("DATE", [Item::Date(_, DatePart::Whole)]) => true,
+        ("DAY" | "YEAR" | "DATE", _) => false,
+        (
+            "MONTH",
+            [
+                Item::Word {
+                    key, is_a_name: false, ..
+                },
+            ],
+        ) => is_month(key),
+        (
+            "ANY-MONTH",
+            [
+                Item::Word {
+                    key, is_a_name: false, ..
+                },
+            ],
+        ) => is_any_month(key),
+        ("MONTH" | "ANY-MONTH", _) => false,
+        ("LEAD", [word]) => ["noong", "on", "petsa", "date"].iter().any(|lead| word.is(lead)),
+        ("LEAD", [first, second]) => (first.is("today") && second.is("is")) || (first.is("ngayon") && second.is("ay")),
         ("TIMES", [Item::Sign(sign)]) => matches!(sign, '@' | '*'),
         ("PER", [Item::Sign(sign)]) => *sign == '/',
         ("COUNTED", [word]) => word.key().is_some_and(|key| is_counted(key) && !can_name_a_cost(key)),
@@ -271,22 +302,59 @@ fn fits(slot: &str, items: &[Item], known: &Known) -> bool {
     }
 }
 
-fn is_in_list(words: &[Item], list: &[Vec<String>]) -> bool {
-    list.iter()
-        .any(|name| name.len() == words.len() && name.iter().zip(words).all(|(name, word)| word.is(name)))
+const TITLES: [&str; 20] = [
+    "aling", "mang", "ate", "kuya", "tita", "tito", "nanay", "tatay", "lola", "lolo", "mr", "mrs", "ms", "gng", "g",
+    "dr", "sir", "ma'am", "maam", "mam",
+];
+
+fn is_title(key: &str) -> bool {
+    TITLES.contains(&key)
+}
+
+/// Whether these words are the name of one person of the list. A title can be left out when only one person fits.
+fn is_in_list(words: &[Item], people: &[Vec<String>]) -> bool {
+    let Some(words) = words.iter().map(Item::key).collect::<Option<Vec<&str>>>() else {
+        return false;
+    };
+    let is_exact = |name: &Vec<String>| name.iter().eq(&words);
+    let without_a_title = |words: &[&str]| -> Vec<String> {
+        let words = words.iter().filter(|word| !is_title(word));
+        words.map(ToString::to_string).collect()
+    };
+    let rest = without_a_title(&words);
+    let fits = |name: &&Vec<String>| name.iter().filter(|word| !is_title(word)).eq(&rest);
+    people.iter().any(is_exact) || (!rest.is_empty() && people.iter().filter(fits).count() == 1)
+}
+
+/// Whether a word is a name where it stands: a part of a name of the short list, or the word after "si", "ni" and "kay",
+/// also after a title. `before` has the words before it, the nearest one first.
+///
+/// Decided: a name is never a signal, a month, a place or a thing that is counted, because "sweldo ni August 20" and
+/// "utang ni Dong 200" are amounts.
+pub(super) fn is_a_name_here<'a>(mut before: impl Iterator<Item = &'a str>, key: &str, people: &[Vec<String>]) -> bool {
+    let is_listed = || key.chars().count() > 1 && people.iter().flatten().any(|word| word == key);
+    let mut follows = || {
+        let link = before.find(|word| !is_title(word));
+        matches!(link, Some("si" | "sina" | "ni" | "nina" | "kay" | "kina"))
+    };
+    !is_no_name(key) && (is_listed() || follows())
 }
 
 /// The name of somebody who is not in the list. Words in small letters after a name can say what was paid.
-fn is_a_name(words: &[Item], known: &Known) -> bool {
+fn is_a_name(words: &[Item]) -> bool {
     let has_a_capital = |typed: &str| typed.chars().next().is_some_and(char::is_uppercase);
     words.iter().all(|word| match word {
-        Item::Word { key, typed, is_signal } => {
-            let can_be_a_name = !is_signal && !is_no_name(key) && place_at(&[*word], known) == 0;
-            can_be_a_name && (words.len() == 1 || has_a_capital(typed))
-        }
-        Item::Number(_) | Item::Count(_) | Item::ForEach | Item::Sign(_) | Item::Arrow | Item::Comma | Item::Other => {
-            false
-        }
+        Item::Word {
+            key, typed, is_signal, ..
+        } => !is_signal && !is_no_name(key) && (words.len() == 1 || has_a_capital(typed)),
+        Item::Number(_)
+        | Item::Count(_)
+        | Item::Date(..)
+        | Item::ForEach
+        | Item::Sign(_)
+        | Item::Arrow
+        | Item::Comma
+        | Item::Other => false,
     })
 }
 
@@ -385,74 +453,13 @@ fn tail<'a>(mut items: &'a [Item<'a>], known: Option<&Known>) -> &'a [Item<'a>] 
 
 /// How many words from here on name a place for money: one of the short list, or a word that names one everywhere.
 fn place_at(items: &[Item], known: &Known) -> usize {
-    match listed_at(items, &known.places) {
-        Some(place) => known.places[place].len(),
-        None => usize::from(
-            items
-                .first()
-                .and_then(Item::key)
-                .is_some_and(|key| common_place(key).is_some()),
-        ),
-    }
-}
-
-/// The longest whole name of a list that stands here.
-fn listed_at(items: &[Item], list: &[Vec<String>]) -> Option<usize> {
-    let is_here = |name: &[String]| {
-        let words = items.get(..name.len()).unwrap_or_default();
-        let is_it = |(name, word): (&String, &Item)| word.is(name) || word.key().and_then(common_place) == Some(name);
-        !name.is_empty() && words.len() == name.len() && name.iter().zip(words).all(is_it)
-    };
-    let here = (0..list.len()).filter(|name| is_here(&list[*name]));
-    here.max_by_key(|name| list[*name].len())
-}
-
-/// A place for money that the words name: a line of the short list, or a common word that no single line has.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Place {
-    Listed(usize),
-    Drawer,
-    Unclear,
-}
-
-/// The places and the people of the lists that these words name. The words of a whole listed place name nothing else,
-/// and a common word beside them, as in "BPI bank", names no second place.
-pub(super) fn named(items: &[Item], known: &Known) -> (Vec<Place>, Vec<Vec<String>>) {
-    let (mut places, mut people) = (Vec::new(), Vec::new());
-    let mut ends_a_listed_place = false;
-    let mut at = 0;
-    while at < items.len() {
-        let here = &items[at..];
-        let mut length = 1;
-        let was_after_a_listed_place = std::mem::take(&mut ends_a_listed_place);
-        if let Some(place) = listed_at(here, &known.places) {
-            places.push(Place::Listed(place));
-            length = known.places[place].len();
-            ends_a_listed_place = true;
-        } else if let Some(person) = listed_at(here, &known.people) {
-            people.push(known.people[person].clone());
-            length = known.people[person].len();
-        } else if let Some(common) = here[0].key().and_then(common_place) {
-            let is_beside = was_after_a_listed_place || listed_at(&here[1..], &known.places).is_some();
-            if common == "drawer" || !is_beside {
-                places.push(place_of(common, known));
-            }
-        }
-        at += length;
-    }
-    (places, people)
-}
-
-/// "Bank" is the line "bpi_bank" when no other line has the word.
-fn place_of(common: &str, known: &Known) -> Place {
-    if matches!(common, "cash" | "drawer") {
-        return Place::Drawer;
-    }
-    let has_it = |place: &usize| known.places[*place].iter().any(|word| word == common);
-    let places: Vec<usize> = (0..known.places.len()).filter(has_it).collect();
-    match places.as_slice() {
-        [place] => Place::Listed(*place),
-        _ => Place::Unclear,
+    let is_it = |(name, word): (&String, &Item)| word.is(name) || word.key().and_then(common_place) == Some(name);
+    let is_here = |name: &&Vec<String>| name.len() <= items.len() && name.iter().zip(items).all(is_it);
+    let listed = known.places.iter().filter(is_here).map(Vec::len).max();
+    let is_common = items.first().and_then(Item::key).and_then(common_place).is_some();
+    match items.first() {
+        None | Some(Item::Word { is_a_name: true, .. }) => 0,
+        Some(_) => listed.unwrap_or(0).max(usize::from(is_common)),
     }
 }
 
@@ -467,22 +474,6 @@ pub(super) fn common_place(key: &str) -> Option<&'static str> {
         "kaha" | "drawer" => Some("drawer"),
         _ => None,
     }
-}
-
-/// Whether an answer names the person that the sentence names. A title can be left out for a person of the list.
-pub(super) fn is_same_person(said: &[String], answer: &str, is_listed: bool) -> bool {
-    const TITLES: [&str; 16] = [
-        "aling", "mang", "ate", "kuya", "tita", "tito", "nanay", "tatay", "mr", "mrs", "ms", "gng", "g", "dr", "sir",
-        "maam",
-    ];
-    let answer = words_of_a_name(answer);
-    let without_a_title = |name: &[String]| -> Vec<String> {
-        name.iter()
-            .filter(|word| !TITLES.contains(&word.as_str()))
-            .cloned()
-            .collect()
-    };
-    said == answer || (is_listed && without_a_title(said) == without_a_title(&answer))
 }
 
 /// The words of a name in a short list, such as "box_at_home" and "Aling Nene".

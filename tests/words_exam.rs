@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{check_whole, cut, evening, number};
+use words::{check_whole, cut, cut_with, evening, number};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +65,8 @@ impl Exam {
     }
 
     fn check(&self, sentence: &Sentence, answer: &Answer) -> Result<Checked, Refused> {
-        check_whole(&cut(&sentence.sentence), &self.lists(sentence), answer)
+        let lists = self.lists(sentence);
+        check_whole(&cut_with(&sentence.sentence, &lists), &lists, answer)
     }
 }
 
@@ -182,7 +183,7 @@ fn all_40_right_answers_give_the_right_blanks() {
     for (position, sentence) in exam.sentences.iter().enumerate() {
         let no = sentence.no;
         assert_eq!(no, position + 1);
-        let cut = cut(&sentence.sentence);
+        let cut = cut_with(&sentence.sentence, &exam.lists(sentence));
         let checked = exam.check(sentence, &sentence.answer).expect("a right answer");
         let filled: Vec<Value> = checked
             .filled
@@ -264,7 +265,7 @@ fn our_code_multiplies_for_three_washers() {
     let cut = cut(&sentence.sentence);
     let offered = cut.numbers().find_map(|number| match &number.reading {
         Reading::Ask(Ask::Times { count, each, total }) => Some((*count, each.value().clone(), total.value().clone())),
-        Reading::Ask(Ask::Amount)
+        Reading::Ask(Ask::Amount | Ask::IsItMoney)
         | Reading::One(_)
         | Reading::Choose(_)
         | Reading::Apart { .. }

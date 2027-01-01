@@ -6,10 +6,16 @@ use app::actions::day_sum::{DRAWER, Drawer, Evening, NotPaid, OldDebt, PaidOut, 
 use app::words::numbers::{Amount, Ask, Cut, NotMoney, Number, NumberName, PieceKind, Reading};
 use app::words::slip::{Answer, Blank, Checked, Lists, Person, Refused, check};
 use laravel::numeric::Decimal;
+use regex::Regex;
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 
 pub fn cut(text: &str) -> Cut {
-    app::words::numbers::cut(text).expect("a text of a usual length")
+    cut_with(text, &lists())
+}
+
+pub fn cut_with(text: &str, lists: &Lists) -> Cut {
+    app::words::numbers::cut(text, &lists.people).expect("a text of a usual length")
 }
 
 pub fn lists() -> Lists {
@@ -72,9 +78,75 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
     assert!(counts <= 1, "{text:#?}");
 }
 
+/// A whole clause that is a date, in small letters with a space between its pieces.
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    let sure = "january|february|march|july|august|september|october|november|december|feb|apr|jul|aug|sep|sept|oct|nov|dec|\
+                enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|oktubre|nobyembre|disyembre";
+    let any = format!("{sure}|jan|mar|april|may|mayo|june|jun");
+    let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?: ,)? 20[23]\d");
+    let amount =
+        r"(?: (?:₱|p\.?|php\.?) [\d,.]+| (?:p|php)[\d,.]+| [\d,.]+ (?:₱|p|php|piso|pesos?)| [\d,.]+(?:p|php|pesos?))?";
+    let lead = "(?:(?:noong|on|petsa|date|today is|ngayon ay) )?";
+    Regex::new(&format!(
+        r"^{lead}(?:(?:(?:{sure})\.? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})\.? {day}|(?:ika )?{day}(?: ng)? (?:{any})){year}|\d+[/-]\d+(?:[/-]\d+)?{amount})$"
+    ))
+    .expect("a pattern")
+});
+
+/// What is no money says so itself: a time by its mark, a percent by its sign, a label by its word, and a date by a whole
+/// clause.
+fn assert_what_is_no_money_says_it(cut: &Cut) {
+    let text = |piece: &PieceKind| match piece {
+        PieceKind::Number(number) => number.text.to_lowercase(),
+        PieceKind::Word(word) => word.text.to_lowercase(),
+        PieceKind::Mark(sign) => sign.to_string(),
+    };
+    let pieces: Vec<&PieceKind> = cut.pieces.iter().map(|piece| &piece.kind).collect();
+    let texts: Vec<String> = pieces.iter().map(|piece| text(piece)).collect();
+    let at = |position: Option<usize>| position.and_then(|at| texts.get(at)).map_or("", String::as_str);
+    for (position, piece) in pieces.iter().enumerate() {
+        let PieceKind::Number(number) = piece else { continue };
+        let Reading::NotMoney(why) = number.reading else {
+            continue;
+        };
+        let (before, own) = (at(position.checked_sub(1)), texts[position].as_str());
+        let after = [1, 2, 3].map(|distance| at(Some(position + distance)));
+        let says_it = match why {
+            // See `assert_counts_hide_nothing`.
+            NotMoney::Count => true,
+            NotMoney::Time => {
+                own.contains(':')
+                    || own.starts_with("alas")
+                    || own.ends_with("am")
+                    || own.ends_with("pm")
+                    || before == "alas"
+                    || ["am", "pm", "o'clock"].contains(&after[0])
+                    || matches!(after, ["a" | "p", ".", "m"])
+                    || (own.ends_with(['a', 'p']) && matches!(after, [".", "m", _]))
+            }
+            NotMoney::Percent => ["%", "percent", "porsyento", "porsiyento"].contains(&after[0]),
+            NotMoney::Label => {
+                ["#", "table", "mesa", "no"].contains(&before) || (before == "." && at(position.checked_sub(2)) == "no")
+            }
+            NotMoney::Date => {
+                let ends: Vec<usize> = (0..pieces.len()).filter(|at| is_end(pieces[*at])).collect();
+                let starts = ends.iter().rev().filter(|end| **end < position).map(|end| end + 1);
+                let stops = ends.iter().filter(|end| **end > position).copied();
+                let starts: Vec<usize> = starts.chain([0]).take(2).collect();
+                let stops: Vec<usize> = stops.chain([pieces.len()]).take(2).collect();
+                starts
+                    .iter()
+                    .any(|start| stops.iter().any(|stop| DATE.is_match(&texts[*start..*stop].join(" "))))
+            }
+        };
+        assert!(says_it, "{texts:?} {why:?}");
+    }
+}
+
 /// Checks an answer, and then that every number of the sentence is in the result once and nothing else is.
 pub fn check_whole(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refused> {
     assert_counts_hide_nothing(cut);
+    assert_what_is_no_money_says_it(cut);
     let checked = check(cut, lists, answer)?;
     let filled = checked.filled.iter().map(|filled| filled.number);
     let open = checked.open.iter().map(|open| open.number);
@@ -156,6 +228,7 @@ fn name(person: Person) -> String {
 pub fn readings(text: &str) -> Vec<String> {
     let numbers = cut(text);
     assert_counts_hide_nothing(&numbers);
+    assert_what_is_no_money_says_it(&numbers);
     numbers.numbers().map(|number| in_short(&number.reading)).collect()
 }
 
@@ -171,7 +244,7 @@ fn in_short(reading: &Reading) -> String {
             format!("{} or {} and {}", text(joined), text(first), text(second))
         }
         Reading::Ask(Ask::Times { count, each, total }) => format!("{count} x {} = {}", text(each), text(total)),
-        Reading::Ask(Ask::Amount) => "ask".into(),
+        Reading::Ask(Ask::Amount | Ask::IsItMoney) => "ask".into(),
         Reading::NotMoney(NotMoney::Time) => "time".into(),
         Reading::NotMoney(NotMoney::Date) => "date".into(),
         Reading::NotMoney(NotMoney::Percent) => "percent".into(),

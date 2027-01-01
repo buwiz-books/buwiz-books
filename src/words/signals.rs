@@ -24,8 +24,21 @@ pub(super) fn each_word(key: &str) -> Option<Each> {
         "x" | "times" => Some(Each::AmountAfter),
         "each" | "apiece" => Some(Each::AmountBefore),
         "per" | "kada" | "bawat" => Some(Each::EitherSide),
-        _ => key.starts_with("tig").then_some(Each::AmountAfter),
+        _ => is_tig(key).then_some(Each::AmountAfter),
     }
+}
+
+/// "Tig", "tig-isa", "tiglimandaan" and "tiglilima", and not "tigas".
+fn is_tig(key: &str) -> bool {
+    let Some(number) = key.strip_prefix("tig") else {
+        return false;
+    };
+    let once = [1, 2].into_iter().find_map(|length| {
+        let (first, rest) = (number.get(..length)?, number.get(length..)?);
+        rest.starts_with(first).then_some(rest)
+    });
+    let is_number = |number: &str| number_words(number).is_some();
+    number.is_empty() || number.starts_with('-') || is_number(number) || once.is_some_and(is_number)
 }
 
 pub(super) fn each_sign(sign: char) -> Option<Each> {
@@ -90,15 +103,16 @@ pub(super) fn is_other_money(key: &str) -> bool {
     )
 }
 
-/// The codes of ISO 4217 without the peso.
+/// The codes of ISO 4217 without the peso, and without the ones that are also words or names of every day, such as ANG,
+/// ALL, TOP and RON. Those are a code only when they touch a number.
 const CODES: [&str; 7] = [
-    "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD",
-    "CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP",
-    "GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW",
-    "KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD",
-    "NGN NIO NOK NPR NZD OMR PAB PEN PGK PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL",
-    "SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES",
-    "VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL",
+    "AED AFN AMD AOA ARS AUD AWG AZN BBD BDT BGN BHD BIF BMD BND BOV BRL BSD BTN BWP BYN BZD CAD CDF CHF CHW",
+    "CLF CLP CNY CRC CUC CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GHS GIP GMD GNF GTQ GYD HKD HNL",
+    "HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD",
+    "MDL MKD MMK MNT MRU MUR MVR MWK MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PGK PKR PLN PYG QAR RSD",
+    "RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SRD SSP STN SVC SYP SZL THB TJS TMT TND TTD TWD TZS UAH UGX USD",
+    "USN UYI UYU UYW UZS VED VES VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS",
+    "XUA XXX YER ZAR ZMW ZWG ZWL",
 ];
 
 /// A code in capitals. In small letters it is a code only when it touches a number, and then no number is read.
@@ -115,12 +129,51 @@ pub(super) fn changes_the_number(key: &str) -> bool {
 }
 
 /// The families of "bayad", "pay", "utang", "owe", "singil" and "collect", and of money that is taken or given back.
+///
+/// Decided: a Tagalog root is found inside a word, because its parts stand around it, as in "sisingilin" and "pinambayad".
 pub(super) fn is_about_paying(key: &str) -> bool {
-    const PARTS: [&str; 8] = ["bayad", "bayar", "nayar", "utang", "ingil", "collect", "olekt", "paid"];
-    // An umbrella, calm, thin, and two places for money.
-    const OTHERS: [&str; 5] = ["payong", "payapa", "payat", "paymaya", "paypal"];
-    let is_pay = (key.starts_with("pay") && !OTHERS.contains(&key))
-        || matches!(key, "repay" | "prepay" | "overpay" | "underpay" | "iou" | "due");
+    const ROOTS: [&str; 8] = ["bayad", "bayar", "nayar", "utang", "ingil", "collect", "olekt", "paid"];
+    const PAY_AND_OWE: [&str; 39] = [
+        "pay",
+        "pays",
+        "paying",
+        "payer",
+        "payers",
+        "payee",
+        "payees",
+        "payable",
+        "payables",
+        "payment",
+        "payments",
+        "payout",
+        "payouts",
+        "payoff",
+        "payback",
+        "paycheck",
+        "payday",
+        "payroll",
+        "payslip",
+        "pay-in",
+        "pay-out",
+        "pay-off",
+        "repay",
+        "repays",
+        "repaying",
+        "repayment",
+        "prepay",
+        "prepayment",
+        "overpay",
+        "overpayment",
+        "underpay",
+        "nonpayment",
+        "owe",
+        "owes",
+        "owed",
+        "owing",
+        "iou",
+        "due",
+        "dues",
+    ];
     let is_taken = matches!(
         key,
         "took"
@@ -141,11 +194,7 @@ pub(super) fn is_about_paying(key: &str) -> bool {
             | "refund"
             | "refunded"
     );
-    is_pay
-        || is_taken
-        || key.starts_with("owe")
-        || key.starts_with("owing")
-        || PARTS.iter().any(|part| key.contains(part))
+    is_taken || PAY_AND_OWE.contains(&key) || ROOTS.iter().any(|part| key.contains(part))
 }
 
 /// A word that takes back what was said. "Ay" and the words for "no" need more than the word.
@@ -244,20 +293,38 @@ pub(super) fn is_doubt(key: &str) -> bool {
 
 /// An order to the app.
 pub(super) fn is_order(key: &str) -> bool {
-    key.contains("save")
-        || matches!(
-            key,
-            "close"
-                | "i-close"
-                | "iclose"
-                | "isara"
-                | "i-sara"
-                | "pakisara"
-                | "record"
-                | "i-record"
-                | "irecord"
-                | "itala"
-        )
+    matches!(
+        key,
+        "save"
+            | "saved"
+            | "saves"
+            | "saving"
+            | "isave"
+            | "i-save"
+            | "isasave"
+            | "i-sasave"
+            | "ise-save"
+            | "pakisave"
+            | "paki-save"
+            | "nagsave"
+            | "nag-save"
+            | "magsave"
+            | "mag-save"
+            | "nasave"
+            | "na-save"
+            | "masave"
+            | "ma-save"
+            | "close"
+            | "i-close"
+            | "iclose"
+            | "isara"
+            | "i-sara"
+            | "pakisara"
+            | "record"
+            | "i-record"
+            | "irecord"
+            | "itala"
+    )
 }
 
 /// Whether a point after this word can belong to the word, as in "Mr. Cruz" and "Sto. Niño".

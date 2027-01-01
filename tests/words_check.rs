@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 #[path = "support/words.rs"]
 mod words;
-use words::{answer, check_whole, closing, cut, evening, lists, number, readings};
+use words::{answer, check_whole, closing, cut, cut_with, evening, lists, number, readings};
 
 fn whys(checked: &Checked) -> Vec<(String, Question)> {
     checked
@@ -191,30 +191,6 @@ fn one_line(goes_to: &str) -> Value {
     json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2", "place": place }])
 }
 
-/// The same line with the person of the sentence, who is Tess when it names nobody else.
-fn line_about(sentence: &str, goes_to: &str) -> Value {
-    let mut lines = one_line(goes_to);
-    let cut = cut(sentence);
-    let words: Vec<&str> = cut.words().map(|word| word.text.as_str()).collect();
-    for name in [
-        vec!["Mr", "Cruz"],
-        vec!["Gng", "Santos"],
-        vec!["Aling", "Nene"],
-        vec!["Nene"],
-    ] {
-        if let Some(at) = words.windows(name.len()).position(|words| words == name) {
-            lines[0]["person"] = Value::Null;
-            lines[0]["person_words"] = json!(
-                (at..at + name.len())
-                    .map(|at| format!("w{}", at + 1))
-                    .collect::<Vec<_>>()
-            );
-            break;
-        }
-    }
-    lines
-}
-
 #[test]
 fn wrong_direction_is_asked() {
     for (sentence, right) in [
@@ -246,6 +222,23 @@ fn wrong_direction_is_asked() {
         ("Nagbayad ako ng tubig 150.", PAID_OUT),
         ("Nagbayad na kami ng 150.", PAID_OUT),
         ("I paid Tess 150.", PAID_OUT),
+        ("I paid the helper 150.", PAID_OUT),
+        ("We already paid electric bill 150.", PAID_OUT),
+        // A name is a name, also when it is a wallet, a money or a month.
+        ("Nagbayad si Maya ng 150.", PAID_IN),
+        ("May paid me 150.", PAID_IN),
+        ("Nagbayad si Mang Dong ng 150.", PAID_IN),
+        ("Utang ni Dong 200.", OWED),
+        ("Utang ni Tess Reyes 150.", OWED),
+        ("Tess Reyes owes 150.", OWED),
+        // A title can be left out or added when one person of the list fits.
+        ("Aling Tess paid 150.", PAID_IN),
+        // A money mark is no word of the clause.
+        ("Nagbayad si Tess ng P 150.", PAID_IN),
+        ("Nagbayad si Tess ng P. 150.", PAID_IN),
+        ("Nagbayad si Tess ng 150P.", PAID_IN),
+        ("Utang ni Tess P 150.", OWED),
+        ("Utang ni Tess\t150 P.", OWED),
         ("We already paid Tess 150.", PAID_OUT),
         ("Tess was paid 150.", PAID_OUT),
         ("Kinuha ko 150.", PAID_OUT),
@@ -272,14 +265,14 @@ fn wrong_direction_is_asked() {
     ] {
         for goes_to in ["paid_out", "i_took", "old_debts_paid", "wallet_in", "not_paid"] {
             if right.contains(&goes_to) {
-                assert_fits(sentence, &line_about(sentence, goes_to));
+                assert_fits(sentence, &one_line(goes_to));
             } else {
-                assert_asks(sentence, &line_about(sentence, goes_to), &[("n1", Question::WhichWay)]);
+                assert_asks(sentence, &one_line(goes_to), &[("n1", Question::WhichWay)]);
             }
         }
         // What is counted or said about the whole day is neither paid nor owed.
         for goes_to in ["drawer_now", "stays_for_tomorrow", "said_total"] {
-            assert_asks(sentence, &line_about(sentence, goes_to), &[("n1", Question::WhichWay)]);
+            assert_asks(sentence, &one_line(goes_to), &[("n1", Question::WhichWay)]);
         }
     }
 }
@@ -368,7 +361,18 @@ fn a_word_about_paying_outside_the_table_is_asked() {
 
 #[test]
 fn a_part_without_a_word_about_paying_says_no_way() {
-    for sentence in ["Kapatid ko 150.", "Payong 150.", "Kahapon. Yelo 150."] {
+    for sentence in [
+        "Kapatid ko 150.",
+        "Payong 150.",
+        "Kahapon. Yelo 150.",
+        "Payatas 150.",
+        "Sweldo ni Owen 150.",
+        "Sweldo ni Dong 150.",
+        "Sweldo ni August 20.",
+        "Savemore 150.",
+        "Tiger balm 150.",
+        "TOP ANG ALL RON 150.",
+    ] {
         for goes_to in BLANKS {
             assert_fits(sentence, &one_line(goes_to));
         }
@@ -427,6 +431,9 @@ fn a_signal_in_an_odd_place_is_asked() {
         ("Yelo mali 90", "paid_out"),
         ("Yelo 90, tama na, mali 95", "paid_out,paid_out"),
         ("Yelo 90 pala", "paid_out"),
+        ("Yelo 90. Mali, 100 pala", "paid_out,taken_back"),
+        ("I paid dollars 150", "paid_out"),
+        ("I paid Tess USD 150", "paid_out"),
         ("Yelo 90. Ay mali. 95", "paid_out,paid_out"),
         ("Yelo 90 ... mali, 95", "paid_out,paid_out"),
         ("Yelo 90; mali; 95", "paid_out,paid_out"),
@@ -570,7 +577,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             true,
         ),
         (
-            "Jan 18, 2027: drawer 3,270.",
+            "Petsa Jan 18, 2027, drawer 3,270.",
             &[("date", ""), ("date", ""), ("3270", "drawer_now")],
             true,
         ),
@@ -600,7 +607,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             true,
         ),
         (
-            "Closed at 8:30 pm on 1/18, drawer 2,400.",
+            "Closed at 8:30 pm, on 1/18, drawer 2,400.",
             &[("time", ""), ("date", ""), ("2400", "drawer_now")],
             true,
         ),
@@ -785,7 +792,6 @@ fn a_word_more_in_a_form_or_in_a_number_is_asked() {
         "Tess paid 150 yesterday.",
         "Tess and Ben paid 150.",
         "Tess's brother paid 150.",
-        "I paid the helper 150.",
         "I almost paid Tess 150.",
         "We paid Tess 150 less.",
         "Tess owes me about 150.",
@@ -880,8 +886,6 @@ fn a_word_more_in_a_form_or_in_a_number_is_asked() {
         "20-motor.",
         "20 motor-90.",
         "50 balde tubig.",
-        "Tess Reyes owes 150.",
-        "Utang ni Tess Reyes 150.",
         "Utang ni Dodong. Tess 150.",
         "Yelo ain't 90.",
         "No ice 90.",
@@ -902,174 +906,68 @@ fn a_word_more_in_a_form_or_in_a_number_is_asked() {
     }
 }
 
-/// Each row is a sentence about one number, the blank, and the persons and words that the answer can name there.
 #[test]
-fn a_person_that_the_sentence_names_is_the_person_of_the_answer() {
-    let lists = Lists {
-        people: ["Dodong", "Tess", "Nene"].map(String::from).to_vec(),
-        ..lists()
-    };
-    let answers: [(Option<&str>, &[&str]); 9] = [
-        (None, &[]),
-        (Some("p1"), &[]),
-        (Some("p2"), &[]),
-        (Some("p3"), &[]),
-        (None, &["w1"]),
-        (None, &["w3"]),
-        (None, &["w3", "w4"]),
-        (None, &["w4"]),
-        (Some("p2"), &["w3"]),
-    ];
-    for (sentence, goes_to, right) in [
-        ("Utang ni Tess 150.", "not_paid", &[2, 5][..]),
-        ("Utang ni Dodong 150.", "not_paid", &[1, 5]),
-        ("Utang ni Aling Nene 150.", "not_paid", &[3, 6]),
-        ("Utang ni Aling Baby 150.", "not_paid", &[6]),
-        ("Utang ni Baby 150.", "not_paid", &[5]),
-        ("Binayaran ko si Baby ng 150.", "paid_out", &[7]),
-        ("Nagbayad si Tess ng 150.", "old_debts_paid", &[2, 5]),
-        ("Tess paid 150.", "old_debts_paid", &[2, 4]),
-        // Without a form the clause names a person of the list.
-        ("Sweldo ni Tess 150.", "paid_out", &[2, 5]),
-        ("Sweldo, Tess, 150.", "paid_out", &[2]),
-        ("Sweldo 150. Kay Tess.", "paid_out", &[2, 5]),
-        ("Sweldo ni Tess, 150, 250 pala.", "paid_out", &[]),
-        // One line has one person.
-        ("Sweldo ni Tess at Dodong 150.", "paid_out", &[]),
-    ] {
-        for (position, (person, person_words)) in answers.iter().enumerate() {
-            let line = json!([{
-                "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": person, "person_words": person_words,
-            }]);
-            let Ok(checked) = check_whole(&cut(sentence), &lists, &answer("day.close", &line)) else {
-                continue;
-            };
-            assert_eq!(
-                checked.may_be_saved(),
-                right.contains(&position),
-                "{sentence} {person:?} {person_words:?}"
-            );
-        }
+fn a_sentence_that_begins_with_a_correction_asks_about_the_amount_before_it() {
+    let paid = json!([
+        { "number": "n1", "goes_to": "paid_out", "what": ["w1"] },
+        { "number": "n2", "goes_to": "paid_out", "what": ["w1"] },
+        { "number": "n3", "goes_to": "paid_out", "what": ["w1"] },
+    ]);
+    for begin in ["Mali", "Ay mali po", "Hindi", "No", "Hindi bayad", "Teka, mali"] {
+        let checked = closing(&format!("Sabon 250. Yelo 90. {begin}, 100."), &paid);
+        let open: Vec<String> = checked.open.iter().map(|open| open.number.to_string()).collect();
+        assert_eq!(open, ["n2", "n3"], "{begin}");
     }
-    // A wallet has no person.
-    let wallet = json!([{ "number": "n1", "goes_to": "wallet_in", "place": "m3" }]);
-    assert_fits("Nagbayad si Tess ng 150 sa GCash.", &wallet);
+    assert_fits("Sabon 250. Yelo 90. Kahapon, tubig 100.", &paid);
+}
+
+/// The answer names whom and where it wants: the card shows both, and the words are not compared.
+#[test]
+fn the_person_and_the_place_are_the_ones_of_the_answer() {
+    let line = json!([{ "number": "n1", "goes_to": "old_debts_paid", "person": "p1", "place": "m4" }]);
+    let checked = assert_fits("Nagbayad si Tess ng 150 sa GCash.", &line);
+    let blank = Blank::OldDebtPaid {
+        person: Person::Known("Dodong".into()),
+        place: Some("bank".into()),
+    };
+    assert_eq!(checked.filled[0].blank, blank);
 }
 
 #[test]
-fn a_listed_place_wins_over_a_word_in_it() {
-    for (places, sentence, right) in [
-        (&["drawer", "petty_cash"][..], "Petty cash 800.", Some("m2")),
-        (&["drawer", "petty_cash"], "Kuryente 800 cash.", Some("m1")),
-        (
-            &["drawer", "petty_cash"],
-            "Kuryente 800 galing sa petty cash.",
-            Some("m2"),
-        ),
-        (&["drawer", "bpi"], "BPI bank 800.", Some("m2")),
-        (&["drawer", "bpi"], "Kuryente 800 sa bank BPI.", Some("m2")),
-        (&["drawer", "bpi"], "Bank 800.", None),
-        (&["drawer", "gcash", "gcash_ni_Tess"], "GCash 800.", Some("m2")),
-        (&["drawer", "gcash", "gcash_ni_Tess"], "GCash ni Tess 800.", Some("m3")),
-        (&["drawer", "gcash_ni_Dodong", "gcash_ni_Tess"], "GCash 800.", None),
-        (&["drawer", "gcash_ni_Tess"], "GCash 800.", Some("m2")),
-        (&["drawer", "bpi_bank", "bdo_bank"], "Bank 800.", None),
-        (
-            &["drawer", "bpi_bank", "bdo_bank"],
-            "Kuryente 800 sa BDO bank.",
-            Some("m3"),
-        ),
-        (&["drawer", "bpi_bank", "bdo_bank", "bank"], "Bank 800.", Some("m4")),
-        (&["drawer", "bangko"], "Bank 800.", Some("m2")),
-        (&["drawer", "gcash"], "Yelo 800 galing sa kaha.", Some("m1")),
-        (&["drawer", "gcash"], "Yelo 800 sa kaha.", Some("m1")),
-        (&["drawer", "gcash"], "Yelo 800, drawer.", Some("m1")),
-        (&["drawer", "gcash"], "Kaha GCash 800.", None),
-    ] {
+fn a_title_can_be_left_out_when_one_person_fits() {
+    let is_sure = |people: &[&str], sentence: &str| {
         let lists = Lists {
-            places: places.iter().map(ToString::to_string).collect(),
+            people: people.iter().map(ToString::to_string).collect(),
             ..lists()
         };
-        for place in (1..=places.len()).map(|place| format!("m{place}")) {
-            let line = json!([{ "number": "n1", "goes_to": "paid_out", "what": ["w1"], "place": place }]);
-            let checked = check_whole(&cut(sentence), &lists, &answer("day.close", &line)).expect("a check");
-            assert_eq!(
-                checked.may_be_saved(),
-                right == Some(place.as_str()),
-                "{sentence} {place}"
-            );
-            if !checked.may_be_saved() {
-                assert_eq!(
-                    whys(&checked),
-                    [("n1".to_string(), Question::WhichPlace)],
-                    "{sentence} {place}"
-                );
-            }
-        }
+        let line = json!([{ "number": "n1", "goes_to": "old_debts_paid", "person": "p1" }]);
+        let checked = check_whole(&cut_with(sentence, &lists), &lists, &answer("day.close", &line));
+        checked.expect("a check").may_be_saved()
+    };
+    for (people, sentence, expected) in [
+        (&["Aling Nene"][..], "Nene paid 150.", true),
+        (&["Nene"], "Aling Nene paid 150.", true),
+        (&["Aling Nene", "Ate Nene"], "Nene paid 150.", false),
+        (&["Aling Nene", "Ate Nene"], "Ate Nene paid 150.", true),
+        (&["Aling Nene"], "Aling paid 150.", false),
+        (&["Won Santos"], "Won 150.", true),
+        (&["Tess"], "Won 150.", false),
+        (&["August Reyes"], "August 20.", true),
+    ] {
+        assert_eq!(is_sure(people, sentence), expected, "{people:?} {sentence}");
     }
 }
 
 #[test]
-fn a_place_that_the_sentence_names_is_asked_when_the_answer_has_another() {
-    for (sentence, goes_to, right) in [
-        ("Kuryente 800 by GCash.", "paid_out", Some("m3")),
-        ("Kuryente 800, gcash.", "paid_out", Some("m3")),
-        ("Kuryente 800 galing sa bangko.", "paid_out", Some("m4")),
-        ("Kuryente 800 from the bank.", "paid_out", Some("m4")),
-        ("Kuryente 800, box at home.", "paid_out", Some("m2")),
-        ("Kinuha ko 800 sa GCash.", "paid_out", Some("m3")),
-        ("Gcash. Kuryente 800.", "paid_out", Some("m3")),
-        ("Kuryente 800. Sa G-Cash.", "paid_out", Some("m3")),
-        ("GCash, kuryente 800.", "paid_out", Some("m3")),
-        ("Kuryente 800 by card.", "paid_out", None),
-        ("Kuryente 800, Maya.", "paid_out", None),
-        ("Nagbayad si Tess ng 800 sa GCash.", "old_debts_paid", Some("m3")),
-        ("Tess paid 800 via bank.", "old_debts_paid", Some("m4")),
-        ("GCash 800.", "wallet_in", Some("m3")),
-        ("Bangko 800.", "wallet_in", Some("m4")),
-        ("GCash 800.", "drawer_now", None),
-    ] {
-        for place in [None, Some("m1"), Some("m2"), Some("m3"), Some("m4")] {
-            let line = json!([{ "number": "n1", "goes_to": goes_to, "what": ["w1"], "person": "p2", "place": place }]);
-            if place.is_some() && place == right {
-                assert_fits(sentence, &line);
-            } else {
-                assert_asks(sentence, &line, &[("n1", Question::WhichPlace)]);
-            }
-        }
-    }
-    let cost = |place: &str| {
-        let line = json!([{ "number": "n1", "goes_to": "cost_total", "what": ["w1"], "place": place }]);
-        check_whole(&cut("Yelo 90, GCash."), &lists(), &answer("cost.save", &line)).expect("a check")
-    };
-    assert!(cost("m3").may_be_saved());
-    assert_eq!(whys(&cost("m1")), [("n1".to_string(), Question::WhichPlace)]);
-    // Without a name the money is in the drawer, and the answer can say another place.
-    let no_place = json!([{ "number": "n1", "goes_to": "paid_out", "what": ["w1"] }]);
+fn a_day_in_a_longer_clause_is_asked_if_it_is_money() {
     for sentence in [
-        "Kuryente 800.",
-        "Kuryente 800 cash.",
-        "Kuryente 800 galing sa drawer.",
-        "Kuryente 800. GCash 500.",
+        "August 20 yelo.",
+        "Sweldo January 18.",
+        "Yelo 8 ng gabi.",
+        "Kuryente ika-18.",
     ] {
-        assert!(
-            !whys(&closing(sentence, &no_place)).contains(&("n1".into(), Question::WhichPlace)),
-            "{sentence}"
-        );
+        assert_asks(sentence, &one_line("paid_out"), &[("n1", Question::IsItMoney)]);
     }
-    // The place of an amount that is taken back is the place of the new one.
-    let corrected = |place: &str| {
-        json!([
-            { "number": "n1", "goes_to": "taken_back" },
-            { "number": "n2", "goes_to": "wallet_in", "place": place },
-        ])
-    };
-    assert_fits("GCash 780, 870 pala.", &corrected("m3"));
-    assert_asks(
-        "GCash 780, 870 pala.",
-        &corrected("m4"),
-        &[("n2", Question::WhichPlace)],
-    );
 }
 
 #[test]
