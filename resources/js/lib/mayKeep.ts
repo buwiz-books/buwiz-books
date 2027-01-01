@@ -17,7 +17,7 @@ export function shownAt(userId: string | undefined): number {
 
 /**
  * Decided: a tab writes cards to the phone only if the server showed it this person after their last Sign out here,
- * because another tab, or a late tap, would bring them back. The price is that an older tab keeps its card in memory only.
+ * because another tab, or a late tap, would bring them back. The price is that the lock of an older tab ends with it.
  */
 export function mayKeep(userId: string | undefined, shownAt: number): boolean {
     const signOut = phoneStorage.get<{ at: number }>(signOutOf(userId));

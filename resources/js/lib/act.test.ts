@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActView, Answer, Blanks, Receipt } from '@/types/act';
+import { storageOf } from './testStorage';
 import { Act, LOOK_AFTER_MS, WAIT_MS, type ActOptions, type Filling } from './act';
 
 const KEEP_AS = 'books.act.1:1:carinderia:cost.save';
@@ -48,6 +49,8 @@ const LOOK_AGAIN: Answer = {
 let sent: Sent[];
 let replies: Array<Reply | Promise<Reply>>;
 let phone: Map<string, string>;
+/** What the tab keeps that the person is in now. */
+let tab: Map<string, string>;
 let views: ActView[];
 
 beforeEach(() => {
@@ -55,12 +58,16 @@ beforeEach(() => {
     sent = [];
     replies = [];
     phone = new Map();
+    tab = new Map();
     views = [];
-    vi.stubGlobal('localStorage', {
-        getItem: (name: string) => phone.get(name) ?? null,
-        setItem: (name: string, value: string) => phone.set(name, value),
-        removeItem: (name: string) => phone.delete(name),
-    });
+    vi.stubGlobal(
+        'localStorage',
+        storageOf(() => phone),
+    );
+    vi.stubGlobal(
+        'sessionStorage',
+        storageOf(() => tab),
+    );
     vi.stubGlobal('document', { querySelector: () => null, cookie: '' });
     vi.stubGlobal('fetch', async (_url: string, request: RequestInit) => {
         sent.push(JSON.parse(request.body as string) as Sent);
@@ -105,7 +112,7 @@ async function press(act: Act, ...next: Reply[]) {
     await pressed;
 }
 
-/** A reload forgets everything but what the phone keeps. */
+/** A reload forgets everything but what the tab and the phone keep. */
 async function reload(act: Act, reply: Reply): Promise<Act> {
     act.close();
     replies.push(reply);
@@ -114,27 +121,22 @@ async function reload(act: Act, reply: Reply): Promise<Act> {
     return again;
 }
 
+const inTab = () => JSON.parse(tab.get(KEEP_AS) ?? 'null') as { key: string } | null;
+const onPhone = () => [...phone.values()].map((card) => JSON.parse(card) as { key: string });
+
 /**
  * What is true for one card, whatever the server answers: every request has the same key, nothing is saved that was not
- * shown, and the phone keeps the key, the numbers and the lock exactly until the receipt is on the card.
+ * shown, the tab holds the card until the receipt is on it, and the phone holds it exactly while it is locked.
  */
 function assertOneCard(act: Act) {
     expect(new Set(sent.map((request) => request.repeat_key)).size).toBe(1);
     expect(sent.filter((request) => request.save && !request.seen_hash)).toEqual([]);
     expect(replies).toEqual([]);
-    const key = sent[0].repeat_key;
-    const kept = phone.get(`${KEEP_AS}:${key}`);
-    const index = JSON.parse(phone.get(KEEP_AS) ?? '[]') as string[];
-    expect(index.includes(key)).toBe(kept !== undefined);
-    if (act.view.says?.kind === 'saved') {
-        expect(kept).toBeUndefined();
-    } else {
-        expect(JSON.parse(kept ?? 'null')).toMatchObject({
-            key,
-            blanks: act.view.blanks,
-            isLocked: act.view.isLocked,
-        });
-    }
+    const { blanks, isLocked, says } = act.view;
+    const card = { key: sent[0].repeat_key, blanks, isLocked };
+    if (says?.kind === 'saved') expect(inTab()).toBeNull();
+    else expect(inTab()).toMatchObject(card);
+    expect(onPhone()).toMatchObject(isLocked ? [card] : []);
 }
 
 describe('the table of the answers', () => {
@@ -517,7 +519,7 @@ describe('what the page has now', () => {
         expect(act.view.blanks.day).toBe(TUESDAY);
     });
 
-    it('a card that the phone kept stays on its day', async () => {
+    it('a kept card stays on its day', async () => {
         const act = open({ blanks: { ...EMPTY, day: MONDAY } });
         replies.push(READY);
         act.change(TYPED);
@@ -686,87 +688,128 @@ describe('the card of a shop', () => {
 
 describe('two tabs', () => {
     const WATER: Blanks = { what: 'Water', amount: '40' };
-    const keptKeys = () => JSON.parse(phone.get(KEEP_AS) ?? '[]') as string[];
+    let tabA: Map<string, string>;
+    let tabB: Map<string, string>;
 
-    /** Another tab, which was open before anything was kept, with another cost on it. */
-    async function pressWater(tab: Act, ...next: Reply[]) {
+    beforeEach(() => {
+        tabA = new Map();
+        tabB = new Map();
+        tab = tabA;
+    });
+
+    async function typeWater(act: Act) {
         replies.push(READY);
-        tab.change(WATER);
+        act.change(WATER);
         await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
-        await press(tab, ...next);
     }
 
-    it('a press in one tab leaves the locked card of the other on the phone', async () => {
-        const other = open();
-        const act = await openWithIce();
-        await press(act, 'lost');
-        const ice = sent.at(-1);
-        await pressWater(other, 'lost');
-        const water = sent.at(-1);
-        expect(keptKeys()).toEqual([ice?.repeat_key, water?.repeat_key]);
+    it('each has its own card, and a save without an answer is there for both', async () => {
+        const ice = await openWithIce();
+        await press(ice, REFUSED);
+        replies.push(READY);
+        ice.change({ amount: '90' });
+        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
 
-        const again = await reload(act, READY);
-        expect(again.view).toMatchObject({ blanks: TYPED, isLocked: true });
+        tab = tabB;
+        const water = open();
+        expect(water.view).toMatchObject({ blanks: EMPTY, isLocked: false });
+        await typeWater(water);
+        const waterKey = sent.at(-1)?.repeat_key;
+
+        tab = tabA;
+        await press(ice, 'lost');
+        const savedIce = sent.at(-1);
+        expect(savedIce?.repeat_key).not.toBe(waterKey);
+        expect(onPhone()).toMatchObject([{ key: savedIce?.repeat_key, blanks: TYPED, isLocked: true }]);
+
+        tab = tabB;
+        await press(water, 'lost');
+        const savedWater = sent.at(-1);
+        expect(savedWater).toMatchObject({ save: true, repeat_key: waterKey, blanks: WATER });
+
+        const again = await reload(water, READY);
+        expect(again.view).toMatchObject({ blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } });
+        expect(inTab()).toMatchObject({ key: waterKey, blanks: WATER });
         await press(again, ALREADY_DONE);
-        expect(sent.at(-1)).toEqual(ice);
-        expect(again.view.says).toMatchObject({ kind: 'saved', how: 'already_done' });
-        expect(keptKeys()).toEqual([water?.repeat_key]);
+        expect(sent.at(-1)).toEqual(savedIce);
+        expect(onPhone()).toMatchObject([{ key: waterKey }]);
 
-        const next = await reload(again, READY);
-        expect(next.view).toMatchObject({ blanks: WATER, isLocked: true });
-        await press(next, DONE);
-        expect(sent.at(-1)).toEqual(water);
+        replies.push(ALREADY_DONE);
+        again.next(NEXT);
+        expect(again.view).toMatchObject({ blanks: WATER, isLocked: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(again.view.says).toMatchObject({ kind: 'saved', how: 'already_done' });
+        expect(phone.size + tabB.size).toBe(0);
+        again.next(NEXT);
+        expect(again.view).toMatchObject({ blanks: EMPTY, says: null });
+    });
+
+    it.each<[string, (act: Act) => Promise<void>]>([
+        [
+            'Leave it',
+            async (act) => {
+                await press(act, 'lost');
+                await press(act, 'lost');
+                replies.push(READY);
+                act.leave(NEXT);
+            },
+        ],
+        [
+            'No to another one',
+            async (act) => {
+                await press(act, ANOTHER_ONE);
+                replies.push(READY);
+                act.no(NEXT);
+            },
+        ],
+    ])('the card of this tab is shown after the locked one of another: %s', async (_name, end) => {
+        const ice = await openWithIce();
+        await press(ice, 'lost');
+        tab = tabB;
+        tab.set(KEEP_AS, JSON.stringify({ key: 'card-water', blanks: WATER, answers: {}, filledFrom: '' }));
+        replies.push(READY);
+        const act = open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(act.view).toMatchObject({ blanks: TYPED, isLocked: true });
+        await end(act);
+        expect(act.view).toMatchObject({ blanks: WATER, isLocked: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sent.at(-1)).toMatchObject({ repeat_key: 'card-water', save: false });
         expect(phone.size).toBe(0);
     });
 
-    it('a locked card comes before an older one that is open', async () => {
-        const other = open();
-        const act = await openWithIce();
-        await press(act, REFUSED);
-        await pressWater(other, 'lost');
-        const again = await reload(act, READY);
-        expect(again.view).toMatchObject({ blanks: WATER, isLocked: true });
-    });
-
-    it('a card that another tab has locked stays on the phone when this tab takes another card', async () => {
-        const first = await openWithIce();
-        await press(first, REFUSED);
-        const act = await reload(first, READY);
-        const other = await reload(first, READY);
-        await press(act, 'lost');
-        const locked = phone.get(`${KEEP_AS}:${sent[0].repeat_key}`);
-
-        replies.push(READY, READY);
-        other.change(WATER);
-        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
-        other.load(NEXT);
-        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
-        expect(phone.get(`${KEEP_AS}:${sent[0].repeat_key}`)).toBe(locked);
-
-        const third = await reload(other, READY);
-        expect(third.view).toMatchObject({ blanks: TYPED, isLocked: true });
-    });
-
-    it('a press on a card that another tab has locked saves nothing else', async () => {
-        const first = await openWithIce();
-        await press(first, REFUSED);
-        const act = await reload(first, READY);
-        const other = await reload(first, READY);
-        await press(act, 'lost');
+    it('a locked card of another tab that opens does not take the place of the card that waits', async () => {
+        const ice = await openWithIce();
+        await press(ice, 'lost');
+        tab = tabB;
+        const water = JSON.stringify({ key: 'card-water', blanks: WATER, answers: {}, filledFrom: '' });
+        tab.set(KEEP_AS, water);
         replies.push(READY);
-        other.change(WATER);
+        const act = open();
+        await vi.advanceTimersByTimeAsync(0);
+        await press(act, REFUSED);
+        replies.push(READY);
+        act.change({ amount: '95' });
         await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
-        expect(JSON.parse(phone.get(`${KEEP_AS}:${sent[0].repeat_key}`) ?? '')).toMatchObject({
-            blanks: TYPED,
-            isLocked: true,
-        });
-        const requests = sent.length;
-        await press(other);
-        expect(sent).toHaveLength(requests);
-        expect(other.view).toMatchObject({ blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } });
-        assertOneCard(other);
-        await press(other, ALREADY_DONE);
-        assertOneCard(other);
+        expect(act.isKept).toBe(false);
+        expect(tab.get(KEEP_AS)).toBe(water);
+        await press(act, DONE);
+        replies.push(READY);
+        act.next(NEXT);
+        expect(act.view.blanks).toEqual(WATER);
+        await vi.advanceTimersByTimeAsync(0);
+    });
+
+    it('the oldest locked card is shown first', async () => {
+        const ice = await openWithIce();
+        tab = tabB;
+        const water = open();
+        await typeWater(water);
+        await press(water, 'lost');
+        tab = tabA;
+        await press(ice, 'lost');
+        const again = await reload(ice, READY);
+        expect(again.view).toMatchObject({ blanks: WATER, isLocked: true });
     });
 });
 
@@ -785,15 +828,7 @@ describe('an answer that belongs to the card before', () => {
         };
     }
 
-    it.each<[string, (act: Act, other: Act) => Promise<void>, Partial<ActView>]>([
-        [
-            'a card brought back from the phone',
-            async (act, other) => {
-                await press(other, 'lost');
-                await press(act);
-            },
-            { blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } },
-        ],
+    it.each<[string, (act: Act) => Promise<void>, Partial<ActView>]>([
         [
             'the next card',
             async (act) => {
@@ -820,58 +855,50 @@ describe('an answer that belongs to the card before', () => {
         const first = await openWithIce();
         await press(first, REFUSED);
         const act = await reload(first, READY);
-        // The other tab has the same card.
-        const other = await reload(first, READY);
         const answerOldLook = await lookSlowly(act);
-        await replace(act, other);
+        await replace(act);
         expect(act.view).toMatchObject(card);
         await answerOldLook();
         expect(act.view).toMatchObject(card);
-
-        if (!card.isLocked) return;
-        await press(act, ALREADY_DONE);
-        expect(sent.at(-1)).toMatchObject({ save: true, blanks: TYPED });
-        assertOneCard(act);
     });
 });
 
 describe('a phone that lacks something', () => {
-    it('keeps no card without its place in the index', async () => {
-        vi.stubGlobal('localStorage', {
-            getItem: () => null,
-            removeItem: () => {},
-            setItem: (name: string, value: string) => {
-                if (name === KEEP_AS) throw new DOMException('No', 'QuotaExceededError');
-                phone.set(name, value);
-            },
-        });
+    it('a card that the tab can not write lives in memory', async () => {
         const act = await openWithIce();
-        await press(act, 'lost');
-        expect(act.view.isLocked).toBe(true);
-        expect(phone.size).toBe(0);
-    });
-
-    it('the phone never holds an older card than the page', async () => {
-        let isFull = false;
-        vi.stubGlobal('localStorage', {
-            getItem: (name: string) => phone.get(name) ?? null,
-            removeItem: (name: string) => phone.delete(name),
-            setItem: (name: string, value: string) => {
-                // An index that gets shorter always has room.
-                if (isFull && name !== KEEP_AS) throw new DOMException('No', 'QuotaExceededError');
-                phone.set(name, value);
-            },
-        });
-        const act = await openWithIce();
-        phone.set(KEEP_AS, '["card-other"]');
-        await press(act, REFUSED);
         expect(act.isKept).toBe(true);
-        isFull = true;
+        const full = () => {
+            throw new DOMException('No', 'QuotaExceededError');
+        };
+        vi.stubGlobal('sessionStorage', {
+            getItem: () => tab.get(KEEP_AS),
+            setItem: full,
+            removeItem: () => tab.clear(),
+        });
         replies.push(READY);
         act.change({ amount: '95' });
-        expect(act.isKept).toBe(false);
-        expect([...phone]).toEqual([[KEEP_AS, '["card-other"]']]);
         await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+        expect(act.isKept).toBe(false);
+        expect(act.view.blanks.amount).toBe('95');
+        expect(tab.size + phone.size).toBe(0);
+    });
+
+    it('a card that the phone may not keep is locked in its tab after a reload, with the newest numbers', async () => {
+        phone.set('books.signed_out.1:1', JSON.stringify({ at: Date.now() }));
+        const act = open({ userId: '1' });
+        act.change(TYPED);
+        await press(act, READY);
+        replies.push(READY);
+        act.change({ amount: '95' });
+        await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+        await press(act, 'lost');
+        expect([...phone.keys()]).toEqual(['books.signed_out.1:1']);
+        expect(inTab()).toMatchObject({ blanks: { amount: '95' }, isLocked: true });
+        const again = await reload(act, READY);
+        expect(again.view).toMatchObject({ blanks: { amount: '95' }, isLocked: true, says: { kind: 'no_answer' } });
+        await press(again, DONE);
+        expect(sent.at(-1)).toMatchObject({ save: true, blanks: { amount: '95' } });
+        expect(tab.size).toBe(0);
     });
 
     it('makes the key on plain http', async () => {
@@ -893,6 +920,7 @@ describe('a phone that lacks something', () => {
             },
         };
         vi.stubGlobal('localStorage', storage);
+        vi.stubGlobal('sessionStorage', storage);
         const act = await openWithIce();
         await press(act, 'lost');
         await press(act, DONE);

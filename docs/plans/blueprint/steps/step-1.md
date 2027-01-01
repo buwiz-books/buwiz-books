@@ -421,7 +421,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
 | resources/js/lib/money.ts, resources/js/types/books.ts | exists | An option for no centavos. Types. |
 | lang/fil.json | made in 2 | The new texts. |
-| resources/js/lib/randomKey.ts, resources/js/lib/phoneStorage.ts | new | The key, also on plain http and for a typed entry. The storage, which never stops a card. |
+| resources/js/lib/randomKey.ts, resources/js/lib/phoneStorage.ts | new | The key, also on plain http and for a typed entry. The storages of the tab and the phone, which never stop a card. |
 | resources/js/lib/signOut.ts, resources/js/lib/mayKeep.ts | new | Sign out takes the cards off the phone. Whether this tab may keep a card. |
 | resources/js/pages/Today/Today.test.tsx | new | The two pages with their cards. |
 | resources/js/components/PracticeLine.tsx | new | The line that both layouts show. |
@@ -436,9 +436,9 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Routes.** GET /w/{slug}/today, which gives the day, the shops with their places and the people to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
 
-**What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, and the phone keeps the key and the numbers exactly until a receipt of that key is on the card.
+**What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, the tab holds the key and the numbers until a receipt of that key is on the card, and the phone holds them exactly while the card is locked.
 
-| After a press comes | The card shows | Key and numbers on the phone |
+| After a press comes | The card shows | Key and numbers in the tab |
 |---|---|---|
 | ready (the press was only a look) | The lines, and "Is this right? Press again." | kept |
 | done, already_done | The saved card, with the values of the receipt | dropped. The next card is empty and has a new key. |
@@ -449,47 +449,66 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | question closed_month | The question. Yes looks again with the answer, No goes back. | kept, with the answer |
 | question look_again | The question and the new lines. Its Save saves these. | kept |
 | refused | The sentence of the door | kept |
-| No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Save again.", and the card is locked. After a press that only looked: "No answer yet. Your numbers are kept. Press again.", and the card is open. | kept |
-| 401, or 403 with `X-CSRF-Error: token-mismatch` | "You are signed out. Your numbers are kept." and Sign in. Only "You are signed out." when the phone could not keep the card. | kept |
+| No answer: lost, later than 30 seconds, 5xx, or not an answer of the door | "No answer yet. Save again.", and the card is locked. After a press that only looked: "No answer yet. Your numbers are kept. Press again.", and the card is open. Only "No answer yet. Try again." when nothing holds the card. | kept. A locked card also on the phone. |
+| 401, or 403 with `X-CSRF-Error: token-mismatch` | "You are signed out. Your numbers are kept." and Sign in. Only "You are signed out." when neither the tab nor the phone holds the card. | kept |
 | Every other 403, 409, 422 | The sentence of the server | kept |
+
+**Where a card is kept.** This table is the rule.
+
+| Where | What it holds | Until |
+|---|---|---|
+| The tab (sessionStorage: one tab, survives a reload) | The card that this tab shows, once it was typed on or pressed: key, blanks, answers, and whether it is locked | a receipt, "Leave it", "No" to "another one?", another shop, Sign out in this tab, or the tab is closed |
+| The phone (localStorage: every tab) | Only a card whose save was sent and has no opening answer (a locked card): its key and exactly what was sent. It is written before the request leaves, and is read-only for everybody. | its opening answer, "Leave it", Sign out |
+
+Decided: a typed card belongs to one tab, because two tabs that share it change it under each other. Price: the typed numbers of a tab that is closed are gone; only a save without an answer outlives its tab.
+
+What follows from it:
+
+| When | The card |
+|---|---|
+| Two tabs type | Each has its own card with its own key. A tab never shows or changes the open card of another tab. |
+| A page opens | Shows a locked card of its kind from the phone, the oldest first. It can be the one of another tab: "Save again" sends the same request, which is safe. Else the card of this tab, else an empty one. |
+| A locked card of another tab is shown | The card of this tab waits in the tab, and is shown after it. When the locked card opens without a receipt, it goes on under its key, and lives in memory while the other one waits. |
+| The page is loaded again during a save, or after it got no answer | Is locked, also when the phone could not be written, because the tab holds the lock too. |
+| The tab can not be written | Lives in memory. The tab holds no older numbers of it. |
+| "Your numbers are kept" | Is said only when the tab or the phone holds the card. |
 
 What a card does when something around it changes. Each row has its test in `act.test`, `cards.test` or `Today.test`.
 
-| When | The card | Key and numbers on the phone |
+| When | The card | Key and numbers |
 |---|---|---|
 | A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
 | The page opens, also from the history of the browser, is seen again, its window gets the focus, or the day of the business ends | A page of cards does not trust what the history gives back: it asks its own address with a plain request for JSON for everything that it shows. Today: the day, the shops, their places and the people, also before the next card. Shops: the shops and the people. A failure, also without a session, keeps what is there. A card that is locked or has something typed on it is not replaced. An untouched card is always the card that a fresh page would show, and is made again from what arrives. A cost: with two shops "Which shop?" has nothing picked, and the only shop is picked with its drawer. A shop: the newest of its shop, or the first shop when there was none. | kept |
-| The business has a new day | The page knows when the day of the business ends: each answer carries the seconds until then, from the time zone of the business (`seconds_until_next_date`). The page sets one timer from the newest answer and asks again just after that moment, so a page on a screen that is always on has the new day. Every request for the newest values goes the same way, whatever started it: when it brings no day, the page asks again every 60 seconds until an answer sets the timer of the day. Only an untouched card follows it: nobody typed or pressed on it, and the phone did not keep it. Every other card stays on its own day, also after a reload or on a later day, and the door says what is wrong with that day. | kept |
+| The business has a new day | The page knows when the day of the business ends: each answer carries the seconds until then, from the time zone of the business (`seconds_until_next_date`). The page sets one timer from the newest answer and asks again just after that moment, so a page on a screen that is always on has the new day. Every request for the newest values goes the same way, whatever started it: when it brings no day, the page asks again every 60 seconds until an answer sets the timer of the day. Only an untouched card follows it: nobody typed or pressed on it, and it was not kept. Every other card stays on its own day, also after a reload or on a later day, and the door says what is wrong with that day. | kept |
 | The card catches up with the business | An untouched card always. On every other card a change of a blank empties the choices that are not offered any more, and nothing else. Never right after an answer: the answer to a press is shown on exactly the card that was sent. | as on the card |
 | The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
-| The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out." with Sign in, and "Your numbers are kept." only when the phone keeps this card. The button is there again. | as they were |
-| The blanks are replaced as a whole: a card brought back from the phone, the next card, another shop, load again | Ignores every answer that is still on its way, because it belongs to the card before. | of the new card |
+| The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out." with Sign in, and "Your numbers are kept." only when the tab or the phone holds this card. The button is there again. | as they were |
+| The blanks are replaced as a whole: a card brought back, the next card, another shop, load again | Ignores every answer that is still on its way, because it belongs to the card before. | of the new card |
 | A person, a place or a shop is not offered any more | That choice is empty after the next change of a blank. Until then a kept card holds what was sent, a blank that holds a value always has its field, also when nothing else is offered (who got it, paid from, which shop, stays in the drawer), a list and the chips show the value as "—", and the door says what is wrong. | kept, without the choice after that change |
-| A blank changes on a card that the phone keeps | Keeps what is on the card now, so a reload brings back the newest numbers. | written again, under the same key and not locked |
-| The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The same request again is offered: "No answer yet. Save again." | kept, with the lock |
+| A blank changes | The tab holds what is on the card now, so a reload brings back the newest numbers. | written again, under the same key |
+| The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The same request again is offered: "No answer yet. Save again." | kept, with the lock, in the tab and on the phone |
 | "Save again" got no answer that opens the card | Has one way out, "Leave this one". It asks "It may be saved. Look at the entries first. Leave it?" with "Leave it" and "Keep". "Leave it" starts an empty card. A card that was saved and is typed again meets the question "another one?" (a cost), or is refused for its name (a shop). | dropped when it is left, with a new key |
 | A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |
-| Two tabs have a card of the same kind | Each has its own. A page that opens shows a locked card first, the oldest first, and then the oldest of the others. A card that another tab has locked is locked here too at the press. | each under its own key, with one index for each kind. A locked card goes only with its own answer. |
 | A request that the person started is on its way: a save, an Undo, the next card, a shop that is loaded again | Offers nothing else: the blanks, the chips and the other buttons are held back. During a save the blanks are read-only and not disabled, so the focus and the keyboard of the phone stay. The answer of an Undo always shows: "Taken back", or the sentence of the door on the saved card. An Undo without an answer holds the next card back until it has one. A clear no (401, 403, 409, 422) is an answer, also after a try without one: the next card is free, and the sentence stays. | as in the table above |
 | The door asks for a blank, or asks a question | The focus goes to the first blank that is missing, or to the question. After "No" it goes to the button that comes back, such as Save, and after "Keep" to "Leave this one". | as in the table above |
 | An Undo gets no answer, or the person is signed out | Says "No answer yet. Press Undo again.", or only "You are signed out." with Sign in. | nothing is kept for an Undo |
 | An Undo is done, or was done before | "Taken back" stands in place of the button, also when the page does not load again after it. | nothing is kept for an Undo |
-| The person signs out | Pressing Sign out takes this person's cards off the phone, at once, and they are never put back. A second tap while a sign-out is running does nothing. Decided: the press itself takes the cards, whether or not the server then signs the person out. Reason: on a shared phone nothing may bring them back. Price: after a sign-out that fails, the person is still signed in without the kept cards; a locked one too; a cost that is typed again meets the door's "another one?" question. A session that ends by itself keeps them. | dropped, with the index. The cards of other people stay. |
-| A card is pressed after a Sign out on this phone | A tab writes cards to the phone only if the server showed it this person after the last Sign out on this phone. Sign out writes the time of the press for this person, with no amount and no word. Each tab remembers, in memory only, when it asked for the last page on which the server showed this person as signed in. A page from the history of the browser and a part of a page do not count. `mayKeep` decides it. The card works as always and says only "You are signed out." After signing in again the next press keeps the card. | only in memory, until the server shows the person again |
+| The person signs out | Pressing Sign out takes this person's cards off the phone and the card of this tab, at once, and they are never put back. A second tap while a sign-out is running does nothing. Decided: the press itself takes the cards, whether or not the server then signs the person out. Reason: on a shared phone nothing may bring them back. Price: after a sign-out that fails, the person is still signed in without the kept cards; a locked one too; a cost that is typed again meets the door's "another one?" question. A session that ends by itself keeps both. | dropped. The cards of other people stay. |
+| A card is pressed after a Sign out on this phone | A tab writes cards to the phone only if the server showed it this person after the last Sign out on this phone. Sign out writes the time of the press for this person, with no amount and no word. Each tab remembers, in memory only, when it asked for the last page on which the server showed this person as signed in. A page from the history of the browser and a part of a page do not count. `mayKeep` decides it, for the phone only. The card works as always, and its lock is in its tab. | in the tab. On the phone again after the server showed the person. |
 | The person opens the menu | Has the line "Today" of the business of the page. On a page without a business it is the one that the line for the bookkeeper opens, and without a business there is no line. On Today it is marked as the current page. | as they were |
 | The person picks a language on the page | Is there again after it. The form sends the path of the page, and the server opens only a path of this app, else /account. | as they were |
 | The page is on plain http | The key comes from `crypto.getRandomValues`. | kept |
-| The storage of the phone is full or blocked | Works as always. | only in memory, so a reload forgets them. When a card can not be written again, its older version is removed, so the phone never holds an older card than the page. |
+| The storage of the browser is full or blocked | Works as always. | only in memory, so a reload forgets them |
 | An amount has more digits than the currency | Every digit that is not zero shows: 90.555, 0.001, 90.00. | kept |
 
 - The shop of a shop card is what the card is about and no choice, so it is never emptied: the door says when it is closed.
 - Without a connection nobody can start another card of the same kind before the first one has its answer, or is left.
 - A press saves only what the door showed for exactly these blanks. The card looks by itself when the person stops typing, so one press is the rule and a fast thumb presses twice.
 - A look without a press shows only what is ready or saved. A number that is half typed is no mistake yet.
-- The phone keeps a card from its first press. After a reload the card looks with the same key: a save that landed comes back as the saved card, and else a locked card stays locked.
+- After a reload the card looks with the same key: a save that landed comes back as the saved card, and else a locked card stays locked.
 - A second press on the way sends nothing.
-- The key of an Undo is the ID of the receipt, so the phone keeps nothing for it. A shop has no Undo.
+- The key of an Undo is the ID of the receipt, so nothing is kept for it. A shop has no Undo.
 - A place is offered for a shop only when `cost.save` takes it. `tests/support/act_page.rs` asks the door about every place each time a test opens the page.
 
 **Tests**

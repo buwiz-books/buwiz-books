@@ -1,21 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { signOut } from './signOut';
+import { storageOf } from './testStorage';
 
 const post = vi.hoisted(() => vi.fn<(url: string, data: undefined, options: VisitOptions) => void>());
 vi.mock('@inertiajs/react', () => ({ router: { post }, usePage: () => ({}) }));
 
-const INDEX = 'books.act.1:1:carinderia:cost.save';
 const locked = JSON.stringify({ isLocked: true });
 const mine = {
-    [INDEX]: '["card-a","card-b"]',
-    [`${INDEX}:card-a`]: locked,
-    [`${INDEX}:card-b`]: '{}',
-    'books.act.1:1:carwash:shop.save': '["card-c"]',
-    'books.act.1:1:carwash:shop.save:card-c': '{}',
+    'books.act.1:1:carinderia:cost.save:card-a': locked,
+    'books.act.1:1:carinderia:cost.save:card-b': locked,
+    'books.act.1:1:carwash:shop.save:card-c': locked,
 };
 const others = {
-    'books.act.1:12:carinderia:cost.save': '["card-d"]',
     'books.act.1:12:carinderia:cost.save:card-d': locked,
     'books.signed_out.1:12': '{"at":1}',
     theme: '"dark"',
@@ -24,6 +21,7 @@ const NOW = Date.parse('2027-01-18T12:00:00Z');
 const left = { ...others, 'books.signed_out.1:1': `{"at":${NOW}}` };
 
 let phone: Record<string, string>;
+let tab: Map<string, string>;
 
 beforeEach(() => {
     post.mockReset();
@@ -32,6 +30,14 @@ beforeEach(() => {
     Object.defineProperty(phone, 'setItem', { value: (name: string, value: string) => (phone[name] = value) });
     vi.useFakeTimers({ now: NOW });
     vi.stubGlobal('localStorage', phone);
+    tab = new Map([
+        ['books.act.1:1:carinderia:cost.save', '{}'],
+        ['books.act.1:12:carinderia:cost.save', '{}'],
+    ]);
+    vi.stubGlobal(
+        'sessionStorage',
+        storageOf(() => tab),
+    );
 });
 
 afterEach(() => {
@@ -51,9 +57,10 @@ it.each<[string, ((calls: VisitOptions) => unknown)?]>([
     ['it gets no answer', (calls) => calls.onNetworkError?.(new Error('No answer'))],
     ['it gets an error', (calls) => calls.onHttpException?.({ status: 500, data: '', headers: {} })],
     ['it is cancelled', (calls) => calls.onCancel?.()],
-])('the press takes the cards of this person off the phone for good: %s', (_name, how) => {
+])('the press takes the cards of this person off the phone and the tab for good: %s', (_name, how) => {
     signOut('1');
     expect({ ...phone }).toEqual(left);
+    expect([...tab.keys()]).toEqual(['books.act.1:12:carinderia:cost.save']);
     expect(post.mock.lastCall?.[0]).toBe('/logout');
     finish(how);
     expect({ ...phone }).toEqual(left);

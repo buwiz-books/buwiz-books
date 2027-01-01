@@ -5,6 +5,7 @@ import { LOOK_AFTER_MS } from '@/lib/act';
 import { DAY_AGAIN_MS } from '@/lib/askPage';
 import { watchWhoIsShown } from '@/lib/mayKeep';
 import { signOut } from '@/lib/signOut';
+import { storageOf } from '@/lib/testStorage';
 import type { Blanks } from '@/types/act';
 import TodayShop, { type LoadedShop } from './Shop';
 import TodayShow, { type TodayShowProps } from './Show';
@@ -36,21 +37,6 @@ vi.mock('@inertiajs/react', () => ({
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
-/** A storage whose names are its own keys, as in a browser. */
-function storageOf(kept: Map<string, string>) {
-    return new Proxy(
-        {
-            getItem: (name: string) => kept.get(name) ?? null,
-            setItem: (name: string, value: string) => kept.set(name, value),
-            removeItem: (name: string) => kept.delete(name),
-        },
-        {
-            ownKeys: () => [...kept.keys()],
-            getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true }),
-        },
-    );
-}
-
 interface Sent {
     repeat_key: string;
     save: boolean;
@@ -67,6 +53,7 @@ let replies: Array<object | 'lost' | 'signed out' | Promise<object>>;
 let becomesVisible: () => void;
 let getsFocus: () => void;
 let phone: Map<string, string>;
+let tab: Map<string, string>;
 let dayOfTheBusiness: () => Response | Promise<Response>;
 let shopsOfTheBusiness: () => Response | Promise<Response>;
 
@@ -75,16 +62,20 @@ beforeEach(() => {
     sent = [];
     replies = [];
     phone = new Map();
+    tab = new Map();
     dayOfTheBusiness = () => {
         throw new TypeError('Failed to fetch');
     };
     shopsOfTheBusiness = dayOfTheBusiness;
     page.reload.mockReset();
-    vi.stubGlobal('localStorage', {
-        getItem: (name: string) => phone.get(name) ?? null,
-        setItem: (name: string, value: string) => phone.set(name, value),
-        removeItem: (name: string) => phone.delete(name),
-    });
+    vi.stubGlobal(
+        'localStorage',
+        storageOf(() => phone),
+    );
+    vi.stubGlobal(
+        'sessionStorage',
+        storageOf(() => tab),
+    );
     vi.stubGlobal('document', {
         querySelector: () => null,
         cookie: '',
@@ -624,7 +615,7 @@ it.each<[string, () => Response, string]>([
     shopsOfTheBusiness = answer;
     await load(mounted, 'Load again');
     expect(mounted.text()).toContain(words);
-    expect(mounted.text()).not.toContain(KEPT);
+    expect(mounted.text().includes(KEPT)).toBe(words === SIGNED_OUT);
     expect(valueOf(mounted, 'name')).toBe('Carwash');
     expect(buttonOf(mounted, 'Load again')['aria-disabled']).toBe(false);
     loadsNext(CARWASH);
@@ -647,12 +638,12 @@ it.each<[string, () => Response, string]>([
     expect(valueOf(mounted, 'name')).toBe('Carwash');
 });
 
-it.each([true, false])('a signed-out card promises its numbers only when the phone keeps them: %s', async (isKept) => {
+it.each([true, false])('a signed-out card promises its numbers only when the tab keeps them: %s', async (isKept) => {
     if (!isKept) {
         const setItem = () => {
             throw new DOMException('No', 'QuotaExceededError');
         };
-        vi.stubGlobal('localStorage', { getItem: () => null, setItem, removeItem: () => {} });
+        vi.stubGlobal('sessionStorage', { getItem: () => null, setItem, removeItem: () => {} });
     }
     const signedOut = isKept ? `${SIGNED_OUT} ${KEPT}` : SIGNED_OUT;
     const mounted = mount(shopPage(CARWASH));
@@ -720,8 +711,7 @@ it.each<[string, () => Response]>([
     expect(valueOf(mounted, 'amount')).toBe('');
 });
 
-it('a card is kept only in a tab that the server showed the person after the last Sign out', async () => {
-    vi.stubGlobal('localStorage', storageOf(phone));
+it('a tab writes to the phone only when the server showed it the person after the last Sign out', async () => {
     const stop = watchWhoIsShown();
     const jenIsShown = () => {
         vi.advanceTimersByTime(1);
@@ -732,37 +722,59 @@ it('a card is kept only in a tab that the server showed the person after the las
         });
     };
     const others = [
-        ['books.act.1:2:carinderia:cost.save', '["card-b"]'],
         ['books.act.1:2:carinderia:cost.save:card-b', '{}'],
         ['books.signed_out.1:2', '{"at":1}'],
     ];
     for (const [name, value] of others) phone.set(name, value);
     jenIsShown();
 
-    const typed = mount(<TodayShow {...TODAY} />);
-    const olderTab = mount(<TodayShow {...TODAY} />);
-    for (const card of [typed, olderTab]) {
+    async function typeIce() {
+        const card = mount(<TodayShow {...TODAY} />);
         card.change('amount', '90');
         await look(READY);
+        return card;
     }
-    signOut('1');
-    const signedOut = [...others, ['books.signed_out.1:1', expect.any(String)]];
-    await save(typed, 'lost');
-    expect([...phone]).toEqual(signedOut);
-    await save(olderTab, 'signed out');
-    expect([...phone]).toEqual(signedOut);
-    expect(olderTab.text()).toContain(SIGNED_OUT);
-    expect(olderTab.text()).not.toContain(KEPT);
-    page.post.mock.lastCall?.[2].onFinish();
+    const tabOfSignOut = tab;
+    const late = await typeIce();
+    const olderTab = (tab = new Map());
+    const older = await typeIce();
 
+    tab = tabOfSignOut;
+    signOut('1');
+    expect(tab.size).toBe(0);
+    const signedOut = [...others, ['books.signed_out.1:1', expect.any(String)]];
+    await save(late, 'lost');
+    expect([...phone]).toEqual(signedOut);
+    page.post.mock.lastCall?.[2].onFinish();
+    expect(tab.size).toBe(0);
+
+    tab = olderTab;
+    await save(older, 'signed out');
+    expect([...phone]).toEqual(signedOut);
+    expect(older.text()).toContain(`${SIGNED_OUT} ${KEPT}`);
+
+    tab = new Map();
     jenIsShown();
-    const again = mount(<TodayShow {...TODAY} />);
-    again.change('amount', '95');
-    await look(READY);
-    await save(again, 'signed out');
-    expect(again.text()).toContain(`${SIGNED_OUT} ${KEPT}`);
-    expect([...phone.keys()].filter((name) => name.startsWith('books.act.1:1:'))).toHaveLength(2);
+    await save(await typeIce(), 'lost');
+    expect([...phone.keys()].filter((name) => name.startsWith('books.act.1:1:'))).toHaveLength(1);
     stop();
+});
+
+it('numbers that were typed are there after a reload, and "Your numbers are kept" is said only when they are', async () => {
+    const typed = mount(<TodayShow {...TODAY} />);
+    typed.change('amount', '90');
+    await save(typed, 'lost');
+    expect(typed.text()).toContain('No answer yet. Your numbers are kept. Press again.');
+    replies.push(READY);
+    expect(valueOf(mount(<TodayShow {...TODAY} />), 'amount')).toBe('90');
+    await vi.advanceTimersByTimeAsync(0);
+
+    vi.stubGlobal('sessionStorage', undefined);
+    const inMemory = mount(<TodayShow {...TODAY} />);
+    inMemory.change('amount', '90');
+    await save(inMemory, 'lost');
+    expect(inMemory.text()).toContain('No answer yet. Try again.');
+    expect(inMemory.text()).not.toContain(KEPT);
 });
 
 it('a person who is not offered any more stands on the kept card, and can be cleared', async () => {

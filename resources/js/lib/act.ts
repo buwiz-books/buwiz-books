@@ -3,7 +3,7 @@ import { usePage } from '@inertiajs/react';
 import { isSignedOut } from '@/lib/askPage';
 import { getJsonHeaders } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
-import { phoneStorage } from '@/lib/phoneStorage';
+import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
 import type { ActView, Answer, Answers, Blanks, Outcome, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -40,6 +40,7 @@ interface Kept extends Filling {
     /** Of a save without an answer: the card comes back locked, with what the same request needs. */
     isLocked: boolean;
     shown: Shown | null;
+    at: number;
 }
 
 export interface ActOptions {
@@ -47,7 +48,7 @@ export interface ActOptions {
     action: string;
     blanks: Blanks;
     filledFrom?: string;
-    /** The name of this kind of card on the phone. An action with a key of its own keeps nothing. */
+    /** The name of this kind of card in the tab and on the phone. An action with a key of its own keeps nothing. */
     keepAs?: string;
     /** The person of the page, whose Sign out ends the keeping. */
     userId?: string;
@@ -59,11 +60,8 @@ export interface ActOptions {
  * One card in front of the door. Section 6 of `docs/plans/blueprint/steps/step-1.md` has the table of what every answer
  * does with the key, the numbers and the card.
  *
- * Decided: the key and the numbers stay on the phone from the first press until the door shows the receipt of that key,
- * because only then is it known what was saved. The price is that a card that was left open is there again next time.
- *
- * Decided: the phone keeps each card under its own key, because two tabs can each have a card without an answer. The
- * price is an index for each kind of card, and that a page shows one kept card at a time: locked first, then the oldest.
+ * Decided: a tab keeps its own card, and the phone keeps only a save without an answer, because two tabs that share a
+ * typed card change it under each other. The price is that the typed numbers of a tab that is closed are gone.
  *
  * Decided: while the answer to a save is missing, the card is locked and offers the same request again, because other
  * blanks under its key would hide what was saved. The price is that another card starts only after `leave`.
@@ -75,7 +73,7 @@ export class Act {
     private answers: Answers = {};
     private filledFrom: string;
     private offered: Offered = {};
-    /** Somebody typed or pressed on it, or the phone kept it. */
+    /** Somebody typed or pressed on it, or it was kept. */
     private isTouched = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
@@ -89,9 +87,9 @@ export class Act {
         this.view = { blanks: options.blanks, busy: false, isLocked: false, canLeave: false, shown: null, says: null };
     }
 
-    /** Whether the phone really keeps this card, so that a page that is left does not lose it. */
+    /** Whether the tab or the phone really holds this card, so that a page that is left does not lose it. */
     get isKept(): boolean {
-        return this.kept() !== null;
+        return this.inTab()?.key === this.key || this.onPhone().some(({ key }) => key === this.key);
     }
 
     get isUntouched(): boolean {
@@ -100,10 +98,9 @@ export class Act {
 
     open(show: (view: ActView) => void) {
         this.show = show;
-        const cards = this.keys().flatMap((key) => this.kept(key) ?? []);
-        const kept = cards.find((card) => card.isLocked) ?? cards.at(0);
+        const kept = this.onPhone().at(0) ?? this.inTab();
         if (kept) this.bringBack(kept);
-        if (kept || this.options.ownKey) void this.send('look');
+        else if (this.options.ownKey) void this.send('look');
     }
 
     /** An answer that nobody sees does not count, so the card asks again when it is opened. */
@@ -119,6 +116,7 @@ export class Act {
         if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
         else this.refill({ blanks: all });
         this.isTouched = true;
+        this.keepInTab();
     }
 
     follow(offered: Offered) {
@@ -139,7 +137,7 @@ export class Act {
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
     load({ blanks, filledFrom }: Filling) {
         if (this.view.busy || this.view.isLocked) return;
-        if (!this.kept()?.isLocked) this.forget();
+        this.forget();
         this.refill({ key: `card-${randomKey()}`, blanks, filledFrom });
     }
 
@@ -152,9 +150,6 @@ export class Act {
         if (this.view.busy || kind === 'saved' || kind === 'changed') return;
         clearTimeout(this.timer);
         this.isTouched = true;
-        // Another tab has the same card, and waits for the answer to its save.
-        const kept = this.kept();
-        if (kept?.isLocked && !this.view.isLocked) return this.bringBack(kept);
         // A reload before the answer finds the card locked, when this press saves.
         this.keep(this.view.shown !== null);
         this.set({ busy: true, says: null });
@@ -186,9 +181,8 @@ export class Act {
         if (says?.kind !== 'question') return;
         switch (says.question.question) {
             case 'another_one':
-                // The lock of another tab stays.
-                if (!this.kept()?.isLocked) this.forget();
-                this.replace({ ...empty, key: `card-${randomKey()}` });
+                this.forget();
+                this.start(empty);
                 return;
             case 'closed_month':
             case 'look_again':
@@ -204,11 +198,11 @@ export class Act {
     next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
         const says = this.view.says;
         if (says?.kind !== 'saved') return;
-        const key = `card-${randomKey()}`;
-        if (isSaveOfTheCard(says)) return this.replace({ ...empty, key });
+        if (isSaveOfTheCard(says)) return this.start(empty);
         const typed = withoutGone({ ...this.view.blanks, ...saved.blanks }, this.offered);
-        this.refill({ key, blanks: typed, filledFrom: saved.filledFrom });
+        this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
         this.isTouched = true;
+        this.keepInTab();
     }
 
     /**
@@ -219,7 +213,14 @@ export class Act {
     leave(empty: Filling) {
         if (this.view.busy || !this.view.canLeave) return;
         this.forget();
-        this.replace({ ...empty, key: `card-${randomKey()}` });
+        this.start(empty);
+    }
+
+    /** After a locked card of another tab, the card of this tab is still waiting. */
+    private start(empty: Filling) {
+        const own = this.inTab();
+        if (own) this.bringBack(own);
+        else this.replace({ ...empty, key: `card-${randomKey()}` });
     }
 
     /**
@@ -235,8 +236,6 @@ export class Act {
         this.isTouched = false;
         const { blanks, isLocked = false, shown = null, says = null } = card;
         this.set({ blanks, isLocked, canLeave: false, shown, says });
-        // Once the phone keeps a card, it keeps what is on the card now. The lock of another tab stays.
-        if (this.kept()?.isLocked === false) this.keep(false);
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -266,7 +265,7 @@ export class Act {
         const isLocked = this.view.isLocked ? !isAfterTheReceipt(outcome, isSave) : outcome.answer === 'none';
         const canLeave = isLocked && (this.view.canLeave || (this.view.isLocked && isSave));
         this.set({ isLocked, canLeave });
-        if (this.kept()) this.keep(isLocked);
+        if (isSave) this.keep(isLocked);
     }
 
     /**
@@ -338,6 +337,7 @@ export class Act {
     private bringBack(kept: Kept) {
         this.replace({ ...kept, says: kept.isLocked ? { kind: 'no_answer' } : undefined });
         this.isTouched = true;
+        void this.send('look');
     }
 
     private set(changes: Partial<ActView>) {
@@ -345,36 +345,54 @@ export class Act {
         this.show(this.view);
     }
 
+    /** In the tab as it is, and on the phone only while it is locked. */
     private keep(isLocked: boolean) {
+        const card = this.keepInTab(isLocked);
         const { keepAs, userId } = this.options;
-        if (!keepAs || !mayKeep(userId, shownAt(userId))) return;
+        if (!keepAs) return;
+        const name = `${keepAs}:${this.key}`;
+        if (!isLocked) phoneStorage.remove(name);
+        else if (!phoneStorage.get(name) && mayKeep(userId, shownAt(userId))) phoneStorage.set(name, card);
+    }
+
+    private keepInTab(isLocked = false): Kept {
+        const { keepAs } = this.options;
         const { key, answers, filledFrom } = this;
         const { blanks, shown } = this.view;
-        const kept: Kept = { key, blanks, answers, filledFrom, isLocked, shown: isLocked ? shown : null };
-        const keys = this.keys();
-        // A card that is not in the index would stay on the phone for good.
-        const isListed = keys.includes(key) || phoneStorage.set(keepAs, [...keys, key]);
-        // The phone never holds an older card than the page.
-        if (!isListed || !phoneStorage.set(`${keepAs}:${key}`, kept)) this.forget();
+        const card: Kept = {
+            key,
+            blanks,
+            answers,
+            filledFrom,
+            isLocked,
+            shown: isLocked ? shown : null,
+            at: Date.now(),
+        };
+        // While a locked card of another tab is shown, the card of this tab waits.
+        const isWaiting = (this.inTab()?.key ?? key) !== key;
+        // Without the newest numbers a reload would bring back older ones.
+        if (keepAs && !isWaiting && !tabStorage.set(keepAs, card)) tabStorage.remove(keepAs);
+        return card;
     }
 
     private forget() {
         const { keepAs } = this.options;
         if (!keepAs) return;
         phoneStorage.remove(`${keepAs}:${this.key}`);
-        const others = this.keys().filter((key) => key !== this.key);
-        if (others.length > 0) phoneStorage.set(keepAs, others);
-        else phoneStorage.remove(keepAs);
+        if (this.inTab()?.key === this.key) tabStorage.remove(keepAs);
     }
 
-    private keys(): string[] {
+    private inTab(): Kept | null {
         const { keepAs } = this.options;
-        return (keepAs && phoneStorage.get<string[]>(keepAs)) || [];
+        return keepAs ? tabStorage.get<Kept>(keepAs) : null;
     }
 
-    private kept(key = this.key): Kept | null {
+    /** The locked cards of this kind, the oldest first. */
+    private onPhone(): Kept[] {
         const { keepAs } = this.options;
-        return keepAs ? phoneStorage.get<Kept>(`${keepAs}:${key}`) : null;
+        if (!keepAs) return [];
+        const cards = phoneStorage.names(`${keepAs}:`).flatMap((name) => phoneStorage.get<Kept>(name) ?? []);
+        return cards.sort((one, other) => one.at - other.at);
     }
 }
 

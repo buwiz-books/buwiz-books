@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/react';
 import { cardsOf } from '@/lib/act';
 import { markSignOut } from '@/lib/mayKeep';
-import { phoneStorage } from '@/lib/phoneStorage';
+import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 
 let isRunning = false;
 
@@ -13,7 +13,15 @@ let isRunning = false;
 export function signOut(userId: string | undefined) {
     if (isRunning) return;
     isRunning = true;
-    phoneStorage.removeAll(cardsOf(userId));
+    const cards = cardsOf(userId);
+    phoneStorage.removeAll(cards);
+    tabStorage.removeAll(cards);
     markSignOut(userId);
-    router.post('/logout', undefined, { onFinish: () => (isRunning = false) });
+    router.post('/logout', undefined, {
+        onFinish: () => {
+            // A late tap on the page writes the card of this tab again.
+            tabStorage.removeAll(cards);
+            isRunning = false;
+        },
+    });
 }

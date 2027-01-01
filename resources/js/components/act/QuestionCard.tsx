@@ -83,7 +83,7 @@ export function Note({
 }: {
     says: Says | null;
     isLocked?: boolean;
-    /** Whether the phone really keeps the numbers. */
+    /** Whether the tab or the phone really holds the numbers. */
     isKept?: boolean;
     /** An Undo has no numbers of its own. */
     isUndo?: boolean;
@@ -106,9 +106,10 @@ export function Note({
                 return t('This shop was changed. Load it again.');
             case 'no_answer':
                 if (isUndo) return t('No answer yet. Press Undo again.');
-                return isLocked
-                    ? t('No answer yet. Save again.')
-                    : t('No answer yet. Your numbers are kept. Press again.');
+                if (isLocked) return t('No answer yet. Save again.');
+                return isKept
+                    ? t('No answer yet. Your numbers are kept. Press again.')
+                    : t('No answer yet. Try again.');
             case 'signed_out':
                 return isKept ? t('You are signed out. Your numbers are kept.') : t('You are signed out.');
             case 'stopped':
