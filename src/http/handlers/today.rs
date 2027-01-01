@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::accounting::{date_in_timezone, seconds_until_next_date};
 use crate::actions::door::{self, Act, Answer, Answers};
-use crate::actions::evening::shop_today_and_its_end;
-use crate::actions::kinds::name_key;
+use crate::actions::evening::{shop_today_and_its_end, takes_day};
+use crate::actions::kinds::{Filled, Kind, name_key};
 use crate::actions::{Action, paper_rules};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::models::{PlaceKind, Shop};
@@ -31,9 +31,10 @@ pub(super) struct Named<Id> {
 
 #[laravel::query]
 pub struct TodayQuery {
-    pub shop: Option<Uuid>,
+    /// As the address has them, whatever somebody wrote there.
+    pub shop: Option<String>,
     /// The day to close or to look at. Empty is the day of the shop.
-    pub day: Option<Date>,
+    pub day: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -96,22 +97,20 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let current = current_workspace(&request)?;
     let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
-    let asked_day = asked.day;
-    let ((today, day_ends_in), day_of_shop, shops, people) =
+    let ((today, day_ends_in), asked_for, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
-            let day_of_shop = shop_of_the_evening(&open_shops, &asked)
-                .map(|shop| (shop.id, shop_today_and_its_end(&timezone, shop).0));
+            let asked_for = evening_of_the_address(ws_id, &timezone, &open_shops, &asked).await?;
             Ok((
                 day_of_the_cards(&open_shops, &timezone),
-                day_of_shop,
+                asked_for,
                 offered_shops(ws_id).await?,
                 offered_people(ws_id, &timezone).await?,
             ))
         })
         .await?;
-    let evening = match day_of_shop {
-        Some((shop_id, shop_today)) => Some(evening(&current, shop_id, shop_today, asked_day).await?),
+    let evening = match asked_for {
+        Some(asked_for) => Some(evening(&current, asked_for).await?),
         None => None,
     };
     if request.wants_json() {
@@ -174,25 +173,57 @@ async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>> {
         .await
 }
 
+/// An evening that the door can show.
+struct AskedFor {
+    shop_id: Uuid,
+    day: Date,
+    shop_today: Date,
+}
+
 /// Decided: a business with more shops than one shows an evening only when its address names the shop, because a count in
 /// the wrong shop is found late. The price is one tap more for its person.
-fn shop_of_the_evening<'a>(shops: &'a [Shop], asked: &TodayQuery) -> Option<&'a Shop> {
-    match (asked.shop, shops) {
-        (Some(id), shops) => shops.iter().find(|shop| shop.id == id),
+///
+/// Decided: an address with a shop or a day that the door would not take has no evening, as one with an unknown shop, and
+/// the rest of the page is there. The reason is that another day than the one in the address would be closed by mistake.
+/// The price is that the page does not say what is wrong with the address.
+async fn evening_of_the_address(
+    workspace_id: Uuid,
+    timezone: &str,
+    shops: &[Shop],
+    asked: &TodayQuery,
+) -> laravel::Result<Option<AskedFor>> {
+    let (Ok(shop), Ok(day)) = (Kind::Shop.check(&json!(asked.shop)), Kind::Day.check(&json!(asked.day))) else {
+        return Ok(None);
+    };
+    let shop = match (shop, shops) {
+        (Some(id), shops) => shops.iter().find(|shop| Filled::Id(shop.id) == id),
         (None, [only]) => Some(only),
         (None, _) => None,
-    }
+    };
+    let Some(shop) = shop else {
+        return Ok(None);
+    };
+    let (shop_today, _) = shop_today_and_its_end(timezone, shop);
+    let day = match day {
+        Some(Filled::Day(day)) if takes_day(workspace_id, timezone, shop, day).await? => day,
+        Some(_) => return Ok(None),
+        None => shop_today,
+    };
+    Ok(Some(AskedFor {
+        shop_id: shop.id,
+        day,
+        shop_today,
+    }))
 }
 
 /// Decided: the state of the day comes from `day.show`, so that the page and the door have one rule for it. The price is
 /// a second transaction for each page.
-async fn evening(
-    current: &CurrentWorkspace,
-    shop_id: Uuid,
-    shop_today: Date,
-    asked: Option<Date>,
-) -> laravel::Result<Evening> {
-    let day = asked.unwrap_or(shop_today);
+async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Result<Evening> {
+    let AskedFor {
+        shop_id,
+        day,
+        shop_today,
+    } = asked_for;
     let blanks = json!({ "shop": shop_id, "day": day });
     let look = Act {
         action: Action::DayShow.listed().name.into(),
@@ -220,7 +251,9 @@ async fn evening(
         | Answer::AlreadyDone { .. }
         | Answer::AlreadyTakenBack { .. }
         | Answer::NeedsBlank { .. }
-        | Answer::Question { .. } => unreachable!("an action that only shows has no other answer"),
+        | Answer::Question { .. } => {
+            return Err(laravel::Error::msg("The door gave no day to show"));
+        }
     };
     Ok(Evening {
         shop: shop_id,

@@ -319,10 +319,12 @@ export class Act {
             answers: this.answers,
         });
         if (mine !== this.newest) return;
+        // The answer can open the card, and what it says depends on the card that asked.
+        const wasLocked = this.view.isLocked;
         const receipt = standing(outcome);
         if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, receipt, turn } });
-        if (seenHash !== undefined || this.view.isLocked) this.lock(outcome, seenHash !== undefined);
-        this.take(outcome, why === 'press');
+        if (seenHash !== undefined || wasLocked) this.lock(outcome, seenHash !== undefined);
+        this.take(outcome, why === 'press', wasLocked);
     }
 
     private lock(outcome: Outcome, isSave: boolean) {
@@ -335,11 +337,14 @@ export class Act {
     /**
      * Decided: a look without a press shows only what is ready or saved, because a number that is half typed is no
      * mistake yet. The price is that a question comes only at the press.
+     *
+     * Decided: a card that was locked opens with every receipt of what stands, and says what the door said, because then
+     * the person knows what became of their save. The price is that the numbers on it go for the saved ones.
      */
-    private take(outcome: Outcome, isPressed: boolean) {
+    private take(outcome: Outcome, isPressed: boolean, wasLocked: boolean) {
         switch (outcome.answer) {
             case 'ready':
-                if (this.view.isLocked) return;
+                if (wasLocked) return;
                 if (this.isChanged(outcome)) return this.changed();
                 this.set({ busy: false, shown: outcome, says: isPressed ? { kind: 'check' } : this.view.says });
                 return;
@@ -353,7 +358,7 @@ export class Act {
                 return;
             case 'refused':
                 // What a person put on a card of the evening stays until a press.
-                if (outcome.receipt && this.isOfTheEvening && !isPressed && !this.view.isLocked) {
+                if (outcome.receipt && this.isOfTheEvening && !isPressed && !wasLocked) {
                     this.set({ shown: null });
                 } else if (outcome.receipt) {
                     const { receipt, why } = outcome;
@@ -363,7 +368,7 @@ export class Act {
                 }
                 return;
             case 'needs_blank':
-                if (isPressed && this.view.isLocked) {
+                if (isPressed && wasLocked) {
                     this.set({ busy: false, says: { kind: 'no_answer' } });
                 } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'needs_blank', blanks: outcome.blanks } });

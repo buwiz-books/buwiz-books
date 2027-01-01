@@ -261,6 +261,60 @@ describe('the table of the answers', () => {
         assertOneCard(again);
     });
 
+    const actions: Array<[string, Partial<ActOptions>]> = [
+        ...['cost.save', 'shop.save', 'day.close', 'day.rest'].map((action): [string, Partial<ActOptions>] => [
+            action,
+            { action, keepAs: `books.act.1:1:carinderia:${action}` },
+        ]),
+        // Its key is the receipt, so nothing is kept for it.
+        ['undo', { action: 'undo', keepAs: undefined, ownKey: 'receipt-1' }],
+    ];
+    const receipts: Array<[string, Answer]> = [
+        ['done', DONE],
+        ['already done', ALREADY_DONE],
+        ['refused, because it is saved', OTHER_VALUES],
+    ];
+    const rows = actions.flatMap(([action, options]) =>
+        receipts.flatMap(([name, answer]) =>
+            (['look', 'save'] as const).map((how) => ({ action, options, name, answer, how })),
+        ),
+    );
+    it.each(rows)(
+        'the receipt opens a locked card of $action, by its $how: $name',
+        async ({ options, answer, how }) => {
+            const opens = async (...next: Reply[]) => {
+                replies.push(...next);
+                const act = open({ blanks: TYPED, ...options });
+                await vi.advanceTimersByTimeAsync(0);
+                return act;
+            };
+            const isUndo = options.ownKey !== undefined;
+            const first = await opens(...(isUndo ? [READY] : []));
+            if (!isUndo) await press(first, READY);
+            await press(first, 'lost');
+            expect(first.view).toMatchObject({ isLocked: true, says: { kind: 'no_answer' } });
+            expect(phone.size).toBe(isUndo ? 0 : 1);
+
+            let act = first;
+            if (how === 'save') {
+                await press(act, answer);
+            } else {
+                act.close();
+                act = await opens(answer);
+            }
+            expect(act.view).toMatchObject({ isLocked: false, busy: false, says: { kind: 'saved' } });
+            if (answer === OTHER_VALUES) expect(act.view.says).toMatchObject({ why: OTHER_VALUES.why });
+            expect(act.view.heard?.receipt).toEqual(RECEIPT);
+            expect(tab.size + phone.size).toBe(0);
+
+            act.close();
+            const later = await opens(...(isUndo ? [ALREADY_DONE] : []));
+            expect(later.view.isLocked).toBe(false);
+            expect(later.view.says?.kind).toBe(isUndo ? 'saved' : undefined);
+            if (!isUndo) expect(later.isUntouched).toBe(true);
+        },
+    );
+
     it.each<[string, Answer, object, string]>([
         ['another one', ANOTHER_ONE, { another_one: true }, 'hash-1'],
         ['a closed month', CLOSED_MONTH, { write_today: true }, 'hash-1'],

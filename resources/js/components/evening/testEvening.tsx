@@ -108,6 +108,8 @@ export const server = {
     replies: [] as Reply[],
     /** What the address of the page answers. Nothing is no answer. */
     page: null as Partial<TodayShowProps> | null,
+    /** How long an answer of the address is on its way. */
+    pageAfter: 0,
     /** What the server has of each day. */
     days: {} as Record<string, Evening>,
     /** What got the focus: the ID or the words of each element. */
@@ -124,6 +126,7 @@ export function startServer() {
         sent: [],
         replies: [],
         page: null,
+        pageAfter: 0,
         days: {},
         focused: [],
         asked: [],
@@ -138,6 +141,14 @@ export function startServer() {
         'sessionStorage',
         storageOf(() => server.tab),
     );
+    // The one of the browser has a clock of its own.
+    vi.stubGlobal('AbortSignal', {
+        timeout: (ms: number) => {
+            const late = new AbortController();
+            setTimeout(() => late.abort(), ms);
+            return late.signal;
+        },
+    });
     const listens = { addEventListener: () => {}, removeEventListener: () => {} };
     vi.stubGlobal('document', { querySelector: () => null, cookie: '', visibilityState: 'visible', ...listens });
     vi.stubGlobal('window', listens);
@@ -145,6 +156,8 @@ export function startServer() {
         expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
         if (!url.endsWith('/act')) {
             server.asked.push(url);
+            if (server.pageAfter) await new Promise((come) => setTimeout(come, server.pageAfter));
+            init.signal?.throwIfAborted();
             if (!server.page) throw new TypeError('Failed to fetch');
             const evening = eveningOf(new URLSearchParams(url.split('?')[1]).get('day'));
             return new Response(JSON.stringify({ day_ends_in: 86_400, ...server.page, evening }));

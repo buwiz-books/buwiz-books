@@ -216,9 +216,10 @@ function EveningOfShop({
     const isStillUnused = useRef(isUnused);
     isStillUnused.current = isUnused;
 
-    const askDay = (asked: string, waitMs = PAGE_WAIT_MS) => ask(waitMs, pathOf(shop.id, asked));
+    /** A press waits `WAIT_MS`. What the page asks by itself waits `PAGE_WAIT_MS`. */
+    const askDay = (asked: string, waitMs: number) => ask(waitMs, pathOf(shop.id, asked));
     /** Whether the page has the evening of that day now. */
-    const arriveAt = async (asked: string, waitMs?: number): Promise<Loaded> => {
+    const arriveAt = async (asked: string, waitMs: number): Promise<Loaded> => {
         const answer = await askDay(asked, waitMs);
         if (answer.kind !== 'values') return answer.kind;
         const { evening: got } = answer.values;
@@ -247,7 +248,7 @@ function EveningOfShop({
     useEffect(() => {
         if (!isUnused || evening.day !== day || shopToday === day) return;
         setIsFollowing(true);
-        void arriveAt(shopToday).then((loaded) => {
+        void arriveAt(shopToday, PAGE_WAIT_MS).then((loaded) => {
             setIsFollowing(false);
             if (loaded === 'loaded' && isStillUnused.current) onShow(shopToday);
         });
@@ -266,11 +267,11 @@ function EveningOfShop({
     useEffect(() => {
         if (!saved) return;
         if (saved.isPressed) focus.pressed();
-        void askDay(day);
+        void askDay(day, saved.isPressed ? WAIT_MS : PAGE_WAIT_MS);
     }, [saved?.receipt]);
     // The door knows something newer about the day than the page.
     useEffect(() => {
-        if (doorSays && !saved && state !== known?.state) void askDay(day);
+        if (doorSays && !saved && state !== known?.state) void askDay(day, PAGE_WAIT_MS);
     }, [heard]);
     // The page knows something newer than the answer on the card.
     const looked = useRef({ day, version });
@@ -302,7 +303,7 @@ function EveningOfShop({
                   () => both.forEach(({ act }) => act.forget()),
               )
             : leave(
-                  () => arriveAt(shopToday),
+                  () => arriveAt(shopToday, WAIT_MS),
                   () => {
                       setUndone('');
                       setOpened(null);
@@ -391,13 +392,13 @@ function EveningOfShop({
                     setUndone(day);
                     // The Undo of a fix leaves the save of the card as it is.
                     if (receipt && receipt === saved?.receipt.id) work.act.takeBack();
-                    return askDay(day);
+                    return askDay(day, WAIT_MS);
                 }}
                 onNotSaved={() => card.act.takeBack()}
                 onOpen={() => {
                     card.act.next(empty);
                     openBoxes();
-                    void askDay(day);
+                    void askDay(day, WAIT_MS);
                 }}
                 onChanged={(state) => {
                     // The boxes of a day that was taken back on another phone have what was saved here.
@@ -405,7 +406,7 @@ function EveningOfShop({
                     else if (!card.act.isUntouched) card.act.load(empty);
                     openBoxes();
                     if (state === 'rest') setOpened(null);
-                    void askDay(day);
+                    void askDay(day, PAGE_WAIT_MS);
                 }}
             />
         );

@@ -403,6 +403,53 @@ async fn the_address_names_the_shop_and_the_day(app: Application) -> laravel::Re
     Ok(())
 }
 
+/// What the door does not take is answered as an unknown shop: the page without an evening.
+#[laravel::test]
+async fn an_address_that_the_door_does_not_take_has_no_evening(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    at_closing_time(&app, "2027-01-20");
+    for query in [
+        "day=-000001-01-01",
+        "day=0000-01-01",
+        "day=9999-12-31",
+        "day=1999-12-31",
+        "day=2027-01-17",
+        "day=2027-01-21",
+        "day=2077-01-18",
+        "day=2027-02-30",
+        "day=yesterday",
+        "day=2027-01-18%00x",
+        "shop=00000000-0000-4000-8000-000000000000",
+        "shop=the-carinderia",
+        "shop=%27",
+    ] {
+        for json in [false, true] {
+            let mut page = app.get(format!("/w/carinderia/today?{query}")).acting_as(&jen.owner);
+            page = if json {
+                page.header("X-Books-Person", jen.owner.id.to_string())
+                    .header("Accept", "application/json")
+            } else {
+                page.header("X-Inertia", "true")
+            };
+            let page = page.await;
+            page.assert_status(200);
+            let page = page.json();
+            let given = if json { &page } else { &page["props"] };
+            assert_eq!(given["evening"], json!(null), "{query}");
+            assert_eq!(names(&given["shops"]), ["The Carinderia"], "{query}");
+        }
+        // The next request has its evening.
+        for (query, day) in [
+            ("".to_string(), "2027-01-20"),
+            ("?shop=&day=".to_string(), "2027-01-20"),
+            (format!("?shop={shop_id}&day=2027-01-18"), "2027-01-18"),
+        ] {
+            assert_eq!(jen.today(&jen.owner, &query).await?["evening"]["day"], day, "{query}");
+        }
+    }
+    Ok(())
+}
+
 /// The page of a day asks for that day, also when the shop has another one by now.
 #[laravel::test]
 async fn a_day_saved_after_midnight_keeps_its_invoice_line(app: Application) -> laravel::Result<()> {

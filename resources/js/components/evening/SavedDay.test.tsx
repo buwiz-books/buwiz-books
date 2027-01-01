@@ -591,6 +591,53 @@ describe('an Undo whose day is not read', () => {
     });
 });
 
+describe('a press waits for an answer of the page that takes 8 seconds', () => {
+    const comesLate = async (mounted: Mounted) => {
+        await vi.advanceTimersByTimeAsync(8_000);
+        await settle(mounted);
+    };
+
+    it('"Go on" arrives', async () => {
+        const mounted = await open({ evening: { ...SAVED, shop_today: '2027-01-19' } }, DAY, LOOK_AT_UNDO);
+        server.page = { ...PAGE, evening: ON_THE_19TH };
+        server.pageAfter = 8_000;
+        await tap(mounted, 'Go on to January 19, 2027');
+        expect(mounted.text()).toContain('One moment…');
+        await comesLate(mounted);
+        expect(mounted.text()).toContain('Tuesday, January 19, 2027');
+        expect(mounted.text()).not.toContain('No answer yet.');
+    });
+
+    it('an Undo that was done shows the day', async () => {
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        server.page = PAGE;
+        server.pageAfter = 8_000;
+        await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
+        await comesLate(mounted);
+        expect(mounted.text()).toContain('Taken back');
+        expect(mounted.text()).not.toContain('No answer yet.');
+    });
+
+    it('a Save shows the invoice line', async () => {
+        const mounted = await openWithCount();
+        server.page = { ...PAGE, evening: SAVED };
+        server.pageAfter = 8_000;
+        await save(mounted, DONE, DAY, LOOK_AT_UNDO);
+        await comesLate(mounted);
+        expect(mounted.text()).toContain('One invoice for all small sales of today: ₱3,850.');
+    });
+
+    it('what the page asks by itself does not wait so long', async () => {
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        server.page = { ...PAGE, evening: { ...SAVED, one_invoice: '3950' } };
+        server.pageAfter = 8_000;
+        await vi.advanceTimersByTimeAsync(60_000);
+        await comesLate(mounted);
+        expect(mounted.text()).toContain('₱3,850');
+        expect(mounted.text()).not.toContain('₱3,950');
+    });
+});
+
 describe('"not saved" is said only of what the door did not save', () => {
     const goesOn = async (mounted: Mounted) => {
         server.page = { ...PAGE, evening: ON_THE_19TH };

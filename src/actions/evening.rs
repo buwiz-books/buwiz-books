@@ -12,9 +12,11 @@ use serde_json::{Value, json};
 
 use super::books::PlannedLine;
 use super::cost_words::CostAccount;
+use super::day_close::assert_day_of_shop;
 use super::door::{Answer, DayToFix};
 use super::kinds::{Who, name_key};
 use super::receipts::{self, Receipt};
+use super::start_numbers::Start;
 use crate::accounting::CategoryMappingService;
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
@@ -60,6 +62,12 @@ pub(super) fn shop_today(timezone: &str, shop: &Shop) -> Date {
     } else {
         calendar_day
     }
+}
+
+/// Whether the cards of an evening take this day of the shop.
+pub(crate) async fn takes_day(workspace_id: Uuid, timezone: &str, shop: &Shop, day: Date) -> laravel::Result<bool> {
+    let start = Start::of(workspace_id, shop.id).await?;
+    Ok(assert_day_of_shop(day, timezone, shop, start.as_ref()).is_ok())
 }
 
 /// What `shop_today` is now, and the seconds until it changes, rounded up.
