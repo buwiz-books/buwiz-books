@@ -6,7 +6,7 @@ import { SaveCard } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Filling } from '@/lib/act';
-import { useNewest, type PageAnswer } from '@/lib/askPage';
+import { PAGE_WAIT_MS, useNewest, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -83,7 +83,7 @@ function emptyCost({ today, shops }: TodayValues): Filling {
     };
 }
 
-function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnswer<TodayValues>> }) {
+function AddCost({ ask, ...newest }: TodayValues & { ask: (waitMs: number) => Promise<PageAnswer<TodayValues>> }) {
     const { today, shops, people } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
@@ -112,7 +112,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnsw
                 hasUndo
                 nextLabel={t('Add a cost')}
                 onNext={async () => {
-                    const answer = await ask();
+                    const answer = await ask(PAGE_WAIT_MS);
                     // After every failure the next card goes on with what the page has.
                     card.act.next(emptyCost(answer.kind === 'values' ? answer.values : newest));
                     return 'loaded';

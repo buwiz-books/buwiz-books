@@ -639,7 +639,7 @@ it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken ba
     expect(onUndone).toHaveBeenCalledTimes(1);
 });
 
-it('a button waits as long as a save, and a page that asks by itself waits shortly', async () => {
+it('shops that are loaded again wait as long as a save, and what goes on without an answer waits shortly', async () => {
     const waits = vi.spyOn(AbortSignal, 'timeout');
     loadsNext(CARWASH);
     const mounted = mount(shopPage(CARWASH));
@@ -653,6 +653,12 @@ it('a button waits as long as a save, and a page that asks by itself waits short
     waits.mockClear();
     await load(mounted, 'Load again');
     expect(waits.mock.calls).toEqual([[WAIT_MS]]);
+
+    const ice = await savedIce();
+    waits.mockClear();
+    await load(ice, 'Add a cost');
+    expect(waits.mock.calls).toEqual([[PAGE_WAIT_MS]]);
+    expect(valueOf(ice, 'amount')).toBe('');
     waits.mockRestore();
 });
 

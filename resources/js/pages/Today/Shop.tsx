@@ -5,7 +5,7 @@ import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Card, type Filling, type Offered } from '@/lib/act';
-import { useNewest, type PageAnswer } from '@/lib/askPage';
+import { useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -82,7 +82,7 @@ function useNewestShop({ act }: Card, shops: LoadedShop[]) {
     }, [shops]);
 }
 
-function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<PageAnswer<ShopValues>> }) {
+function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) => Promise<PageAnswer<ShopValues>> }) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
     const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP), offeredOf(people));
@@ -90,7 +90,7 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: () => Promise<Page
     const { blanks, says } = card.view;
 
     const loadAgain = async (shopId: unknown, onLoaded: (filling: Filling) => void): Promise<Loaded> => {
-        const answer = await ask();
+        const answer = await ask(WAIT_MS);
         if (answer.kind !== 'values') return answer.kind;
         const now = answer.values;
         onLoaded(fillingOf(now.shops.find(({ shop }) => shop === shopId) ?? NEW_SHOP));

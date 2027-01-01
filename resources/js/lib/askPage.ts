@@ -3,9 +3,9 @@ import { usePage } from '@inertiajs/react';
 import { getPersonHeader } from '@/lib/csrf';
 import { workspacePath, type SharedProps } from '@/types/books';
 
-/** How long a person who pressed a button waits. A later answer counts as none. */
+/** How long a person waits who can not go on without the answer. A later answer counts as none. */
 export const WAIT_MS = 30_000;
-/** How long the page waits when it asks by itself. */
+/** How long the page waits when it can go on with what it has. */
 export const PAGE_WAIT_MS = 5_000;
 
 export type PageAnswer<Values = Record<string, unknown>> =
@@ -71,7 +71,7 @@ export function useNewest<Values extends object>(
     const isOpen = useRef(false);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-    const send = async (waitMs: number): Promise<PageAnswer<Values>> => {
+    const ask = async (waitMs: number): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
         isAsking.current = true;
         const answer = await askPage(workspacePath(workspace?.slug ?? '', path), userId, waitMs);
@@ -92,15 +92,14 @@ export function useNewest<Values extends object>(
         return answer.kind === 'signed_out' ? answer : { kind: 'none' };
     };
 
-    /** For a button: its person waits for an answer of its own. */
-    const ask = () => send(WAIT_MS);
+    /** Not for a button: its person waits for an answer of its own. */
     const askByItself = () => {
-        if (!isAsking.current) void send(PAGE_WAIT_MS);
+        if (!isAsking.current) void ask(PAGE_WAIT_MS);
     };
 
     useEffect(() => {
         isOpen.current = true;
-        void send(PAGE_WAIT_MS);
+        void ask(PAGE_WAIT_MS);
         const askWhenSeen = () => {
             if (document.visibilityState === 'visible') askByItself();
         };
