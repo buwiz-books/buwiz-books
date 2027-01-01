@@ -490,12 +490,23 @@ describe('what the page has now', () => {
         act.change(TYPED);
         await look();
         act.follow({ follows: { day: TUESDAY } });
+        expect(act.view).toMatchObject({ blanks: { ...TYPED, day: MONDAY }, shown: { seen_hash: 'hash-1' } });
+        act.change(TYPED);
         expect(act.view).toMatchObject({ blanks: { ...TYPED, day: TUESDAY }, shown: null });
         await look();
         expect(sent.at(-1)?.blanks.day).toBe(TUESDAY);
         await press(act, DONE);
         assertOneCard(act);
         act.next({ blanks: { ...EMPTY, day: MONDAY }, filledFrom: '' });
+        expect(act.view.blanks.day).toBe(TUESDAY);
+    });
+
+    it('a card that nobody touched follows the day, until a press', async () => {
+        const act = open({ blanks: { ...EMPTY, day: MONDAY } });
+        act.follow({ follows: { day: TUESDAY } });
+        expect(act.view.blanks.day).toBe(TUESDAY);
+        await press(act, READY, READY);
+        act.follow({ follows: { day: MONDAY } });
         expect(act.view.blanks.day).toBe(TUESDAY);
     });
 
@@ -524,16 +535,43 @@ describe('what the page has now', () => {
         assertOneCard(act);
     });
 
-    it('a day that is over goes when the card is open again', async () => {
-        const act = open({ blanks: { ...typed, ...EMPTY } });
-        replies.push(READY);
-        act.change(TYPED);
-        await look();
-        await press(act, 'lost');
-        act.follow({ follows: { day: TUESDAY } });
-        await press(act, REFUSED, READY);
-        expect(act.view.blanks.day).toBe(TUESDAY);
-        expect(sent.at(-1)).toMatchObject({ save: false, blanks: { day: TUESDAY } });
+    const CLOSED: Answer = { answer: 'refused', why: 'The books are closed until today. Open them first.' };
+    const NEEDS_BLANK: Answer = { answer: 'needs_blank', blanks: [{ name: 'what', why: 'Fill this in.' }] };
+    describe.each(['the first press', 'Save again'])('the answer is shown on the card that was sent: %s', (which) => {
+        it.each<[string, Answer, string]>([
+            ['done', DONE, 'saved'],
+            ['already done', ALREADY_DONE, 'saved'],
+            ['already taken back', { answer: 'already_taken_back', receipt: RECEIPT }, 'saved'],
+            ['saved with other values', OTHER_VALUES, 'saved'],
+            ['another one?', ANOTHER_ONE, 'question'],
+            ['a closed month', CLOSED_MONTH, 'question'],
+            ['look again', LOOK_AGAIN, 'question'],
+            ['refused', CLOSED, 'refused'],
+            ['needs a blank', NEEDS_BLANK, which === 'Save again' ? 'no_answer' : 'needs_blank'],
+        ])('%s', async (_name, answer, says) => {
+            const act = open({ blanks: { ...typed, ...EMPTY } });
+            act.follow({ follows: { day: MONDAY }, ...people('dodong') });
+            replies.push(READY);
+            act.change(TYPED);
+            await look();
+            if (which === 'Save again') await press(act, 'lost');
+            // The day is over, and the person is not in the business any more.
+            const now = { follows: { day: TUESDAY }, ...people('nena') };
+            act.follow(now);
+            await press(act, answer);
+            act.follow(now);
+            await look();
+            expect(act.view.says?.kind).toBe(says);
+            expect(act.view.blanks).toEqual(typed);
+            expect(sent.at(-1)).toMatchObject({ save: true, blanks: typed });
+            assertOneCard(act);
+
+            if (says !== 'question' && says !== 'refused') return;
+            replies.push(READY);
+            act.change({ amount: '95' });
+            expect(act.view.blanks).toEqual({ ...typed, amount: '95', day: TUESDAY, who_got_it: '' });
+            await look();
+        });
     });
 
     it('a kept choice that is gone is empty, and the card can be saved', async () => {

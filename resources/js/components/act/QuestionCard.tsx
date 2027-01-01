@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -27,8 +27,23 @@ export function Asked({ words, children }: { words: string; children: ReactNode 
     );
 }
 
+/** Gives the focus to the button that comes back when the person closes a question. */
+export function useFocusBack() {
+    const isClosed = useRef(false);
+    return {
+        close: () => {
+            isClosed.current = true;
+        },
+        button: (element: HTMLButtonElement | null) => {
+            if (!element || !isClosed.current) return;
+            isClosed.current = false;
+            element.focus();
+        },
+    };
+}
+
 /** A question of the door, with its two answers. */
-export function QuestionCard({ card, question }: { card: Card; question: Question }) {
+export function QuestionCard({ card, question, onNo }: { card: Card; question: Question; onNo: () => void }) {
     const { t, said } = useTexts();
     const yes = () => {
         switch (question.question) {
@@ -45,7 +60,14 @@ export function QuestionCard({ card, question }: { card: Card; question: Questio
             <button type="button" onClick={() => void card.act.yes()} className={BIG_BUTTON}>
                 {yes()}
             </button>
-            <button type="button" onClick={() => card.act.no()} className={QUIET_BUTTON}>
+            <button
+                type="button"
+                onClick={() => {
+                    onNo();
+                    card.act.no();
+                }}
+                className={QUIET_BUTTON}
+            >
                 {t('No')}
             </button>
         </Asked>
@@ -65,10 +87,13 @@ function Line({ words }: { words: string }) {
 export function Note({
     says,
     isLocked = false,
+    isKept = false,
     isUndo = false,
 }: {
     says: Says | null;
     isLocked?: boolean;
+    /** Whether the phone really keeps the numbers. */
+    isKept?: boolean;
     /** An Undo has no numbers of its own. */
     isUndo?: boolean;
 }) {
@@ -94,7 +119,7 @@ export function Note({
                     ? t('No answer yet. Save again.')
                     : t('No answer yet. Your numbers are kept. Press again.');
             case 'signed_out':
-                return isUndo ? t('You are signed out.') : t('You are signed out. Your numbers are kept.');
+                return isKept ? t('You are signed out. Your numbers are kept.') : t('You are signed out.');
             case 'stopped':
                 return says.why ? said(says.why) : t('Not saved. Reload the page and try again.');
         }
@@ -113,9 +138,9 @@ export function Note({
 }
 
 /** What the card says when the page did not get its newest values. */
-export function NotLoaded({ failure }: { failure: 'none' | 'signed_out' }) {
+export function NotLoaded({ failure, isKept = false }: { failure: 'none' | 'signed_out'; isKept?: boolean }) {
     const { t } = useTexts();
-    if (failure === 'signed_out') return <Note says={{ kind: 'signed_out' }} />;
+    if (failure === 'signed_out') return <Note says={{ kind: 'signed_out' }} isKept={isKept} />;
     return (
         <div role="status">
             <Line words={t('No answer yet. Try again.')} />

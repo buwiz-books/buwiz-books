@@ -244,6 +244,16 @@ it('a save on its way holds back the blanks and the chips', async () => {
     expect(valueOf(mounted, 'amount')).toBe('90');
 });
 
+/** Whether the button with this label takes the focus when it comes back. */
+function focusesOnItsReturn(mounted: Mounted, label: string, close: () => void): boolean {
+    close();
+    const focus = vi.fn();
+    const draw = mounted.find((props) => props.children === label && 'ref' in props).ref as (element: object) => void;
+    draw({ focus });
+    draw({ focus });
+    return focus.mock.calls.length === 1;
+}
+
 it('the focus goes to the first missing blank, or to the question', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
     const focus = vi.fn();
@@ -259,6 +269,8 @@ it('the focus goes to the first missing blank, or to the question', async () => 
     expect(question.tabIndex).toBe(-1);
     (question.ref as (element: object) => void)({ focus });
     expect(focus).toHaveBeenCalledTimes(2);
+
+    expect(focusesOnItsReturn(mounted, 'Save', () => mounted.click('No'))).toBe(true);
 });
 
 it('a locked card asks before it is left', async () => {
@@ -272,7 +284,7 @@ it('a locked card asks before it is left', async () => {
     const question = 'It may be saved. Look at the entries first. Leave it?';
     mounted.click('Leave this one');
     expect(mounted.text()).toContain(question);
-    mounted.click('Keep');
+    expect(focusesOnItsReturn(mounted, 'Leave this one', () => mounted.click('Keep'))).toBe(true);
     expect(mounted.text()).not.toContain(question);
     expect(valueOf(mounted, 'amount')).toBe('90');
 
@@ -326,7 +338,8 @@ it('a shop that is being loaded again holds back the chips', async () => {
 });
 
 const NOT_LOADED = 'No answer yet. Try again.';
-const SIGNED_OUT = 'You are signed out. Your numbers are kept.';
+const SIGNED_OUT = 'You are signed out.';
+const KEPT = 'Your numbers are kept.';
 
 it.each<[string, () => Response, string]>([
     [
@@ -353,6 +366,7 @@ it.each<[string, () => Response, string]>([
     shopsOfTheBusiness = answer;
     await load(mounted, 'Load again');
     expect(mounted.text()).toContain(words);
+    expect(mounted.text()).not.toContain(KEPT);
     expect(valueOf(mounted, 'name')).toBe('Carwash');
     expect(buttonOf(mounted, 'Load again')['aria-disabled']).toBe(false);
     loadsNext(CARWASH);
@@ -369,9 +383,38 @@ it.each<[string, () => Response, string]>([
     await load(mounted, 'Shops');
     expect(mounted.text()).toContain(why);
     expect(mounted.text()).toContain(words);
+    expect(mounted.text()).not.toContain(KEPT);
     loadsNext(CARWASH);
     await load(mounted, 'Shops');
     expect(valueOf(mounted, 'name')).toBe('Carwash');
+});
+
+it.each([true, false])('a signed-out card promises its numbers only when the phone keeps them: %s', async (isKept) => {
+    if (!isKept) {
+        const setItem = () => {
+            throw new DOMException('No', 'QuotaExceededError');
+        };
+        vi.stubGlobal('localStorage', { getItem: () => null, setItem, removeItem: () => {} });
+    }
+    const signedOut = isKept ? `${SIGNED_OUT} ${KEPT}` : SIGNED_OUT;
+    const mounted = mount(shopPage(CARWASH));
+    mounted.change('name', 'Carwash');
+    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
+    await save(mounted, 'signed out');
+    expect(mounted.text()).toContain(signedOut);
+    expect(mounted.text().includes(KEPT)).toBe(isKept);
+
+    await save(mounted, {
+        ...READY,
+        answer: 'question',
+        question: 'look_again',
+        words: 'Look at it.',
+        shop_now: { updated_at: '2027-01-18T12:05:00Z' },
+    });
+    shopsOfTheBusiness = () => new Response('{}', { status: 401 });
+    await load(mounted, 'Load again');
+    expect(mounted.text()).toContain(signedOut);
+    expect(mounted.text().includes(KEPT)).toBe(isKept);
 });
 
 it('a new person who closes the shop stays on the card that is loaded', async () => {

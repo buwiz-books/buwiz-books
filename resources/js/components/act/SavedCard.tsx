@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
-import { Note, NotLoaded, QUIET_BUTTON, QuestionCard } from '@/components/act/QuestionCard';
+import { Note, NotLoaded, QUIET_BUTTON, QuestionCard, useFocusBack } from '@/components/act/QuestionCard';
 import { CARD, ShownLines, useLoad, type Loaded } from '@/components/act/SaveCard';
 import { useUndo } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -97,6 +97,7 @@ export function UndoButton({
     const { says, shown, busy, isLocked } = card.view;
     const isUndone = says?.kind === 'saved';
     const isWaiting = busy || isLocked;
+    const focusBack = useFocusBack();
 
     useEffect(() => onWaiting?.(isWaiting), [isWaiting]);
 
@@ -115,9 +116,10 @@ export function UndoButton({
                     {t('Taken back')}
                 </p>
             ) : says?.kind === 'question' ? (
-                <QuestionCard card={card} question={says.question} />
+                <QuestionCard card={card} question={says.question} onNo={focusBack.close} />
             ) : (
                 <button
+                    ref={focusBack.button}
                     type="button"
                     aria-disabled={busy}
                     onClick={() => void card.act.press()}

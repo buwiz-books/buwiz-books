@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Asked, Note, NotLoaded, QuestionCard, BIG_BUTTON, QUIET_BUTTON } from '@/components/act/QuestionCard';
+import {
+    Asked,
+    Note,
+    NotLoaded,
+    QuestionCard,
+    BIG_BUTTON,
+    QUIET_BUTTON,
+    useFocusBack,
+} from '@/components/act/QuestionCard';
 import type { Card, Filling } from '@/lib/act';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
@@ -42,6 +50,7 @@ export function SaveCard({
     const { t } = useTexts();
     const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
     const form = useRef<HTMLFormElement>(null);
+    const focusBack = useFocusBack();
 
     useEffect(forget, [view.says]);
 
@@ -67,15 +76,19 @@ export function SaveCard({
                 {children}
             </fieldset>
             {view.shown && <ShownLines shown={view.shown} />}
-            {failure ? <NotLoaded failure={failure} /> : <Note says={view.says} isLocked={view.isLocked} />}
+            {failure ? (
+                <NotLoaded failure={failure} isKept={act.isKept} />
+            ) : (
+                <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} />
+            )}
             {view.says?.kind === 'question' ? (
-                <QuestionCard card={card} question={view.says.question} />
+                <QuestionCard card={card} question={view.says.question} onNo={focusBack.close} />
             ) : view.says?.kind === 'changed' ? (
                 <button type="button" aria-disabled={isLoading} onClick={() => void start()} className={BIG_BUTTON}>
                     {t('Load again')}
                 </button>
             ) : (
-                <button type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
+                <button ref={focusBack.button} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
                     {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
                 </button>
             )}
@@ -88,10 +101,12 @@ export function SaveCard({
 function LeaveCard({ onLeave }: { onLeave: () => void }) {
     const { t } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
+    const focusBack = useFocusBack();
 
     if (!isAsking) {
         return (
             <button
+                ref={focusBack.button}
                 type="button"
                 onClick={() => setIsAsking(true)}
                 className="mx-auto flex min-h-11 items-center px-3 text-base font-semibold text-slate-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--color-app-action-primary)] dark:text-slate-300"
@@ -105,7 +120,14 @@ function LeaveCard({ onLeave }: { onLeave: () => void }) {
             <button type="button" onClick={onLeave} className={QUIET_BUTTON}>
                 {t('Leave it')}
             </button>
-            <button type="button" onClick={() => setIsAsking(false)} className={QUIET_BUTTON}>
+            <button
+                type="button"
+                onClick={() => {
+                    focusBack.close();
+                    setIsAsking(false);
+                }}
+                className={QUIET_BUTTON}
+            >
                 {t('Keep')}
             </button>
         </Asked>

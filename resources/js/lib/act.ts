@@ -79,6 +79,8 @@ export class Act {
     /** The blanks that the person changed. */
     private picked: string[] = [];
     private offered: Offered = {};
+    /** Nobody changed or pressed anything yet. */
+    private isStarting = true;
     /** Only the answer to the newest request counts. */
     private newest = 0;
     private timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,6 +91,11 @@ export class Act {
         this.key = options.ownKey ?? `card-${randomKey()}`;
         this.filledFrom = options.filledFrom ?? '';
         this.view = { blanks: options.blanks, busy: false, isLocked: false, canLeave: false, shown: null, says: null };
+    }
+
+    /** Whether the phone really keeps this card, so that a page that is left does not lose it. */
+    get isKept(): boolean {
+        return this.kept() !== null;
     }
 
     /** Brings back what was kept, and looks what became of it. */
@@ -113,12 +120,19 @@ export class Act {
         const all = { ...this.view.blanks, ...blanks };
         if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
         else this.refill({ blanks: all });
+        this.isStarting = false;
     }
 
-    /** Takes over what the page has now. */
+    /**
+     * Decided: a card takes over what the page has now only when it starts and when the person changes a blank, because an
+     * answer belongs to exactly the card that was sent. The price is that a card keeps a day that is over until then.
+     */
     follow(offered: Offered) {
         this.offered = offered;
-        this.catchUp();
+        const { blanks, says } = this.view;
+        if (!this.isStarting || says) return;
+        const now = asOffered(blanks, offered, this.picked);
+        if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill({ blanks: now });
     }
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
@@ -136,6 +150,7 @@ export class Act {
         const kind = this.view.says?.kind;
         if (this.view.busy || kind === 'saved' || kind === 'changed') return;
         clearTimeout(this.timer);
+        this.isStarting = false;
         // Another tab has the same card, and waits for the answer to its save.
         const kept = this.kept();
         if (kept?.isLocked && !this.view.isLocked) return this.bringBack(kept);
@@ -176,7 +191,6 @@ export class Act {
         const key = `card-${randomKey()}`;
         if (isSaveOfTheCard(says)) this.replace({ ...empty, key, picked: [] });
         else this.refill({ key, blanks: { ...this.view.blanks, ...saved.blanks }, filledFrom: saved.filledFrom });
-        this.catchUp();
     }
 
     /**
@@ -188,7 +202,6 @@ export class Act {
         if (this.view.busy || !this.view.canLeave) return;
         this.forget();
         this.replace({ ...empty, key: `card-${randomKey()}`, picked: [] });
-        this.catchUp();
     }
 
     /**
@@ -202,7 +215,9 @@ export class Act {
         this.answers = card.answers ?? {};
         this.filledFrom = card.filledFrom ?? this.filledFrom;
         this.picked = card.picked ?? this.picked;
-        const { blanks, isLocked = false, shown = null, says = null } = card;
+        const { isLocked = false, shown = null, says = null } = card;
+        this.isStarting = !isLocked;
+        const blanks = isLocked ? card.blanks : asOffered(card.blanks, this.offered, this.picked);
         this.set({ blanks, isLocked, canLeave: false, shown, says });
         // Once the phone keeps a card, it keeps what is on the card now. The lock of another tab stays.
         if (this.kept()?.isLocked === false) this.keep(false);
@@ -212,13 +227,6 @@ export class Act {
     private refill(card: Partial<Kept> & { blanks: Blanks }) {
         this.replace(card);
         this.timer = setTimeout(() => void this.send('look'), LOOK_AFTER_MS);
-    }
-
-    private catchUp() {
-        const { blanks, busy, isLocked, says } = this.view;
-        if (isLocked || busy || says?.kind === 'saved' || says?.kind === 'changed') return;
-        const now = asOffered(blanks, this.offered, this.picked);
-        if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill({ blanks: now });
     }
 
     private async send(why: 'look' | 'press') {
@@ -236,7 +244,6 @@ export class Act {
         if (mine !== this.newest) return;
         if (seenHash !== undefined || this.view.isLocked) this.lock(outcome, seenHash !== undefined);
         this.take(outcome, why === 'press');
-        this.catchUp();
     }
 
     /** Locks the card when the answer to a save is missing, and opens it when it is known what was saved. */
