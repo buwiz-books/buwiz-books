@@ -564,7 +564,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | C. Nothing in a place before the day of its first number | a cost or a closing of any shop that writes in the place before that day | "This is before the first day of GCash, 2027-01-10." |
 | C | a place without a first number | done, as before |
 | C | a first number for a place where any shop wrote something earlier | "Ice 90 on 2027-01-05 in GCash is before this first day. Pick an earlier first day, or take that back first." It names the earliest one |
-| C | the same, and the earliest one is on or before the date the books are closed until | "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books and close that day first, or take that cost back." |
+| C | the same, and the earliest one is on or before the date the books are closed until | "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books first, or take that back if it is a cost of its own." |
 | D. One today for a shop | a closing, first numbers or a cost after the day of the shop, which ends at day_ends_at | "This day is after today." |
 | E. The number of a place | the place is the drawer, or wallet_in has it | old debts and other money are taken off its number |
 | E | any other place | such money is only its entry. A sale that was paid into it is added to Sold as the part "paid_into" |

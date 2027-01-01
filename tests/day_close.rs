@@ -750,7 +750,7 @@ async fn a_morning_below_zero_says_what_can_be_done(app: Application) -> laravel
 #[laravel::test]
 async fn a_line_before_the_first_number_says_what_can_be_done(app: Application) -> laravel::Result<()> {
     let open = "Ice 90 on 2026-12-20 in Cash on Hand is before this first day. Pick an earlier first day, or take that back first.";
-    let closed = "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books and close that day first, or take that cost back.";
+    let closed = "Ice 90 on 2026-12-20 in Cash on Hand is before this first day, and the books are closed until 2026-12-31. Open the books first, or take that back if it is a cost of its own.";
     for (slug, action, closed_until, asks, words) in [
         ("open-day", "day.close", "2026-12-19", false, open),
         ("closed-day", "day.close", "2026-12-31", true, closed),
@@ -783,7 +783,7 @@ async fn a_line_before_the_first_number_says_what_can_be_done(app: Application) 
         assert_eq!(jen.balances([DRAWER]).await?, [700], "{slug}");
     }
 
-    // The other half of each answer: an earlier first day, and the day itself after the books are opened.
+    // The other half of the answer in closed books: they are opened, and then that day is closed or is the first day.
     let (jen, shop_id) = Business::before_the_start(&app, "earlier", "The Carinderia", json!({})).await?;
     let ice = with(jen.ice(shop_id).await?, json!({ "day": "2026-12-20" }));
     jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
@@ -797,6 +797,21 @@ async fn a_line_before_the_first_number_says_what_can_be_done(app: Application) 
             .await?;
     }
     assert_eq!(jen.balances([DRAWER]).await?, [500]);
+
+    let (jen, shop_id) = Business::before_the_start(&app, "earlier-start", "The Carinderia", json!({})).await?;
+    let ice = with(jen.ice(shop_id).await?, json!({ "day": "2026-12-20" }));
+    jen.done("cost.save", "ice-key-1", ice, json!({})).await?;
+    let places = jen.places(&[(DRAWER, "700")]).await?;
+    let numbers = |day: &str| json!({ "shop": shop_id, "first_day": day, "places": places });
+    jen.closed_until("2026-12-31").await?;
+    let refused = jen
+        .press("start.numbers", "start-key-1", numbers("2027-01-18"), json!({}))
+        .await?;
+    assert_eq!(said(&refused), closed);
+    jen.closed_until("2026-12-19").await?;
+    jen.done("start.numbers", "start-key-1", numbers("2026-12-20"), json!({}))
+        .await?;
+    assert_eq!(jen.balances([DRAWER]).await?, [610]);
     Ok(())
 }
 

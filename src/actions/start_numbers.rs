@@ -435,7 +435,7 @@ pub(super) async fn assert_can_be_the_first_number(
 fn before_this_first_day(line: &str, day: Date, closed: Option<Date>) -> String {
     match closed {
         Some(closed) if day <= closed => format!(
-            "{line} is before this first day, and the books are closed until {closed}. Open the books and close that day first, or take that cost back."
+            "{line} is before this first day, and the books are closed until {closed}. Open the books first, or take that back if it is a cost of its own."
         ),
         Some(_) | None => {
             format!("{line} is before this first day. Pick an earlier first day, or take that back first.")
