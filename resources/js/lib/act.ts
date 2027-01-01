@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
-import { isSignedOut, WAIT_MS } from '@/lib/askPage';
+import { isSignedOut, nextTurn, WAIT_MS } from '@/lib/askPage';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
@@ -167,6 +167,15 @@ export class Act {
         await this.send('press');
     }
 
+    /** Looks again when the page knows something newer, and shows no sum until the door has answered. */
+    look() {
+        const { busy, isLocked, says } = this.view;
+        if (busy || isLocked || says?.kind === 'saved') return;
+        clearTimeout(this.timer);
+        this.set({ shown: null, says: says?.kind === 'check' ? null : says });
+        void this.send('look');
+    }
+
     /** `words` is what the person writes about a gap. */
     async yes(words = '') {
         const says = this.view.says;
@@ -270,7 +279,7 @@ export class Act {
         this.filledFrom = card.filledFrom ?? this.filledFrom;
         this.isTouched = false;
         const { blanks, isLocked = false, shown = null, says = null } = card;
-        this.set({ blanks, isLocked, canLeave: false, shown, says, isSavedAlready: undefined });
+        this.set({ blanks, isLocked, canLeave: false, shown, says });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -281,6 +290,7 @@ export class Act {
 
     private async send(why: 'look' | 'press') {
         const mine = ++this.newest;
+        const turn = nextTurn();
         const seenHash = why === 'press' ? this.view.shown?.seen_hash : undefined;
         const outcome = await knock(this.options, {
             action: this.options.action,
@@ -292,6 +302,8 @@ export class Act {
             answers: this.answers,
         });
         if (mine !== this.newest) return;
+        const isSaved = saysSaved(outcome);
+        if (isSaved !== undefined) this.set({ heard: { day: this.view.blanks.day, isSaved, turn } });
         if (seenHash !== undefined || this.view.isLocked) this.lock(outcome, seenHash !== undefined);
         this.take(outcome, why === 'press');
     }
@@ -320,14 +332,15 @@ export class Act {
             case 'done':
             case 'already_done':
             case 'already_taken_back':
-                this.saved({ kind: 'saved', how: outcome.answer, receipt: outcome.receipt });
+                this.saved({ kind: 'saved', how: outcome.answer, receipt: outcome.receipt, isPressed });
                 return;
             case 'refused':
-                // Typed numbers of an evening stay until a press, and the card says that the day is saved.
+                // Typed numbers of an evening stay until a press.
                 if (outcome.receipt && this.options.action === 'day.close' && !isPressed && !this.view.isLocked) {
-                    this.set({ shown: null, isSavedAlready: this.isTouched });
+                    this.set({ shown: null });
                 } else if (outcome.receipt) {
-                    this.saved({ kind: 'saved', how: 'other_values', receipt: outcome.receipt, why: outcome.why });
+                    const { receipt, why } = outcome;
+                    this.saved({ kind: 'saved', how: 'other_values', receipt, why, isPressed });
                 } else if (isPressed) {
                     this.set({ busy: false, shown: null, says: { kind: 'refused', why: outcome.why } });
                 }
@@ -476,6 +489,27 @@ function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
         case 'signed_out':
         case 'stopped':
             return false;
+    }
+}
+
+/** Whether something is saved for what the card is about. Nothing when the answer does not say it. */
+function saysSaved(outcome: Outcome): boolean | undefined {
+    switch (outcome.answer) {
+        case 'done':
+        case 'already_done':
+            return true;
+        case 'already_taken_back':
+        case 'ready':
+        case 'question':
+            return false;
+        case 'refused':
+            return outcome.receipt ? true : undefined;
+        case 'shown':
+        case 'needs_blank':
+        case 'none':
+        case 'signed_out':
+        case 'stopped':
+            return undefined;
     }
 }
 

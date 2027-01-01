@@ -6,7 +6,7 @@ import {
     QuestionCard,
     BIG_BUTTON,
     QUIET_BUTTON,
-    useFocusBack,
+    useFocusAfterPress,
 } from '@/components/act/QuestionCard';
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
@@ -51,7 +51,7 @@ export function SaveCard({
     const { t } = useTexts();
     const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
     const form = useRef<HTMLFormElement>(null);
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
 
     useEffect(forget, [view.says]);
 
@@ -64,13 +64,14 @@ export function SaveCard({
     return (
         <form
             ref={form}
+            tabIndex={-1}
             noValidate
             aria-label={title}
             onSubmit={(event) => {
                 event.preventDefault();
                 void act.press();
             }}
-            className={CARD}
+            className={`${CARD} focus:outline-none`}
         >
             {/* While a press is on its way the blanks are only read-only, so the focus and the keyboard of the phone stay. */}
             <fieldset disabled={view.isLocked || isLoading} aria-disabled={view.busy} className="min-w-0 space-y-5">
@@ -88,7 +89,7 @@ export function SaveCard({
                     question={view.says.question}
                     again={t('Save')}
                     onNo={() => {
-                        focusBack.close();
+                        focus.pressed();
                         act.no(empty);
                     }}
                 />
@@ -97,11 +98,18 @@ export function SaveCard({
                     {t('Load again')}
                 </button>
             ) : (
-                <button ref={focusBack.button} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
+                <button ref={focus.here} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
                     {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
                 </button>
             )}
-            {view.canLeave && !view.busy && <LeaveCard onLeave={() => act.leave(empty)} />}
+            {view.canLeave && !view.busy && (
+                <LeaveCard
+                    onLeave={() => {
+                        act.leave(empty);
+                        form.current?.focus();
+                    }}
+                />
+            )}
         </form>
     );
 }
@@ -109,12 +117,12 @@ export function SaveCard({
 function LeaveCard({ onLeave }: { onLeave: () => void }) {
     const { t } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
 
     if (!isAsking) {
         return (
             <button
-                ref={focusBack.button}
+                ref={focus.here}
                 type="button"
                 onClick={() => setIsAsking(true)}
                 className="mx-auto flex min-h-11 items-center px-3 text-base font-semibold text-slate-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--color-app-action-primary)] dark:text-slate-300"
@@ -131,7 +139,7 @@ function LeaveCard({ onLeave }: { onLeave: () => void }) {
             <button
                 type="button"
                 onClick={() => {
-                    focusBack.close();
+                    focus.pressed();
                     setIsAsking(false);
                 }}
                 className={QUIET_BUTTON}

@@ -19,7 +19,7 @@ import {
     type Reply,
 } from './testEvening';
 
-const page = vi.hoisted(() => ({ url: '', locale: 'en' }));
+const page = vi.hoisted(() => ({ url: '', locale: 'en', visit: vi.fn<(url: string) => void>() }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -27,7 +27,7 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
-    router: {},
+    router: { visit: page.visit },
     usePage: () => ({
         url: page.url,
         props: {
@@ -289,7 +289,7 @@ describe('the table of the day that changes', () => {
         ...(FOLLOWS.includes(name) ? [] : [[name, true, ...state] as const]),
     ]);
     const moveOn = async (mounted: Awaited<ReturnType<typeof open>>) => {
-        server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
+        server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } };
         await vi.advanceTimersByTimeAsync(86_401_000);
         await settle(mounted);
     };
@@ -394,11 +394,8 @@ describe('the table of the day that changes', () => {
         expect(mounted.text()).toContain(ASKED);
 
         mounted.click('Keep');
-        const focus = vi.fn();
-        const back = mounted.find((props) => props.children === GO_ON && 'ref' in props);
-        (back.ref as (element: object) => void)({ focus });
-        expect(focus).toHaveBeenCalledOnce();
         expect(mounted.text()).toContain('January 18, 2027');
+        expect(server.focused.at(-1)).toBe(GO_ON);
         expect(mounted.text()).not.toContain(ASKED);
 
         await tap(mounted, GO_ON);
@@ -411,7 +408,7 @@ describe('the table of the day that changes', () => {
 
     it('a kept evening comes back on its own day', async () => {
         await openWithCount();
-        const again = await open({ evening: { ...OPEN, day: '2027-01-19' } }, READY);
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } }, READY);
         expect(again.text()).toContain('January 18, 2027');
         expect(valueOf(again, 'drawer_now')).toBe('3,270');
         expect(again.text()).toContain(GO_ON);
@@ -420,12 +417,45 @@ describe('the table of the day that changes', () => {
     it('a kept evening without a number comes back on the day of the shop', async () => {
         const first = await openWithCount();
         first.change('drawer_now', '');
-        const again = await open({ evening: { ...OPEN, day: '2027-01-19' } }, READY);
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } }, READY);
         expect(again.text()).not.toContain('January 18, 2027');
         again.change('drawer_now', '90');
         await look(READY);
         expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
     });
+
+    it('"Go on" without an answer leaves nothing, and says so', async () => {
+        const mounted = await openWithCount();
+        await moveOn(mounted);
+        server.page = null;
+        await tap(mounted, GO_ON);
+        await tap(mounted, 'Leave them');
+        expect(mounted.text()).toContain('No answer yet. Try again.');
+        expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+        expect(mounted.text()).toContain(GO_ON);
+    });
+
+    it('from the address of another day, "Go on" leads to the address of the shop', async () => {
+        page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-16';
+        const mounted = await open({ evening: { ...OPEN, day: '2027-01-16' } });
+        await tap(mounted, 'Go on to January 18, 2027');
+        expect(page.visit).toHaveBeenCalledWith('/w/carinderia/today?shop=shop-1');
+    });
+
+    it.each<[string, () => ReturnType<typeof open>]>([
+        ['saved', () => open({ evening: SAVED }, DAY, LOOK)],
+        ['typed', openWithCount],
+    ])(
+        'every request names the shop and the day of the card, and a cost begins with that day: %s',
+        async (_n, show) => {
+            const mounted = await show();
+            await moveOn(mounted);
+            await moveOn(mounted);
+            expect(new Set(server.asked)).toEqual(new Set(['/w/carinderia/today?shop=shop-1&day=2027-01-18']));
+            mounted.click('Add a cost');
+            expect(valueOf(mounted, 'day')).toBe('2027-01-18');
+        },
+    );
 
     it('a locked evening has no way to another day', async () => {
         const mounted = await openWithCount();
@@ -456,7 +486,11 @@ it.each<[string, (mounted: Awaited<ReturnType<typeof open>>) => Promise<void>]>(
     expect(again.text()).not.toContain('We were closed');
 
     again.change('drawer_now', '');
-    const saved = await open({ evening: SAVED }, READY, DAY, { answer: 'ready', lines: [], seen_hash: 'undo-1' });
+    const saved = await open({ evening: SAVED }, refused(SAVED_ALREADY, { receipt: RECEIPT }), DAY, {
+        answer: 'ready',
+        lines: [],
+        seen_hash: 'undo-1',
+    });
     expect(saved.text()).toContain('Saved at 8:41 pm.');
 });
 

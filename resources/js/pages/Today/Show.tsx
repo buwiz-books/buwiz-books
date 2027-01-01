@@ -1,10 +1,18 @@
-import { useEffect, useState } from 'react';
-import { Link, usePage } from '@inertiajs/react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, router, usePage } from '@inertiajs/react';
 import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
-import { BIG_BUTTON, QUIET_BUTTON } from '@/components/act/QuestionCard';
-import { CARD, SaveCard } from '@/components/act/SaveCard';
+import { BIG_BUTTON, QUIET_BUTTON, useFocusAfterPress } from '@/components/act/QuestionCard';
+import { CARD, SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
-import { emptyEvening, isEmptyEvening, type Evening, type Named, type OfferedShop } from '@/components/evening/Boxes';
+import {
+    emptyEvening,
+    isEmptyEvening,
+    useFullNames,
+    type Evening,
+    type Named,
+    type NamedPerson,
+    type OfferedShop,
+} from '@/components/evening/Boxes';
 import { DayCard, SavedAlready } from '@/components/evening/DayCard';
 import { GoOn, RestCard, RestDay, ShopAndDay } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
@@ -20,12 +28,12 @@ interface TodayValues {
     /** The day of the business, by the server. */
     today: string;
     shops: OfferedShop[];
-    people: Named[];
+    people: NamedPerson[];
     /** Nothing while the address does not say which of two shops it is. */
     evening: Evening | null;
 }
 
-type Ask = (waitMs: number) => Promise<PageAnswer<TodayValues>>;
+type Ask = (waitMs: number, path?: string) => Promise<PageAnswer<TodayValues>>;
 
 export interface TodayShowProps extends TodayValues {
     canSave: boolean;
@@ -40,8 +48,15 @@ function isWhole({ today, shops, people, evening }: Partial<TodayValues>): boole
 export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }: TodayShowProps) {
     const { url } = usePage();
     const asked = url.split('#')[0].split('?')[1] ?? '';
-    const { newest, ask } = useNewest<TodayValues>(`/today${asked && `?${asked}`}`, given, isWhole);
+    /** The shop and the day on the card of the evening, which every request of the page names. */
+    const [shown, setShown] = useState<Pick<Evening, 'shop' | 'day'> | null>(given.evening);
+    const path = shown ? pathOf(shown.shop, shown.day) : `/today${asked && `?${asked}`}`;
+    const { newest, turn, ask } = useNewest<TodayValues>(path, given, isWhole);
     const { shops, people, evening } = newest;
+    useEffect(() => {
+        if (evening?.shop !== shown?.shop) setShown(evening);
+    }, [evening]);
+    const shownDay = shown && shown.shop === evening?.shop ? shown.day : evening?.day;
     const shopOfEvening = shops.find(({ id }) => id === evening?.shop);
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
@@ -67,6 +82,9 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                 <EveningOfShop
                     key={evening.shop}
                     evening={evening}
+                    turn={turn}
+                    shownDay={shownDay ?? evening.day}
+                    onShow={(day) => setShown({ shop: evening.shop, day })}
                     dayAsked={new URLSearchParams(asked).get('day')}
                     shop={shopOfEvening}
                     people={people}
@@ -75,7 +93,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                     ask={ask}
                 />
             )}
-            {canSave && shops.length > 0 && <AddCost {...newest} ask={ask} />}
+            {canSave && shops.length > 0 && <AddCost {...newest} day={shownDay ?? newest.today} ask={ask} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&
                 (canSetUpShops ? (
@@ -110,6 +128,9 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
  */
 function EveningOfShop({
     evening,
+    turn,
+    shownDay,
+    onShow,
     dayAsked,
     shop,
     people,
@@ -117,25 +138,32 @@ function EveningOfShop({
     canEveryWeek,
     ask,
 }: {
+    /** The newest that the page has, of whatever day it asked for last. */
     evening: Evening;
+    turn: number;
+    shownDay: string;
+    onShow: (day: string) => void;
     dayAsked: string | null;
     shop: OfferedShop;
-    people: Named[];
+    people: NamedPerson[];
     canClose: boolean;
     canEveryWeek: boolean;
     ask: Ask;
 }) {
     const { t } = useTexts();
+    const { workspace } = usePage<SharedProps>().props;
+    const shopToday = evening.shop_today;
     const of = dayAsked ? `${shop.id}@${dayAsked}` : shop.id;
-    /** The day that the card shows, with the newest that the page knows of it. */
-    const [known, setKnown] = useState(evening);
-    const card = useCard('day.close', emptyEvening(known, shop), of);
-    const rest = useCard('day.rest', emptyRest(known), of);
+    const onDay = (day: string) => ({ shop: shop.id, day });
+    const card = useCard('day.close', emptyEvening(onDay(shownDay), shop), of);
+    const rest = useCard('day.rest', emptyRest(onDay(shownDay)), of);
     const [isResting, setIsResting] = useState(false);
     /** The version of the day over which the person opened the boxes. Another version shows itself. */
-    const [opened, setOpened] = useState<Pick<Evening, 'day' | 'state' | 'receipt_id'> | null>(null);
+    const [opened, setOpened] = useState<{ day: string; version: string } | null>(null);
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
     const [undone, setUndone] = useState('');
+    const [isFollowing, setIsFollowing] = useState(false);
+    const focus = useFocusAfterPress();
 
     const closing = card.view.says?.kind === 'saved' ? card.view.says : null;
     const resting = rest.view.says?.kind === 'saved' ? rest.view.says : null;
@@ -145,82 +173,138 @@ function EveningOfShop({
 
     // A card that was kept or saved says itself which day it is.
     const receipt = (closing ?? resting)?.receipt;
-    const ownDay = !rest.act.isUntouched ? rest.view.blanks.day : !isEmpty ? card.view.blanks.day : known.day;
+    const ownDay = !rest.act.isUntouched ? rest.view.blanks.day : !isEmpty ? card.view.blanks.day : shownDay;
     const day = (receipt ? receipt.blanks.day : ownDay) as string;
-    const shown: Evening = [evening, known].find((one) => one.day === day) ?? {
-        ...evening,
-        day,
-        state: 'open',
-        one_invoice: null,
-        receipt_id: null,
-    };
-    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
-    const isUnused = shown.state === 'open' && isEmpty && !isHeld && !receipt && !isResting && rest.act.isUntouched;
-    // Only when the page brings a day, so that the day stays while the person clears a number to type it again.
-    useEffect(() => setKnown(isUnused && opened?.day !== day && undone !== day ? evening : shown), [evening, day]);
 
-    const empty = emptyEvening(shown, shop);
+    // What the page knows of the shown day is only what it was told about that day.
+    const told = useRef({ evening, turn });
+    if (evening.day === day) told.current = { evening, turn };
+    const known = told.current.evening.day === day ? told.current.evening : undefined;
+    const version = known ? `${known.state} ${known.receipt_id ?? ''}` : '';
+    const { heard } = card.view;
+    const doorSays = heard?.day === day && (!known || heard.turn > told.current.turn) ? heard : undefined;
+    const isSaved = doorSays ? doorSays.isSaved : known?.state === 'saved';
+
+    const isHeld = [card, rest].some(({ view }) => view.busy || view.isLocked);
+    const isUnused =
+        known?.state === 'open' &&
+        !isSaved &&
+        isEmpty &&
+        !isHeld &&
+        !receipt &&
+        !isResting &&
+        rest.act.isUntouched &&
+        opened?.day !== day &&
+        undone !== day &&
+        !dayAsked;
+    const isStillUnused = useRef(isUnused);
+    isStillUnused.current = isUnused;
+
+    const askDay = (asked: string) => ask(PAGE_WAIT_MS, pathOf(shop.id, asked));
+    /** The evening of the day that the shop has now. */
+    const askShopToday = async (): Promise<Loaded> => {
+        const answer = await askDay(shopToday);
+        if (answer.kind !== 'values') return answer.kind;
+        const { evening: got } = answer.values;
+        return got?.shop === shop.id && got.day === shopToday ? 'loaded' : 'none';
+    };
+
+    useEffect(() => {
+        if (day !== shownDay) onShow(day);
+    }, [day]);
+    // Only when the page brings an answer, so that the day stays while the person clears a number to type it again.
+    useEffect(() => {
+        if (!isUnused || evening.day !== day || shopToday === day) return;
+        setIsFollowing(true);
+        void askShopToday().then((loaded) => {
+            setIsFollowing(false);
+            if (loaded === 'loaded' && isStillUnused.current) onShow(shopToday);
+        });
+    }, [evening]);
+
+    const empty = emptyEvening(onDay(day), shop);
     useEffect(() => {
         card.act.renew(empty);
-        rest.act.renew(emptyRest(shown));
+        rest.act.renew(emptyRest(onDay(day)));
         // Nothing is typed on it, so it is no reason to stay on its day.
         // A kept card came after this drawing, so the card itself is asked.
         const { blanks, says } = card.act.view;
         if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) card.act.load(empty);
     }, [evening, shop, day, card.view.blanks.day]);
     useEffect(() => {
-        if (savedDay) void ask(PAGE_WAIT_MS);
+        if (!savedDay) return;
+        if (savedDay.isPressed) focus.pressed();
+        void askDay(day);
     }, [savedDay]);
+    // The door knows something newer about the day than the page.
+    useEffect(() => {
+        if (doorSays && !savedDay && doorSays.isSaved !== (known?.state === 'saved')) void askDay(day);
+    }, [heard]);
+    // The page knows something newer than the sum on the card.
+    const looked = useRef({ day, version });
+    useEffect(() => {
+        const before = looked.current;
+        looked.current = { day, version };
+        const isNew = before.day === day && before.version !== version && (before.version !== '' || isSaved);
+        if (!isNew || isEmpty || savedDay || (known?.state === 'saved' && heard?.day === day && heard.isSaved)) return;
+        card.act.look();
+    }, [day, version]);
 
-    const leaveRest = (to: Evening) => {
+    const leaveRest = (to: string) => {
         setIsResting(false);
-        if (!rest.act.isUntouched) rest.act.load(emptyRest(to));
+        if (!rest.act.isUntouched) rest.act.load(emptyRest(onDay(to)));
     };
-    const openBoxes = (state = shown.state) => {
+    const openBoxes = () => {
         setUndone('');
-        setOpened({ ...shown, state });
-        leaveRest(shown);
+        setOpened({ day, version });
+        leaveRest(day);
+    };
+    const goOn = async (): Promise<Loaded> => {
+        if (dayAsked) {
+            // The address names the day, so the day of the shop has another address.
+            if (!card.act.isUntouched) card.act.load(empty);
+            leaveRest(day);
+            router.visit(workspacePath(workspace?.slug ?? '', `/today?shop=${shop.id}`));
+            return 'loaded';
+        }
+        const loaded = await askShopToday();
+        if (loaded !== 'loaded' || [card, rest].some(({ act }) => act.view.busy || act.view.isLocked)) return loaded;
+        setUndone('');
+        setOpened(null);
+        if (!card.act.isUntouched) card.act.load(emptyEvening(onDay(shopToday), shop));
+        leaveRest(shopToday);
+        focus.pressed();
+        onShow(shopToday);
+        return 'loaded';
     };
     const next =
-        evening.day === day || isHeld
+        shopToday === day || isHeld || isFollowing
             ? undefined
-            : {
-                  day: evening.day,
-                  unsaved: isEmpty ? undefined : day,
-                  go: () => {
-                      setKnown(evening);
-                      setUndone('');
-                      setOpened(null);
-                      if (!card.act.isUntouched) card.act.load(emptyEvening(evening, shop));
-                      leaveRest(evening);
-                  },
-              };
+            : { day: shopToday, unsaved: isEmpty ? undefined : day, go: goOn };
 
-    const isOpened =
-        !isEmpty || (opened?.day === day && opened.state === shown.state && opened.receipt_id === shown.receipt_id);
-    const isSavedAlready = !isEmpty && !isHeld && (shown.state === 'saved' || card.view.isSavedAlready === true);
-    useEffect(() => {
-        if (card.view.isSavedAlready) void ask(PAGE_WAIT_MS);
-    }, [card.view.isSavedAlready]);
-    if (savedDay || undone === day || (shown.state === 'saved' && !isOpened)) {
+    const isOpened = !isEmpty || (!doorSays && opened?.day === day && opened.version === version);
+    if (savedDay || undone === day || (isSaved && !isOpened)) {
         return (
             <SavedDay
                 key={day}
-                evening={shown}
+                shop={shop.id}
+                day={day}
+                known={known}
                 shopName={shop.name}
                 why={savedDay?.why}
                 canUndo={canClose}
                 next={next}
-                isToday={day === evening.shop_today}
+                isToday={day === shopToday}
+                focus={focus}
                 onUndoing={() => setUndone(day)}
                 onUndone={() => {
                     setUndone(day);
-                    return ask(PAGE_WAIT_MS);
+                    return askDay(day);
                 }}
                 onOpen={() => {
                     card.act.next(empty, undefined, true);
                     openBoxes();
-                    void ask(PAGE_WAIT_MS);
+                    void askDay(day);
                 }}
                 onChanged={(state) => {
                     // The boxes of a day that was taken back on another phone have what was saved here.
@@ -228,17 +312,18 @@ function EveningOfShop({
                     else if (!card.act.isUntouched) card.act.load(empty);
                     openBoxes();
                     if (state === 'rest') setOpened(null);
-                    void ask(PAGE_WAIT_MS);
+                    void askDay(day);
                 }}
             />
         );
     }
-    if (isRestSaved || (shown.state === 'rest' && !isOpened)) {
+    if (isRestSaved || (known?.state === 'rest' && !isOpened)) {
         return (
             <RestDay
                 shopName={shop.name}
                 day={day}
-                onOpen={canClose ? () => openBoxes('rest') : undefined}
+                here={focus.here}
+                onOpen={canClose ? openBoxes : undefined}
                 next={next}
             />
         );
@@ -246,7 +331,7 @@ function EveningOfShop({
     if (!canClose) {
         return (
             <section className={CARD} aria-label={t('Today')}>
-                <ShopAndDay name={shop.name} day={day} />
+                <ShopAndDay name={shop.name} day={day} here={focus.here} />
                 <p className="text-2xl font-bold">{t('Not closed yet')}</p>
                 <GoOn next={next} />
             </section>
@@ -256,9 +341,9 @@ function EveningOfShop({
         return (
             <RestCard
                 card={rest}
-                empty={emptyRest(shown)}
+                empty={emptyRest(onDay(day))}
                 canEveryWeek={canEveryWeek}
-                onBack={() => leaveRest(shown)}
+                onBack={() => leaveRest(day)}
                 next={next}
             />
         );
@@ -267,23 +352,25 @@ function EveningOfShop({
         <div className="max-w-xl space-y-3">
             {/* Above the boxes, so that nobody counts for the day before. */}
             <GoOn next={next} />
-            {isSavedAlready && (
+            {isSaved && !isEmpty && !isHeld && (
                 <SavedAlready
                     day={day}
                     onLoad={() => {
                         setOpened(null);
                         card.act.load(empty);
-                        void ask(PAGE_WAIT_MS);
+                        onShow(day);
+                        focus.pressed();
+                        void askDay(day);
                     }}
                 />
             )}
-            <DayCard card={card} evening={shown} shop={shop} people={people} empty={empty} />
+            <DayCard card={card} shop={shop} people={people} empty={empty} here={focus.here} />
             {isEmpty && (
                 <button
                     type="button"
                     onClick={() => {
                         setIsResting(true);
-                        rest.act.load(emptyRest(shown));
+                        rest.act.load(emptyRest(onDay(day)));
                     }}
                     className={QUIET_BUTTON}
                 >
@@ -294,11 +381,16 @@ function EveningOfShop({
     );
 }
 
-function emptyRest({ shop, day }: Evening): Filling {
+/** The address that asks for one day of one shop. */
+function pathOf(shop: string, day: string): string {
+    return `/today?${new URLSearchParams({ shop, day }).toString()}`;
+}
+
+function emptyRest({ shop, day }: Pick<Evening, 'shop' | 'day'>): Filling {
     return { blanks: { shop, day, how_often: 'once' }, filledFrom: '' };
 }
 
-function emptyCost({ today, shops }: TodayValues): Filling {
+function emptyCost(shops: OfferedShop[], day: string): Filling {
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
     return {
         blanks: {
@@ -307,19 +399,24 @@ function emptyCost({ today, shops }: TodayValues): Filling {
             shop: onlyShop?.id ?? '',
             paid_from: onlyShop?.drawer_id ?? '',
             who_got_it: '',
-            day: today,
+            day,
         },
         filledFrom: '',
     };
 }
 
-function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
-    const { today, shops, people } = newest;
+/**
+ * Decided: under an evening a cost begins with the day of that evening, because the person is looking at that day. The
+ * price is that a cost of the new day needs another day on the card while the page still shows the day before.
+ */
+function AddCost({ ask, day, ...newest }: TodayValues & { day: string; ask: Ask }) {
+    const { shops, people } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
-    const card = useCard('cost.save', emptyCost(newest));
-    useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
+    const card = useCard('cost.save', emptyCost(shops, day));
+    const fullName = useFullNames();
+    useEffect(() => card.act.renew(emptyCost(shops, day)), [day, shops, people]);
     const { blanks, says } = card.view;
     // Under an evening it is one button, and opens by itself when it holds something.
     const [isOpen, setIsOpen] = useState(newest.evening === null);
@@ -347,7 +444,8 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
                 onNext={async () => {
                     const answer = await ask(PAGE_WAIT_MS);
                     // After every failure the next card goes on with what the page has.
-                    card.act.next(emptyCost(answer.kind === 'values' ? answer.values : newest));
+                    const now = answer.kind === 'values' ? answer.values : newest;
+                    card.act.next(emptyCost(now.shops, now.evening?.day ?? now.today));
                     return 'loaded';
                 }}
             />
@@ -357,7 +455,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
     const places = placesOf(shops, blanks.shop);
     // A blank that holds a value always has its field, or nobody could clear it.
     return (
-        <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
+        <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(shops, day)}>
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (
@@ -379,7 +477,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: Ask }) {
                         card={card}
                         name="who_got_it"
                         label={t('Who got it?')}
-                        options={people}
+                        options={people.map((person) => ({ id: person.id, name: fullName(person) }))}
                         none={t('Nobody named')}
                     />
                 )}

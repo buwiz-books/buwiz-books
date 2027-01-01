@@ -68,11 +68,30 @@ export const testHooks = {
     },
 };
 
-/** Runs `root` and the function components in it. Elements of other kinds count as plain tags. */
-export function mount(root: Element) {
+/**
+ * Runs `root` and the function components in it. Elements of other kinds count as plain tags.
+ *
+ * With `onFocus` each tag with a `ref` gets a stand-in of its element, and `onFocus` hears the props of the one that gets
+ * the focus.
+ */
+export function mount(root: Element, onFocus?: (props: Record<string, unknown>) => void) {
     let instances = new Map<string, Slot[]>();
     let tags: Element[] = [];
     let text = '';
+    type Ref = ((element: object | null) => void) | { current: unknown };
+    let refs = new Map<string, Ref>();
+    let found = new Map<string, [Ref, Record<string, unknown>]>();
+    const give = (ref: Ref, element: object | null) => {
+        if (typeof ref === 'function') ref(element);
+        else ref.current = element;
+    };
+    const connect = () => {
+        const before = refs;
+        refs = new Map([...found].map(([id, [ref]]) => [id, ref]));
+        for (const [id, ref] of before) if (refs.get(id) !== ref) give(ref, null);
+        for (const [id, [ref, props]] of found)
+            if (before.get(id) !== ref) give(ref, { focus: () => onFocus?.(props), querySelector: () => null });
+    };
 
     const visit = (node: ReactNode, path: string, live: Map<string, Slot[]>) => {
         if (Array.isArray(node)) {
@@ -89,6 +108,7 @@ export function mount(root: Element) {
                 visit((type as Component)(props), id, live);
             } else {
                 tags.push(node as Element);
+                if (props.ref) found.set(`${path}/${type as string}`, [props.ref as Ref, props]);
                 visit(props.children as ReactNode, path, live);
             }
         }
@@ -101,10 +121,12 @@ export function mount(root: Element) {
             tags = [];
             text = '';
             effects = [];
+            found = new Map();
             const live = new Map<string, Slot[]>();
             visit(root, '', live);
             for (const [id, gone] of instances) if (!live.has(id)) gone.forEach((own) => own.cleanup?.());
             instances = live;
+            if (onFocus) connect();
             effects.forEach((run) => run());
         }
     };
@@ -118,9 +140,9 @@ export function mount(root: Element) {
 
     const find = (matches: (props: Record<string, unknown>) => boolean) => {
         update();
-        const found = tags.find(({ props }) => matches(props));
-        if (!found) throw new Error(`Not on the page: ${matches.toString()}`);
-        return found.props;
+        const tag = tags.find(({ props }) => matches(props));
+        if (!tag) throw new Error(`Not on the page: ${matches.toString()}`);
+        return tag.props;
     };
     const labelOf = (node: ReactNode): string => {
         if (Array.isArray(node)) return node.map(labelOf).join('');

@@ -28,20 +28,26 @@ export function Asked({ words, children }: { words: string; children: ReactNode 
     );
 }
 
-/** Gives the focus to the button that comes back when the person closes a question. */
-export function useFocusBack() {
-    const isClosed = useRef(false);
+/**
+ * Gives the focus to the result of a press: `here` is the ref of what the press leads to.
+ *
+ * Decided: only a press moves the focus, because what the page reads by itself would take the keyboard from a person who
+ * types. The price is that a screen reader is not led to what changed in the background.
+ */
+export function useFocusAfterPress() {
+    const isWaiting = useRef(false);
     return {
-        close: () => {
-            isClosed.current = true;
+        pressed: () => {
+            isWaiting.current = true;
         },
-        button: (element: HTMLButtonElement | null) => {
-            if (!element || !isClosed.current) return;
-            isClosed.current = false;
+        here: (element: HTMLElement | null) => {
+            if (!element || !isWaiting.current) return;
+            isWaiting.current = false;
             element.focus();
         },
     };
 }
+export type FocusAfterPress = ReturnType<typeof useFocusAfterPress>;
 
 export function QuestionCard({
     card,

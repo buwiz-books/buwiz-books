@@ -108,6 +108,10 @@ export const server = {
     replies: [] as Reply[],
     /** What the address of the page answers. Nothing is no answer. */
     page: null as Partial<TodayShowProps> | null,
+    /** What the server has of each day. */
+    days: {} as Record<string, Evening>,
+    /** What got the focus: the ID or the words of each element. */
+    focused: [] as string[],
     asked: [] as string[],
     tab: new Map<string, string>(),
     phone: new Map<string, string>(),
@@ -116,7 +120,16 @@ export const server = {
 /** A new phone and a server that has answered nothing. */
 export function startServer() {
     vi.useFakeTimers();
-    Object.assign(server, { sent: [], replies: [], page: null, asked: [], tab: new Map(), phone: new Map() });
+    Object.assign(server, {
+        sent: [],
+        replies: [],
+        page: null,
+        days: {},
+        focused: [],
+        asked: [],
+        tab: new Map(),
+        phone: new Map(),
+    });
     vi.stubGlobal(
         'localStorage',
         storageOf(() => server.phone),
@@ -133,15 +146,34 @@ export function startServer() {
         if (!url.endsWith('/act')) {
             server.asked.push(url);
             if (!server.page) throw new TypeError('Failed to fetch');
-            return new Response(JSON.stringify({ day_ends_in: 86_400, ...server.page }));
+            const evening = eveningOf(new URLSearchParams(url.split('?')[1]).get('day'));
+            return new Response(JSON.stringify({ day_ends_in: 86_400, ...server.page, evening }));
         }
         server.sent.push(JSON.parse(init.body as string) as Sent);
         const reply = server.replies.shift();
         if (!reply) throw new Error(`One request too many: ${init.body as string}`);
         if (reply === 'lost') throw new TypeError('Failed to fetch');
         if (reply === 'signed out') return new Response('{}', { status: 401 });
+        remember(server.sent.at(-1)!, reply);
         return reply instanceof Response ? reply : new Response(JSON.stringify(reply));
     });
+}
+
+/** The evening of the day that the address names, or of the day that the shop has. */
+function eveningOf(day: string | null): Evening | null | undefined {
+    const evening = server.page?.evening;
+    if (!evening) return evening;
+    server.days[evening.day] = evening;
+    if (!day || day === evening.day) return evening;
+    return { ...(server.days[day] ?? { ...OPEN, day }), shop_today: evening.shop_today };
+}
+
+function remember({ blanks }: Sent, reply: object) {
+    const { answer, receipt } = reply as { answer?: string; receipt?: Receipt };
+    const day = blanks.day as string;
+    if (answer === 'done' && receipt?.action === 'day.close')
+        server.days[day] = { ...SAVED, day, receipt_id: receipt.id };
+    if (answer === 'done' && receipt?.action === 'day.rest') server.days[day] = { ...OPEN, day, state: 'rest' };
 }
 
 export function stopServer() {
@@ -162,7 +194,13 @@ export async function settle(mounted: Mounted) {
 
 export async function open(props: Partial<TodayShowProps> = {}, ...replies: Reply[]): Promise<Mounted> {
     server.replies.push(...replies);
-    const mounted = mount(<TodayShow {...PAGE} {...props} />);
+    const evening = props.evening ?? PAGE.evening;
+    if (evening) server.days[evening.day] = evening;
+    const wordsOf = (node: unknown): string =>
+        Array.isArray(node) ? node.map(wordsOf).join('') : typeof node === 'string' ? node : '';
+    const mounted = mount(<TodayShow {...PAGE} {...props} />, (element) =>
+        server.focused.push((element.id as string | undefined) ?? wordsOf(element.children)),
+    );
     await settle(mounted);
     return mounted;
 }

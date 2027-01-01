@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
-import { Note, NotLoaded, QUIET_BUTTON, QuestionCard, useFocusBack } from '@/components/act/QuestionCard';
+import { Note, NotLoaded, QUIET_BUTTON, QuestionCard, useFocusAfterPress } from '@/components/act/QuestionCard';
 import { CARD, ShownLines, useLoad, type Loaded } from '@/components/act/SaveCard';
 import { useUndo } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -26,10 +26,13 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
     const [isUndoing, setIsUndoing] = useState(false);
     const { isLoading: isLeaving, failure, start } = useLoad(onNext);
     const heading = useRef<HTMLHeadingElement>(null);
+    const isPressed = useRef(saved.isPressed);
     const isTakenBack = isUndone || saved.how === 'already_taken_back';
 
     // The Save button is gone, so the keyboard and the screen reader go on from here.
-    useEffect(() => heading.current?.focus(), [isTakenBack]);
+    useEffect(() => {
+        if (isPressed.current) heading.current?.focus();
+    }, [isTakenBack]);
 
     return (
         <section className={CARD}>
@@ -58,7 +61,10 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext }: 
                     <fieldset disabled={isLeaving} className="min-w-0">
                         <UndoButton
                             receiptId={saved.receipt.id}
-                            onUndone={() => setIsUndone(true)}
+                            onUndone={(isPressedHere) => {
+                                isPressed.current = isPressedHere;
+                                setIsUndone(true);
+                            }}
                             onWaiting={setIsUndoing}
                         />
                     </fieldset>
@@ -86,7 +92,8 @@ export function UndoButton({
     onWaiting,
 }: {
     receiptId: string;
-    onUndone: () => void;
+    /** Whether a press got this answer, or only a look. */
+    onUndone: (isPressed: boolean) => void;
     /** Whether an Undo is out and has no answer. */
     onWaiting?: (isWaiting: boolean) => void;
 }) {
@@ -95,12 +102,12 @@ export function UndoButton({
     const { says, shown, busy, isLocked } = card.view;
     const isUndone = says?.kind === 'saved';
     const isWaiting = busy || (isLocked && says?.kind === 'no_answer');
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
 
     useEffect(() => onWaiting?.(isWaiting), [isWaiting]);
 
     useEffect(() => {
-        if (isUndone) onUndone();
+        if (says?.kind === 'saved') onUndone(says.isPressed === true);
         // The parent makes a new function each time it draws.
     }, [isUndone]);
 
@@ -119,13 +126,13 @@ export function UndoButton({
                     question={says.question}
                     again={t('Undo')}
                     onNo={() => {
-                        focusBack.close();
+                        focus.pressed();
                         card.act.no({ blanks: card.view.blanks, filledFrom: '' });
                     }}
                 />
             ) : (
                 <button
-                    ref={focusBack.button}
+                    ref={focus.here}
                     type="button"
                     aria-disabled={busy}
                     onClick={() => void card.act.press()}

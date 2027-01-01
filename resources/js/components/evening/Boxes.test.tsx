@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyEvening, NEW_LINE, type OfferedShop } from '@/components/evening/Boxes';
 import type { Line } from '@/types/act';
 import {
@@ -10,6 +10,7 @@ import {
     READY,
     save,
     server,
+    settle,
     SOFTWARE,
     startServer,
     stopServer,
@@ -216,8 +217,9 @@ it('a box that the door asked for, or that held something, stays on the card', a
 it('another card does not keep the boxes of the one before', async () => {
     const mounted = await open();
     await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why: 'Fill this in.' }] });
-    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
+    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } };
     await vi.advanceTimersByTimeAsync(60_000);
+    await settle(mounted);
     expect(mounted.text()).toContain('January 19, 2027');
     expect(has(mounted, 'drawer_start')).toBe(false);
     await look(READY);
@@ -261,4 +263,45 @@ it('"Who?" comes when the person says that it is a deposit', async () => {
     mounted.change('money_in_no_sale.0.why', 'owner_put');
     expect(has(mounted, 'money_in_no_sale.0.person')).toBe(false);
     await look(READY);
+});
+
+describe('two people with one name', () => {
+    const tess = (id: string, contact: string | null) => ({
+        id,
+        name: 'Tess',
+        namesake: { kind: 'customer' as const, contact, added_on: '2027-01-02' },
+    });
+    const people = [{ id: 'dodong', name: 'Dodong' }, tess('tess-1', '0917 555 0101'), tess('tess-2', null)];
+
+    it.each(['paid_out', 'not_paid', 'old_debts_paid', 'money_in_no_sale'])(
+        'the line offers them with what tells them apart: %s',
+        async (list) => {
+            const { blanks } = emptyEvening(OPEN, CARINDERIA);
+            const line = { ...NEW_LINE[list as keyof typeof NEW_LINE], amount: '90', person: 'Dodong' };
+            const kept = { key: 'card-1', blanks: { ...blanks, [list]: [line] }, answers: {}, filledFrom: '', at: 1 };
+            server.tab.set(KEPT_AS, JSON.stringify({ ...kept, isLocked: false, shown: null }));
+            const mounted = await open({ people }, READY);
+            const person = `${list}.0.person`;
+            expect(has(mounted, `${person}.which`)).toBe(false);
+            mounted.change(person, ' TESS');
+            expect(mounted.text()).toContain('Tess · Customer · 0917 555 0101');
+            expect(mounted.text()).toContain('Tess · Customer · added January 2, 2027');
+
+            mounted.change(`${person}.which`, 'tess-2');
+            await look(READY);
+            expect(server.sent.at(-1)?.blanks[list]).toMatchObject([{ person: 'tess-2' }]);
+            expect(mounted.find((props) => props.id === person).value).toBe('Tess');
+            expect(mounted.find((props) => props.id === `${person}.which`).value).toBe('tess-2');
+
+            mounted.change(person, 'Tessie');
+            expect(has(mounted, `${person}.which`)).toBe(false);
+            await look(READY);
+        },
+    );
+
+    it('a cost offers them in the same words', async () => {
+        const mounted = await open({ people });
+        mounted.click('Add a cost');
+        expect(mounted.text()).toContain('Tess · Customer · 0917 555 0101');
+    });
 });

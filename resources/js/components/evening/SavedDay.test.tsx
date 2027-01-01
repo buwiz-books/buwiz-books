@@ -146,6 +146,14 @@ describe('the Undo of a fix', () => {
     });
 });
 
+const SAVED_ALREADY = {
+    answer: 'refused',
+    why: '2027-01-18 is saved already. Nothing was changed.',
+    receipt: RECEIPT,
+};
+const NOTE = 'January 18, 2027 is saved already.';
+const ON_THE_19TH: Evening = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
+
 describe('the table of a day that changes on another phone', () => {
     const FIXED = { ...DAY, numbers: { ...DAY.numbers, sold: '3950' }, receipt_id: 'fix-2' };
     const FIXED_PAGE = { ...SAVED, one_invoice: '3950', receipt_id: 'fix-2' };
@@ -214,7 +222,7 @@ describe('the table of a day that changes on another phone', () => {
             'typed, saved',
             openWithCount,
             SAVED,
-            [],
+            [SAVED_ALREADY],
             ['January 18, 2027 is saved already. Nothing was changed.', 'Load again', 'In the drawer now'],
             ['Saved at'],
         ],
@@ -224,6 +232,57 @@ describe('the table of a day that changes on another phone', () => {
         await look();
         for (const words of has) expect(mounted.text()).toContain(words);
         for (const words of hasNot) expect(mounted.text()).not.toContain(words);
+    });
+
+    it.each<[string, Reply, boolean]>([
+        ['ready', READY, true],
+        ['a question', { answer: 'question', question: 'gap', words: 'What happened?' }, false],
+        ['no answer', 'lost', false],
+    ])('typed, saved, and then open again: the note goes, and the card looks before a sum: %s', async (...row) => {
+        const [, reply, hasSum] = row;
+        const mounted = await openWithCount();
+        await arrives(mounted, SAVED, SAVED_ALREADY);
+        expect(mounted.text()).toContain(NOTE);
+        expect(mounted.text()).not.toContain('Sold');
+        const sent = server.sent.length;
+        await arrives(mounted, OPEN, reply);
+        expect(server.sent.slice(sent)).toMatchObject([{ action: 'day.close', save: false }]);
+        expect(mounted.text()).not.toContain(NOTE);
+        expect(mounted.text().includes('Sold₱3,850')).toBe(hasSum);
+    });
+
+    it.each<[string, Reply]>([
+        ['ready', READY],
+        ['a question', { answer: 'question', question: 'gap', words: 'What happened?' }],
+    ])('an answer of the door that is newer than the page takes the note away: %s', async (_name, reply) => {
+        const mounted = await openWithCount();
+        await arrives(mounted, SAVED, SAVED_ALREADY);
+        server.page = null;
+        mounted.change('drawer_now', '3,280');
+        await look(reply);
+        expect(mounted.text()).not.toContain(NOTE);
+    });
+
+    it('a day that is saved after the shop has a new day keeps its invoice line', async () => {
+        const mounted = await openWithCount();
+        await arrives(mounted, ON_THE_19TH);
+        await save(mounted, DONE, DAY, LOOK_AT_UNDO);
+        await settle(mounted);
+        expect(mounted.text()).toContain('One invoice for all small sales of January 18, 2027: ₱3,850.');
+    });
+
+    it('"Load again" on numbers of an earlier day shows that saved day', async () => {
+        await openWithCount();
+        server.page = { ...PAGE, evening: ON_THE_19TH };
+        server.days['2027-01-18'] = SAVED;
+        const mounted = await open({ evening: ON_THE_19TH }, SAVED_ALREADY);
+        expect(mounted.text()).toContain(NOTE);
+        await tap(mounted, 'Load again');
+        await tap(mounted, 'Leave them', DAY, LOOK_AT_UNDO);
+        await settle(mounted);
+        expect(mounted.text()).toContain('Sold₱3,850');
+        expect(mounted.text()).toContain('January 18, 2027');
+        expect(mounted.text()).not.toContain('In the drawer now');
     });
 
     it('Undo is sent for the save that the card shows', async () => {
@@ -336,11 +395,55 @@ it.each([
 it('when the day of the shop has ended, the saved day leads to the new one', async () => {
     const mounted = await openWithCount();
     await save(mounted, DONE, DAY, LOOK_AT_UNDO);
-    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19' } };
+    server.page = { ...PAGE, evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } };
     await vi.advanceTimersByTimeAsync(60_000);
     expect(mounted.text()).toContain('₱3,850');
     await tap(mounted, 'Go on to January 19, 2027');
     expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('');
     await look({ answer: 'needs_blank', blanks: [] });
     expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
+});
+
+describe('only a press moves the focus', () => {
+    const FIXED = { ...DAY, receipt_id: 'fix-2' };
+
+    it('a load and a day that is read in the background leave it where it is', async () => {
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        mounted.click('Add a cost');
+        server.page = { ...PAGE, evening: { ...SAVED, receipt_id: 'fix-2' } };
+        server.replies.push(FIXED, LOOK_AT_UNDO);
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+        expect(server.sent.at(-1)?.blanks).toEqual({ receipt: 'fix-2' });
+        expect(server.focused).toEqual([]);
+    });
+
+    it('a kept evening that was saved leaves it too', async () => {
+        const first = await openWithCount();
+        await save(first, 'lost');
+        const mounted = await open({}, { ...DONE, answer: 'already_done' }, DAY, LOOK_AT_UNDO);
+        await settle(mounted);
+        expect(mounted.text()).toContain('Saved at 8:41 pm.');
+        expect(server.focused).toEqual([]);
+    });
+
+    it('Save, Undo, "Load again" and "Go on" lead to their result', async () => {
+        const mounted = await openWithCount();
+        server.page = { ...PAGE, evening: SAVED };
+        await save(mounted, DONE, 'lost');
+        expect(server.focused).toEqual(['Load again']);
+        await tap(mounted, 'Load again', DAY, LOOK_AT_UNDO);
+        expect(server.focused.slice(1)).toEqual(['Saved at 8:41 pm.']);
+        server.page = PAGE;
+        await tap(mounted, 'Undo', UNDONE, OPEN_DAY);
+        expect(server.focused.slice(2)).toEqual(['Taken back']);
+        server.page = { ...PAGE, evening: ON_THE_19TH };
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+        expect(server.focused).toHaveLength(3);
+        await tap(mounted, 'Go on to January 19, 2027');
+        await tap(mounted, 'Leave them');
+        expect(server.focused.at(-1)).toBe('Tuesday, January 19, 2027');
+        await look({ answer: 'needs_blank', blanks: [] });
+    });
 });

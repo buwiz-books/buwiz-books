@@ -149,18 +149,23 @@ describe('the table of the answers', () => {
     };
     const NEEDS_BLANK: Answer = { answer: 'needs_blank', blanks: [{ name: 'what', why: 'Fill this in.' }] };
     it.each<[string, Reply, object, 'shown' | 'hidden', 'locked'?]>([
-        ['done', DONE, { kind: 'saved', how: 'done', receipt: RECEIPT }, 'hidden'],
-        ['already done', ALREADY_DONE, { kind: 'saved', how: 'already_done', receipt: RECEIPT }, 'hidden'],
+        ['done', DONE, { kind: 'saved', how: 'done', receipt: RECEIPT, isPressed: true }, 'hidden'],
+        [
+            'already done',
+            ALREADY_DONE,
+            { kind: 'saved', how: 'already_done', receipt: RECEIPT, isPressed: true },
+            'hidden',
+        ],
         [
             'already taken back',
             { answer: 'already_taken_back', receipt: RECEIPT },
-            { kind: 'saved', how: 'already_taken_back', receipt: RECEIPT },
+            { kind: 'saved', how: 'already_taken_back', receipt: RECEIPT, isPressed: true },
             'hidden',
         ],
         [
             'saved with other values',
             OTHER_VALUES,
-            { kind: 'saved', how: 'other_values', receipt: RECEIPT, why: OTHER_VALUES.why },
+            { kind: 'saved', how: 'other_values', receipt: RECEIPT, why: OTHER_VALUES.why, isPressed: true },
             'hidden',
         ],
         [
@@ -372,7 +377,7 @@ it('a locked card can be left after a second try without an answer', async () =>
     assertOneCard(act);
 
     act.leave(NEXT);
-    expect(act.view).toEqual({
+    expect(act.view).toMatchObject({
         blanks: EMPTY,
         busy: false,
         isLocked: false,
@@ -421,7 +426,14 @@ it('a new key comes only after done', async () => {
     assertOneCard(act);
 
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: EMPTY, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
+    expect(act.view).toMatchObject({
+        blanks: EMPTY,
+        busy: false,
+        isLocked: false,
+        canLeave: false,
+        shown: null,
+        says: null,
+    });
     replies.push(READY);
     act.change(TYPED);
     await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
@@ -432,7 +444,14 @@ it('numbers that are not saved stay for the next card', async () => {
     const act = await openWithIce();
     await press(act, OTHER_VALUES);
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: TYPED, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
+    expect(act.view).toMatchObject({
+        blanks: TYPED,
+        busy: false,
+        isLocked: false,
+        canLeave: false,
+        shown: null,
+        says: null,
+    });
 });
 
 it('a double tap sends one request', async () => {

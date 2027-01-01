@@ -1,7 +1,13 @@
 import { useState } from 'react';
 import { ChipsBlank } from '@/components/act/Blank';
-import { Asked, QUIET_BUTTON, useFocusBack } from '@/components/act/QuestionCard';
-import { CARD, SaveCard } from '@/components/act/SaveCard';
+import {
+    Asked,
+    NotLoaded,
+    QUIET_BUTTON,
+    useFocusAfterPress,
+    type FocusAfterPress,
+} from '@/components/act/QuestionCard';
+import { CARD, SaveCard, useLoad, type Loaded } from '@/components/act/SaveCard';
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { useTexts } from '@/lib/texts';
@@ -52,12 +58,14 @@ export function RestCard({
 }
 
 /** Which shop and which day a card of the evening is about. */
-export function ShopAndDay({ name, day }: { name: string; day: string }) {
+export function ShopAndDay({ name, day, here }: { name: string; day: string; here?: FocusAfterPress['here'] }) {
     const { locale } = useTexts();
     return (
         <div>
             <p className="text-lg font-bold wrap-anywhere">{name}</p>
-            <p className="text-base text-slate-600 dark:text-slate-400">{dayInWords(day, locale)}</p>
+            <p ref={here} tabIndex={-1} className="text-base text-slate-600 focus:outline-none dark:text-slate-400">
+                {dayInWords(day, locale)}
+            </p>
         </div>
     );
 }
@@ -67,21 +75,28 @@ export interface NextDay {
     day: string;
     /** The day on the card, when it has numbers that are not saved. */
     unsaved?: string;
-    go: () => void;
+    /** Shows that day as soon as the page has it. */
+    go: () => Promise<Loaded>;
 }
 
 export function GoOn({ next }: { next?: NextDay }) {
     const { t, locale } = useTexts();
+    const { isLoading, failure, start } = useLoad(next?.go ?? (async () => 'loaded'));
     if (!next) return null;
     const label = t('Go on to :day', { day: dayInWords(next.day, locale, 'long') });
-    return <AskFirst label={label} unsaved={next.unsaved} go={next.go} />;
+    return (
+        <>
+            {failure && <NotLoaded failure={failure} />}
+            <AskFirst label={isLoading ? t('One moment…') : label} unsaved={next.unsaved} go={() => void start()} />
+        </>
+    );
 }
 
 /** A button that leaves the card. It asks first when `unsaved` is a day with numbers that are not saved. */
 export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: string; go: () => void }) {
     const { t, locale } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
     if (isAsking && unsaved) {
         return (
             <Asked
@@ -89,13 +104,21 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: stri
                     day: dayInWords(unsaved, locale, 'long'),
                 })}
             >
-                <button type="button" onClick={go} className={QUIET_BUTTON}>
+                <button
+                    type="button"
+                    onClick={() => {
+                        focus.pressed();
+                        setIsAsking(false);
+                        go();
+                    }}
+                    className={QUIET_BUTTON}
+                >
                     {t('Leave them')}
                 </button>
                 <button
                     type="button"
                     onClick={() => {
-                        focusBack.close();
+                        focus.pressed();
                         setIsAsking(false);
                     }}
                     className={QUIET_BUTTON}
@@ -107,7 +130,7 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: stri
     }
     return (
         <button
-            ref={focusBack.button}
+            ref={focus.here}
             type="button"
             onClick={() => (unsaved ? setIsAsking(true) : go())}
             className={QUIET_BUTTON}
@@ -121,18 +144,20 @@ export function AskFirst({ label, unsaved, go }: { label: string; unsaved?: stri
 export function RestDay({
     shopName,
     day,
+    here,
     onOpen,
     next,
 }: {
     shopName: string;
     day: string;
+    here: FocusAfterPress['here'];
     onOpen?: () => void;
     next?: NextDay;
 }) {
     const { t } = useTexts();
     return (
         <section className={CARD} aria-label={t('Closed')}>
-            <ShopAndDay name={shopName} day={day} />
+            <ShopAndDay name={shopName} day={day} here={here} />
             <p className="text-4xl font-bold">{t('Closed')}</p>
             {onOpen && (
                 <button type="button" onClick={onOpen} className={QUIET_BUTTON}>

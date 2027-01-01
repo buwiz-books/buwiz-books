@@ -9,6 +9,7 @@ use laravel::lang;
 use laravel::numeric::Decimal;
 use laravel::prelude::Query;
 use laravel::str::Uuid;
+use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 use crate::accounting::{date_in_timezone, seconds_until_next_date};
 use crate::actions::door::{self, Act, Answer, Answers};
 use crate::actions::evening::shop_today_and_its_end;
+use crate::actions::kinds::name_key;
 use crate::actions::{Action, paper_rules};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::models::{PlaceKind, Shop};
@@ -41,6 +43,24 @@ struct OfferedPlace {
     /// Whether a closing takes a number for it.
     takes_money: bool,
     is_wallet: bool,
+}
+
+/// A person whom a card can name.
+#[derive(Serialize)]
+struct OfferedPerson {
+    id: Uuid,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namesake: Option<Namesake>,
+}
+
+/// What the list of people says beside a name, and the day on which the person was added. Only for two people whose names
+/// are the same for the door.
+#[derive(Serialize)]
+struct Namesake {
+    kind: String,
+    contact: Option<String>,
+    added_on: Date,
 }
 
 /// The evening that the page shows. It has no number of the drawer, so that the person counts first.
@@ -79,13 +99,6 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let asked_day = asked.day;
     let ((today, day_ends_in), day_of_shop, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
-            let people: Vec<Named<Uuid>> = db::query!(
-                "SELECT id, name FROM parties
-             WHERE workspace_id = {ws_id} AND is_active
-             ORDER BY lower(name), id"
-            )
-            .select_as()
-            .await?;
             let open_shops = open_shops(ws_id).await?;
             let day_of_shop = shop_of_the_evening(&open_shops, &asked)
                 .map(|shop| (shop.id, shop_today_and_its_end(&timezone, shop).0));
@@ -93,7 +106,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
                 day_of_the_cards(&open_shops, &timezone),
                 day_of_shop,
                 offered_shops(ws_id).await?,
-                people,
+                offered_people(ws_id, &timezone).await?,
             ))
         })
         .await?;
@@ -125,6 +138,32 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         )
         .with_view_data("page_language", lang::locale())
         .into_response())
+}
+
+/// Decided: only people with the same name come with what tells them apart, because a phone in the shop needs no contact of
+/// the others. The price is one more look at the names here.
+async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<Vec<OfferedPerson>> {
+    let people: Vec<(Uuid, String, String, Option<String>, Timestamp)> = db::query!(
+        "SELECT id, name, party_type, NULLIF(concat_ws(' · ', NULLIF(email, ''), NULLIF(phone, '')), ''), created_at
+         FROM parties
+         WHERE workspace_id = {workspace_id} AND is_active
+         ORDER BY lower(name), id"
+    )
+    .select_as()
+    .await?;
+    let mut with_name: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, name, ..) in &people {
+        *with_name.entry(name_key(name)).or_default() += 1;
+    }
+    let offered = people.into_iter().map(|(id, name, kind, contact, created_at)| {
+        let namesake = (with_name[&name_key(&name)] > 1).then(|| Namesake {
+            kind,
+            contact,
+            added_on: date_in_timezone(created_at, timezone),
+        });
+        OfferedPerson { id, name, namesake }
+    });
+    Ok(offered.collect())
 }
 
 async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>> {
@@ -169,7 +208,8 @@ async fn evening(
         Answer::Shown { shown } => {
             let sold: Option<Decimal> = serde_json::from_value(shown["numbers"]["sold"].clone())?;
             let country = current.workspace.country_code.as_deref();
-            let one_invoice = sold.filter(|sold| paper_rules::needs_one_invoice(country, day, sold));
+            let currency = &current.workspace.functional_currency;
+            let one_invoice = sold.filter(|sold| paper_rules::needs_one_invoice(country, currency, day, sold));
             let receipt_id = serde_json::from_value(shown["receipt_id"].clone())?;
             (shown["state"].clone(), one_invoice, receipt_id)
         }

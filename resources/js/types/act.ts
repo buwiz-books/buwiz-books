@@ -99,6 +99,8 @@ export interface Saved {
     kind: 'saved';
     how: 'done' | 'already_done' | 'already_taken_back' | 'other_values';
     receipt: Receipt;
+    /** The person pressed for this answer, so the focus goes to it. */
+    isPressed?: boolean;
     /** What the door says when something else is saved already. */
     why?: string;
 }
@@ -127,6 +129,6 @@ export interface ActView {
     /** The day that a card of `day.show` asked for. */
     day?: DayShown;
     says: Says | null;
-    /** A look found that this day is saved with another card. */
-    isSavedAlready?: boolean;
+    /** Whether something is saved for the day of the card, by the last answer of the door that says so, and its turn. */
+    heard?: { day: unknown; isSaved: boolean; turn: number };
 }

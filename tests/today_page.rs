@@ -5,7 +5,7 @@ use app::mail::WorkspaceInvitationMailable;
 use app::models::User;
 use laravel::db;
 use laravel::mail;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
@@ -352,21 +352,22 @@ async fn home_stays_as_it_is_without_a_shop(app: Application) -> laravel::Result
 }
 
 #[laravel::test]
-async fn a_business_in_another_country_has_no_invoice_line(app: Application) -> laravel::Result<()> {
+async fn the_invoice_line_is_for_the_country_and_the_currency_of_its_rule(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
     let evening = jen.evening_of_the_carinderia(shop_id).await?;
     jen.done("day.close", "day-key-1", evening, json!({})).await?;
     let id = jen.id;
-    for (country, one_invoice) in [
-        (Some("PH"), json!("3850")),
-        (Some("SG"), json!(null)),
-        (None, json!(null)),
+    for (country, currency, one_invoice) in [
+        (Some("PH"), "PHP", json!("3850")),
+        (Some("PH"), "USD", json!(null)),
+        (Some("SG"), "PHP", json!(null)),
+        (None, "PHP", json!(null)),
     ] {
-        db::query!("UPDATE workspaces SET country_code = {country} WHERE id = {id}")
+        db::query!("UPDATE workspaces SET country_code = {country}, functional_currency = {currency} WHERE id = {id}")
             .update()
             .await?;
         let page = jen.today(&jen.owner, "?day=2027-01-18").await?;
-        assert_eq!(page["evening"]["one_invoice"], one_invoice, "{country:?}");
+        assert_eq!(page["evening"]["one_invoice"], one_invoice, "{country:?} {currency}");
     }
     Ok(())
 }
@@ -399,6 +400,65 @@ async fn the_address_names_the_shop_and_the_day(app: Application) -> laravel::Re
     for no_shop in [of_luz, night_food] {
         assert_eq!(evening(&format!("?shop={no_shop}")).await?, json!(null));
     }
+    Ok(())
+}
+
+/// The page of a day asks for that day, also when the shop has another one by now.
+#[laravel::test]
+async fn a_day_saved_after_midnight_keeps_its_invoice_line(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    app.travel_to("2027-01-19T04:05:00+08:00".parse::<Timestamp>()?);
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    let receipt = jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    let page = jen
+        .today(&jen.owner, &format!("?shop={shop_id}&day=2027-01-18"))
+        .await?;
+    assert_eq!(
+        page["evening"],
+        json!({
+            "shop": shop_id, "day": "2027-01-18", "state": "saved", "one_invoice": "3850", "receipt_id": receipt,
+            "shop_today": "2027-01-19",
+        })
+    );
+    Ok(())
+}
+
+/// Two people can have one name, and then a line names one of them by its ID.
+#[laravel::test]
+async fn a_line_names_one_of_two_people_with_one_name(app: Application) -> laravel::Result<()> {
+    let (jen, _) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    at_closing_time(&app, "2027-01-18");
+    let (workspace, other) = (jen.id, str::uuid());
+    db::query!(
+        "INSERT INTO parties (id, workspace_id, name, party_type, phone, created_at)
+         VALUES ({other}, {workspace}, 'TESS', 'customer', '0917 555 0101', '2027-01-02T09:00:00+08:00')"
+    )
+    .insert()
+    .await?;
+    let page = jen.today(&jen.owner, "").await?;
+    let people = page["people"].as_array().expect("people");
+    for person in people {
+        let is_tess = person["name"].as_str().expect("a name").to_lowercase() == "tess";
+        assert_eq!(person.get("namesake").is_some(), is_tess, "{person}");
+    }
+    let chosen = people.iter().find(|person| person["id"] == json!(other));
+    assert_eq!(
+        chosen.expect("the other Tess")["namesake"],
+        json!({ "kind": "customer", "contact": "0917 555 0101", "added_on": "2027-01-02" })
+    );
+
+    let with_debt_of = |person: Value| {
+        let debts = json!({ "not_paid": [{ "person": person, "amount": "260" }], "old_debts_paid": [] });
+        with(carinderia_boxes(&page), debts)
+    };
+    let refused = jen
+        .close_with_boxes(&page, "day-key-1", with_debt_of(json!("Tess")))
+        .await?;
+    assert_eq!(refused["answer"], "refused", "{refused}");
+    let saved = jen
+        .close_with_boxes(&page, "day-key-2", with_debt_of(json!(other)))
+        .await?;
+    assert_eq!(saved["answer"], "done", "{saved}");
     Ok(())
 }
 

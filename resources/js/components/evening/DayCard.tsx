@@ -1,6 +1,7 @@
 import { Link, usePage } from '@inertiajs/react';
+import type { FocusAfterPress } from '@/components/act/QuestionCard';
 import { SaveCard, ShownLines } from '@/components/act/SaveCard';
-import { Boxes, type Evening, type Named, type OfferedShop } from '@/components/evening/Boxes';
+import { Boxes, type NamedPerson, type OfferedShop } from '@/components/evening/Boxes';
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
@@ -12,16 +13,16 @@ import { workspacePath, type SharedProps } from '@/types/books';
 /** The evening of one shop: its boxes, and then its sum. */
 export function DayCard({
     card,
-    evening,
     shop,
     people,
     empty,
+    here,
 }: {
     card: Card;
-    evening: Evening;
     shop: OfferedShop;
-    people: Named[];
+    people: NamedPerson[];
     empty: Filling;
+    here: FocusAfterPress['here'];
 }) {
     const { t } = useTexts();
     return (
@@ -29,9 +30,9 @@ export function DayCard({
             card={card}
             title={t('Close the day')}
             empty={empty}
-            drawShown={(shown) => <DaySum shown={shown} shopId={evening.shop} />}
+            drawShown={(shown) => <DaySum shown={shown} shopId={shop.id} />}
         >
-            <ShopAndDay name={shop.name} day={card.view.blanks.day as string} />
+            <ShopAndDay name={shop.name} day={card.view.blanks.day as string} here={here} />
             <Boxes card={card} shop={shop} people={people} />
         </SaveCard>
     );

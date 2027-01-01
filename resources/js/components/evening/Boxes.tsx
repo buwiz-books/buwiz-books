@@ -2,12 +2,19 @@ import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { BOX, EDGE, EDGE_WRONG, Group, isGone, LABEL, TextBlank, Why, whyOf } from '@/components/act/Blank';
 import { filledBlanks, type Card, type Filling } from '@/lib/act';
+import { dayInWords } from '@/lib/dayInWords';
+import { nameKey } from '@/lib/nameKey';
 import { useTexts } from '@/lib/texts';
 import type { Blanks, Line } from '@/types/act';
 
 export interface Named {
     id: string;
     name: string;
+}
+
+export interface NamedPerson extends Named {
+    /** What tells people with the same name apart. Nobody else has it. */
+    namesake?: { kind: 'customer' | 'vendor' | 'employee' | 'other'; contact: string | null; added_on: string };
 }
 
 export interface OfferedPlace extends Named {
@@ -69,7 +76,10 @@ export function isRequired(list: List, blank: string, line: Line, hasDrawer: boo
 }
 
 /** The boxes as a fresh page shows them. */
-export function emptyEvening({ shop, day }: Evening, { has_drawer: hasDrawer }: OfferedShop): Filling {
+export function emptyEvening(
+    { shop, day }: Pick<Evening, 'shop' | 'day'>,
+    { has_drawer: hasDrawer }: OfferedShop,
+): Filling {
     return {
         blanks: {
             shop,
@@ -109,7 +119,7 @@ const ADD =
  * Decided: the box for what stays is empty and has no number filled in, because that number is often what the drawer began
  * with, and the person counts first. The price is that Jen types it each evening.
  */
-export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: Named[] }) {
+export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: NamedPerson[] }) {
     const { t } = useTexts();
     const { blanks, busy } = card.view;
     const [hasTotal, setHasTotal] = useState(false);
@@ -150,7 +160,7 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
         added.current = `${list}.${lines(list).length}`;
         card.act.change({ [list]: [...lines(list), NEW_LINE[list]] });
     };
-    const list = { card, added, hasDrawer: shop.has_drawer, onAdd: add };
+    const list = { card, people, added, hasDrawer: shop.has_drawer, onAdd: add };
     const words = { what: t('What for?'), person: t('Who?') };
 
     return (
@@ -261,6 +271,30 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
     );
 }
 
+const isId = (value: string, people: NamedPerson[]) => people.some(({ id }) => id === value);
+const LOOKS_LIKE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** A line holds a typed name, or the ID of a person who was chosen among namesakes. */
+function nameOf(value: string, people: NamedPerson[]): string {
+    return people.find(({ id }) => id === value)?.name ?? (LOOKS_LIKE_ID.test(value) ? '—' : value);
+}
+
+function namesakesOf(value: string, people: NamedPerson[]): NamedPerson[] {
+    const key = nameKey(nameOf(value, people));
+    return people.filter(({ namesake, name }) => namesake && nameKey(name) === key);
+}
+
+/** The name of a person, and for namesakes what the list of people says beside it. */
+export function useFullNames() {
+    const { t, locale } = useTexts();
+    const kinds = { customer: t('Customer'), vendor: t('Supplier'), employee: t('Employee'), other: t('Other') };
+    return ({ name, namesake }: NamedPerson) => {
+        if (!namesake) return name;
+        const added = () => t('added :day', { day: dayInWords(namesake.added_on, locale, 'long') });
+        return [name, kinds[namesake.kind], namesake.contact ?? added()].join(' · ');
+    };
+}
+
 /** The number of one wallet. It is a line of `wallet_in` only while it holds something. */
 function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
     const { blanks, busy } = card.view;
@@ -300,6 +334,7 @@ interface Blank {
 
 interface LinesProps {
     card: Card;
+    people: NamedPerson[];
     name: List;
     label: string;
     /** What stands beside the amount. */
@@ -318,7 +353,7 @@ interface LinesProps {
  * Decided: a line that is empty again is no line for the door, so there is no button to take one out. The price is an
  * empty line on the card.
  */
-function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isHidden, onAdd }: LinesProps) {
+function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, added, isHidden, onAdd }: LinesProps) {
     const { t } = useTexts();
     const [isWide, setIsWide] = useState(false);
     const lines = card.view.blanks[name] as Line[];
@@ -336,6 +371,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
                 key={blank.blank}
                 id={id}
                 blank={blank}
+                people={people}
                 value={line[blank.blank] ?? ''}
                 isReadOnly={card.view.busy}
                 isWrong={why !== undefined}
@@ -356,7 +392,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
                     if (isHidden?.(line)) return null;
                     const others = more.filter((blank) => isShown(line, position, blank));
                     return (
-                        <li key={position} className="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
+                        <li key={position} className="grid grid-cols-[minmax(0,1fr)_7rem] items-start gap-2">
                             {cell(line, position, first)}
                             {cell(line, position, { blank: 'amount', label: t('Amount') })}
                             {others.length > 0 && (
@@ -389,6 +425,7 @@ function LinesBlank({ card, name, label, first, more = [], hasDrawer, added, isH
 function Cell({
     id,
     blank,
+    people,
     value,
     none,
     isReadOnly,
@@ -398,6 +435,7 @@ function Cell({
 }: {
     id: string;
     blank: Blank;
+    people: NamedPerson[];
     value: string;
     /** What an empty choice says. */
     none: string;
@@ -406,6 +444,8 @@ function Cell({
     focusWhenAdded: (element: HTMLElement | null) => void;
     onChange: (value: string) => void;
 }) {
+    const { t } = useTexts();
+    const nameFully = useFullNames();
     const look = `${BOX} text-base ${isWrong ? EDGE_WRONG : EDGE}`;
     if (blank.options) {
         return (
@@ -429,7 +469,7 @@ function Cell({
     }
     const isMoney = blank.blank === 'amount';
     const isPerson = blank.blank === 'person';
-    return (
+    const input = (
         <input
             id={id}
             ref={focusWhenAdded}
@@ -438,10 +478,33 @@ function Cell({
             inputMode={isMoney ? 'decimal' : undefined}
             list={isPerson ? 'people' : undefined}
             autoComplete="off"
-            value={value}
+            value={isPerson ? nameOf(value, people) : value}
             readOnly={isReadOnly}
             onChange={(event) => onChange(event.target.value)}
             className={look}
         />
+    );
+    if (!isPerson) return input;
+    const namesakes = namesakesOf(value, people);
+    return (
+        <div className="min-w-0 space-y-2">
+            {input}
+            {namesakes.length > 1 && (
+                <select
+                    id={`${id}.which`}
+                    aria-label={t('Which one?')}
+                    value={isId(value, people) ? value : ''}
+                    onChange={(event) => onChange(event.target.value || nameOf(value, people))}
+                    className={look}
+                >
+                    <option value="">{t('Which one?')}</option>
+                    {namesakes.map((person) => (
+                        <option key={person.id} value={person.id}>
+                            {nameFully(person)}
+                        </option>
+                    ))}
+                </select>
+            )}
+        </div>
     );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Undo2 } from 'lucide-react';
 import { usePage } from '@inertiajs/react';
-import { Note, NotLoaded, QUIET_BUTTON } from '@/components/act/QuestionCard';
+import { Note, NotLoaded, QUIET_BUTTON, type FocusAfterPress } from '@/components/act/QuestionCard';
 import { CARD } from '@/components/act/SaveCard';
 import { UndoButton } from '@/components/act/SavedCard';
 import type { Evening } from '@/components/evening/Boxes';
@@ -28,7 +28,9 @@ import type { SharedProps } from '@/types/books';
  * because an Undo must be for the save that the person sees. The price is one more request when another phone was there.
  */
 export function SavedDay({
-    evening,
+    shop,
+    day,
+    known,
     shopName,
     why,
     canUndo,
@@ -38,9 +40,12 @@ export function SavedDay({
     onUndone,
     onOpen,
     onChanged,
+    focus,
 }: {
-    /** What the page knows of this day. */
-    evening: Evening;
+    shop: string;
+    day: string;
+    /** What the page knows of this day. Nothing while it has no answer about it. */
+    known?: Evening;
     shopName: string;
     /** The sentence of the door, when the day was saved before with another card. */
     why?: string;
@@ -55,9 +60,10 @@ export function SavedDay({
     onOpen: () => void;
     /** The day is not saved any more, and not by an Undo on this card. */
     onChanged: (state: DayShown['state']) => void;
+    /** To what the page shows after a press. */
+    focus: FocusAfterPress;
 }) {
-    const { day } = evening;
-    const card = useDay(evening.shop, day);
+    const card = useDay(shop, day);
     const { workspace } = usePage<SharedProps>().props;
     const { t, said, locale } = useTexts();
     const { busy, says } = card.view;
@@ -70,8 +76,7 @@ export function SavedDay({
     const [isUndoing, setIsUndoing] = useState(false);
     /** The card read the day again because the page brought another state of it. */
     const [hasChanged, setHasChanged] = useState(false);
-    const compared = useRef(evening);
-    const heading = useRef<HTMLHeadingElement>(null);
+    const compared = useRef(known);
 
     // After the Undo of a fix the day is saved as it was before it, with another receipt.
     const saved = now?.state === 'saved' ? now : undefined;
@@ -83,7 +88,7 @@ export function SavedDay({
     const failure = dayFailure ?? (pageAnswer === 'none' || pageAnswer === 'signed_out' ? pageAnswer : null);
     const isReading = busy || (!saved && pageAnswer === 'asked');
     // The amount of the page can be the one of another save.
-    const oneInvoice = evening.receipt_id === receipt ? evening.one_invoice : null;
+    const oneInvoice = known?.receipt_id === receipt ? known?.one_invoice : null;
     const askPage = async () => {
         setPageAnswer('asked');
         const answer = await onUndone();
@@ -91,22 +96,21 @@ export function SavedDay({
     };
     /** After an Undo both are asked again, whichever had no answer. */
     const readAgain = () => {
+        focus.pressed();
         void card.act.press();
         if (before) void askPage();
     };
     useEffect(() => {
-        if (compared.current === evening || !now || isUndoing || pageAnswer !== 'here') return;
-        compared.current = evening;
-        if (now.state === evening.state && (now.receipt_id ?? null) === evening.receipt_id) return;
+        if (!known || compared.current === known || !now || isUndoing || pageAnswer !== 'here') return;
+        compared.current = known;
+        if (now.state === known.state && (now.receipt_id ?? null) === known.receipt_id) return;
         setBefore(undefined);
         setHasChanged(true);
         void card.act.press();
-    }, [evening, now, isUndoing, pageAnswer]);
+    }, [known, now, isUndoing, pageAnswer]);
     useEffect(() => {
         if (hasChanged && now && now.state !== 'saved') onChanged(now.state);
     }, [hasChanged, now]);
-    // The Save button is gone, so the keyboard and the screen reader go on from here.
-    useEffect(() => heading.current?.focus(), [isTakenBack, receipt]);
 
     const money = (amount = '') => formatMoney(amount, shown?.currency, { everyDigit: true, hideZeroCentavos: true });
     const at = (time: string) =>
@@ -128,7 +132,7 @@ export function SavedDay({
             {shown && (
                 <>
                     <h2
-                        ref={heading}
+                        ref={focus.here}
                         tabIndex={-1}
                         className="flex items-center gap-2 text-base font-bold text-emerald-800 focus:outline-none dark:text-emerald-300"
                     >
@@ -177,9 +181,13 @@ export function SavedDay({
                 </p>
             )}
             {failure ? <NotLoaded failure={failure} /> : <Note says={says} />}
-            {isGone && <p className="text-2xl font-bold">{t('Not closed yet')}</p>}
+            {isGone && (
+                <p ref={focus.here} tabIndex={-1} className="text-2xl font-bold focus:outline-none">
+                    {t('Not closed yet')}
+                </p>
+            )}
             {(failure || says) && (
-                <button type="button" onClick={readAgain} className={QUIET_BUTTON}>
+                <button ref={focus.here} type="button" onClick={readAgain} className={QUIET_BUTTON}>
                     {t('Load again')}
                 </button>
             )}
@@ -191,7 +199,8 @@ export function SavedDay({
                         setIsUndoing(isWaiting);
                         if (isWaiting) onUndoing();
                     }}
-                    onUndone={() => {
+                    onUndone={(isPressed) => {
+                        if (isPressed) focus.pressed();
                         setBefore(saved);
                         setHasChanged(false);
                         setIsUndoing(false);
