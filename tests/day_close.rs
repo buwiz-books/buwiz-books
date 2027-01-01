@@ -812,6 +812,26 @@ async fn a_typed_morning_is_compared_with_the_evening_before(app: Application) -
     Ok(())
 }
 
+/// Rules G and I again.
+#[laravel::test]
+async fn a_balance_that_was_taken_back_is_not_in_the_books(app: Application) -> laravel::Result<()> {
+    for (slug, has_numbers, morning) in [("numbers", true, ""), ("typed", false, "2,000")] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let wrong = jen.imported("2027-01-01", DRAWER, CAPITAL, 45_571).await?;
+        jen.reversed(wrong, "2027-01-20").await?;
+        let mut places = json!([]);
+        if has_numbers {
+            places = jen.places(&[(DRAWER, "2,000")]).await?;
+        }
+        let numbers = json!({ "shop": shop_id, "first_day": "2027-01-18", "places": places });
+        jen.done("start.numbers", "start-key-1", numbers, json!({})).await?;
+        let evening = json!({ "shop": shop_id, "day": "2027-01-18", "drawer_start": morning, "drawer_now": "2,000" });
+        jen.done("day.close", "day-key-1", evening, json!({})).await?;
+        assert_eq!(jen.balances([DRAWER, CAPITAL]).await?, [2_000, -2_000], "{slug}");
+    }
+    Ok(())
+}
+
 /// Rule C in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md. Each answer is followed by what
 /// it says.
 #[laravel::test]

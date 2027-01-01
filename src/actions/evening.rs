@@ -493,7 +493,8 @@ impl LineAccount {
     }
 
     /// What the books hold in this account before `day`: the balance of the entries that no card wrote, such as an import,
-    /// a journal or the transactions page, in words on the side that the account grows on. Nothing when that is zero.
+    /// a journal or the transactions page, in words on the side that the account grows on. Nothing when that is zero. An
+    /// entry that was taken back does not count, and neither does the entry that takes it back, whatever their dates are.
     ///
     /// Decided: a first number and a typed morning are counts at the start of their day, so an entry of the day itself is
     /// not compared with them. The price: a balance that is imported with the date of that day counts beside them.
@@ -511,6 +512,7 @@ impl LineAccount {
              JOIN accounts a ON a.id = l.account_id
              WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
                AND h.source <> 'system' AND h.entry_date < {day}
+               AND h.reversed_by_journal_id IS NULL AND h.reverses_journal_id IS NULL
              GROUP BY a.normal_balance
              HAVING SUM(l.debit - l.credit) <> 0"
         )

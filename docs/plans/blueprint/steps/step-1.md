@@ -574,6 +574,7 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | G. The first numbers are for accounts that the books have not used yet | a new or a changed amount for an account that had a balance before the first day that no card wrote: an import, a journal, or the transactions page | "Cash in Bank has 45,571.00 in the books already before 2027-01-18. Leave it out of the first numbers." |
 | G | such a line is left out, is empty, or is 0 | done. The books keep the number that they have |
 | G | a line that stands unchanged on the same first day, while another line is corrected or the same numbers are sent again | done. It is not asked about again |
+| G | an entry that no card wrote and that was taken back, and the entry that takes it back, whatever their dates are | neither counts in that balance |
 | G | an entry that no card wrote, dated on the first day or later | done. A first number is a count at the start of its day. The price: a balance that is imported with the date of the first day counts beside it |
 | H. Money comes in only to cash, a wallet or a bank account | a credit card in the first numbers, in wallet_in, or as the place of a payment or of money_in_no_sale | "BPI Credit Card is a debt, not a place of money. Leave it out." |
 | H | a cost that the credit card pays | done, as before |

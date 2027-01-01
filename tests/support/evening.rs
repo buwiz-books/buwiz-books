@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use app::accounting::JournalService;
-use app::accounting::journal::{CreateJournalInput, JournalLineInput, TransactionKind};
+use app::accounting::journal::{AmendJournalInput, CreateJournalInput, JournalLineInput, TransactionKind};
 use app::actions::receipts::misfits;
 use app::models::WorkspaceRole;
 use app::tenancy::with_workspace_context;
@@ -180,7 +180,7 @@ impl Business {
 
     /// The account of a drawer holds what its last saved day says stays and what moved since. Before its first saved day it
     /// holds what the cards wrote. An entry that no card wrote is in the first count when it is dated before that day, and
-    /// a later one is left out.
+    /// a later one is left out. One that was taken back is left out with the entry that takes it back.
     async fn assert_the_drawers_hold_what_stays(&self) -> laravel::Result<()> {
         let id = self.id;
         let drawers: Vec<(String, Decimal, Decimal)> = db::query!(
@@ -203,7 +203,10 @@ impl Business {
              SELECT c.name,
                     (SELECT COALESCE(SUM(l.debit - l.credit), 0) FROM journal_lines l
                      JOIN journal_headers h ON h.id = l.journal_header_id AND h.status = 'posted'
-                     WHERE l.account_id = c.account_id AND (h.source = 'system' OR h.entry_date < c.first_day)),
+                     WHERE l.account_id = c.account_id AND (h.source = 'system' OR (
+                         h.entry_date < c.first_day
+                         AND h.reversed_by_journal_id IS NULL AND h.reverses_journal_id IS NULL
+                     ))),
                     CASE WHEN c.last_day IS NULL
                     THEN (SELECT COALESCE(SUM(amount), 0) FROM moved WHERE place_id = c.id)
                     ELSE c.stays
@@ -256,7 +259,7 @@ impl Business {
     }
 
     /// An imported entry of this day between two accounts.
-    pub async fn imported(&self, day: &str, debit: &str, credit: &str, amount: i64) -> laravel::Result<()> {
+    pub async fn imported(&self, day: &str, debit: &str, credit: &str, amount: i64) -> laravel::Result<Uuid> {
         let id = self.id;
         let accounts: Vec<(Uuid, String)> =
             db::query!("SELECT id, account_number FROM accounts WHERE workspace_id = {id}")
@@ -287,8 +290,24 @@ impl Business {
             lines: vec![line(debit, amount, 0), line(credit, 0, amount)],
         };
         let owner_id = i64::try_from(self.owner.id).expect("a user ID");
-        with_workspace_context(id, Some(owner_id), WorkspaceRole::Owner, async move |_| {
+        let entry = with_workspace_context(id, Some(owner_id), WorkspaceRole::Owner, async move |_| {
             JournalService::create_import_journal(id, "PHP", owner_id, input, true).await
+        })
+        .await?;
+        Ok(entry.header.id)
+    }
+
+    /// The bookkeeper takes this entry back on this day.
+    pub async fn reversed(&self, journal_id: Uuid, day: &str) -> laravel::Result<()> {
+        let (id, day) = (self.id, day.parse()?);
+        let owner_id = i64::try_from(self.owner.id).expect("a user ID");
+        with_workspace_context(id, Some(owner_id), WorkspaceRole::Owner, async move |_| {
+            let input = AmendJournalInput {
+                amendment_date: day,
+                reason: "A wrong opening balance".into(),
+                replacement: None,
+            };
+            JournalService::amend_journal(id, "PHP", owner_id, journal_id, input).await
         })
         .await?;
         Ok(())
