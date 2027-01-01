@@ -17,7 +17,7 @@ use crate::accounting::CategoryMappingService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::date_in_timezone;
 use crate::lock_order::{lock_financial_account_scopes, lock_party_reference_creation, lock_workspace_no_key_update};
-use crate::models::{Shop, ShopDay, ShopPlace};
+use crate::models::{PlaceKind, Shop, ShopDay, ShopPlace};
 
 /// The first day that a card takes. An earlier one is a typing mistake in the year.
 pub(super) const FIRST_DAY: Date = Date::constant(2000, 1, 1);
@@ -179,6 +179,20 @@ pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) ->
         )));
     }
     Ok(place)
+}
+
+/// Refuses a place where no money can come in. Money is cash, in a wallet or in a bank account.
+pub(super) fn assert_holds_money(place: &ShopPlace) -> laravel::Result<()> {
+    let name = &place.name;
+    match place.account_kind.parse()? {
+        PlaceKind::Bank | PlaceKind::Cash | PlaceKind::Ewallet => Ok(()),
+        PlaceKind::CreditCard => Err(laravel::Error::msg(format!(
+            "{name} is a debt, not a place of money. Leave it out."
+        ))),
+        PlaceKind::Other => Err(laravel::Error::msg(format!(
+            "{name} is not cash, a wallet or a bank account. Leave it out."
+        ))),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -391,17 +405,31 @@ pub(super) async fn assert_nobody_paid_too_much(
     Ok(())
 }
 
-/// The account of a line: one that is there, or one that the save makes.
+/// The account of a line.
 pub(super) enum LineAccount {
     Known(CostAccount),
-    New(&'static MappedAccount),
+    /// One that gets its mapping with the first save that needs it: the one that was found, or else a new one.
+    WhenNeeded {
+        wanted: &'static MappedAccount,
+        found: Option<CostAccount>,
+    },
 }
 
 impl LineAccount {
     /// An account that is made when it is first needed.
     pub async fn when_needed(workspace_id: Uuid, wanted: &'static MappedAccount) -> laravel::Result<Self> {
-        let known = CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
-        Ok(known.map_or(Self::New(wanted), |account| Self::Known(account.into())))
+        let found = CategoryMappingService::find_account_to_use(workspace_id, wanted).await?;
+        Ok(Self::WhenNeeded {
+            wanted,
+            found: found.map(Into::into),
+        })
+    }
+
+    fn account(&self) -> Option<&CostAccount> {
+        match self {
+            Self::Known(account) => Some(account),
+            Self::WhenNeeded { found, .. } => found.as_ref(),
+        }
     }
 
     /// An account that every list of accounts or the shop has.
@@ -440,43 +468,41 @@ impl LineAccount {
     pub fn name(&self) -> &str {
         match self {
             Self::Known(account) => &account.name,
-            Self::New(wanted) => wanted.name,
+            Self::WhenNeeded { wanted, found } => found.as_ref().map_or(wanted.name, |account| &account.name),
         }
     }
 
     /// What the books have in this account at the end of `day` that no card wrote, such as an import, a journal or the
-    /// transactions page, in words on the side that the account grows on. Nothing when that is zero.
-    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<String>> {
-        let Self::Known(CostAccount { id, .. }) = self else {
+    /// transactions page: the balance on the side that the account grows on, and the same in words. Nothing when it is
+    /// zero.
+    pub async fn in_the_books_on(&self, workspace_id: Uuid, day: Date) -> laravel::Result<Option<(Decimal, String)>> {
+        let Some(CostAccount { id, .. }) = self.account() else {
             return Ok(None);
         };
         db::query!(
-            "SELECT to_char(
-                 SUM(l.debit - l.credit) * CASE a.normal_balance WHEN 'credit' THEN -1 ELSE 1 END,
-                 'FM999,999,999,999,990.00'
-             )
-             FROM journal_lines l
-             JOIN journal_headers h ON h.id = l.journal_header_id
-             JOIN accounts a ON a.id = l.account_id
-             WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
-               AND h.source <> 'system' AND h.entry_date <= {day}
-             GROUP BY a.normal_balance
-             HAVING SUM(l.debit - l.credit) <> 0"
+            "SELECT balance, to_char(balance, 'FM999,999,999,999,990.00')
+             FROM (
+                 SELECT SUM(l.debit - l.credit) * CASE a.normal_balance WHEN 'credit' THEN -1 ELSE 1 END AS balance
+                 FROM journal_lines l
+                 JOIN journal_headers h ON h.id = l.journal_header_id
+                 JOIN accounts a ON a.id = l.account_id
+                 WHERE l.workspace_id = {workspace_id} AND l.account_id = {id} AND h.status = 'posted'
+                   AND h.source <> 'system' AND h.entry_date <= {day}
+                 GROUP BY a.normal_balance
+             ) books
+             WHERE balance <> 0"
         )
-        .scalar()
+        .select_one_as()
         .await
     }
 
     pub fn shown(&self, part: &str, person: Option<&Person>, amount: &Decimal) -> Value {
-        let (id, number, name) = match self {
-            Self::Known(account) => (Some(account.id), Some(&account.account_number), account.name.as_str()),
-            Self::New(wanted) => (None, None, wanted.name),
-        };
+        let account = self.account();
         json!({
             "part": part,
-            "account_id": id,
-            "account_number": number,
-            "account": name,
+            "account_id": account.map(|account| account.id),
+            "account_number": account.map(|account| &account.account_number),
+            "account": self.name(),
             "person": person.map(Person::shown),
             "side": if *amount > Decimal::from(0) { "debit" } else { "credit" },
             "amount": amount.abs().normalized(),
@@ -487,9 +513,14 @@ impl LineAccount {
     pub async fn find_or_make(&self, workspace_id: Uuid) -> laravel::Result<Uuid> {
         match self {
             Self::Known(account) => Ok(account.id),
-            Self::New(wanted) => Ok(CategoryMappingService::map_or_make_account(workspace_id, wanted, None)
-                .await?
-                .id),
+            Self::WhenNeeded { wanted, found } => {
+                let known_id = found.as_ref().map(|account| account.id);
+                Ok(
+                    CategoryMappingService::map_or_make_account(workspace_id, wanted, known_id)
+                        .await?
+                        .id,
+                )
+            }
         }
     }
 }

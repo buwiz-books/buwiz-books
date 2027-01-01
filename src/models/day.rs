@@ -1,5 +1,7 @@
 //! What a shop did on a day.
 
+use std::str::FromStr;
+
 use laravel::db;
 use laravel::model::model;
 use laravel::numeric::Decimal;
@@ -114,6 +116,8 @@ pub struct Sale {
     pub day: Date,
     pub happened_at: Option<Timestamp>,
     pub total: Decimal,
+    /// How much of an old debt a balance holds that no card wrote. It has no entry.
+    pub taken: Decimal,
     pub discount: Decimal,
     pub tax_total: Decimal,
     pub currency: String,
@@ -131,6 +135,32 @@ pub struct Sale {
     pub created_by: Option<i64>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+/// The kinds of `financial_accounts`.
+pub enum PlaceKind {
+    Bank,
+    Cash,
+    CreditCard,
+    Ewallet,
+    Other,
+}
+
+impl FromStr for PlaceKind {
+    type Err = laravel::Error;
+
+    fn from_str(kind: &str) -> laravel::Result<Self> {
+        match kind {
+            "bank" => Ok(Self::Bank),
+            "cash" => Ok(Self::Cash),
+            "credit_card" => Ok(Self::CreditCard),
+            "ewallet" => Ok(Self::Ewallet),
+            "other" => Ok(Self::Other),
+            unknown => Err(laravel::Error::msg(format!(
+                "Unknown kind of financial account: {unknown}"
+            ))),
+        }
+    }
 }
 
 /// A row of `financial_accounts` as a shop sees it. A place without a shop is shared by all shops of the business.

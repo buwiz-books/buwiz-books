@@ -753,3 +753,60 @@ async fn a_place_with_a_first_number_of_0_is_no_drawer_of_another_shop(app: Appl
     assert_eq!(jen.balances([DRAWER, "10101"]).await?, [0, 2_000]);
     Ok(())
 }
+
+/// Rule H in the table "What a saved day locks" in docs/plans/blueprint/steps/step-1.md.
+#[laravel::test]
+async fn first_numbers_are_only_for_places_that_hold_money(app: Application) -> laravel::Result<()> {
+    for (kind, why) in [
+        ("bank", None),
+        ("cash", None),
+        ("ewallet", None),
+        (
+            "credit_card",
+            Some("BPI Credit Card is a debt, not a place of money. Leave it out."),
+        ),
+        (
+            "other",
+            Some("BPI Credit Card is not cash, a wallet or a bank account. Leave it out."),
+        ),
+    ] {
+        let slug = if kind == "credit_card" { "card" } else { kind };
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let place = jen.place_of_kind(kind, "BPI Credit Card").await?;
+        let start = json!({
+            "shop": shop_id, "first_day": "2027-01-18", "places": [{ "place": place, "amount": "5,000" }],
+        });
+        let given = jen.press("start.numbers", "start-key-1", start, json!({})).await?;
+        assert_eq!(given.get("why").and_then(Value::as_str), why, "{kind}: {given}");
+        assert_eq!(given["answer"], if why.is_some() { "refused" } else { "done" });
+    }
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_hand_made_account_for_deposits_stays_the_one(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    jen.liability("29901", "Customer Deposits").await?;
+    let lorna = json!({
+        "shop": shop_id, "first_day": "2027-01-18", "deposits": [{ "person": "Lorna", "amount": "1,000" }],
+    });
+    jen.done("start.numbers", "start-key-1", lorna, json!({})).await?;
+    let id = jen.id;
+    db::query!("UPDATE accounts SET name = 'Advance Payments' WHERE workspace_id = {id} AND account_number = '29901'")
+        .update()
+        .await?;
+    let evening = json!({
+        "shop": shop_id, "day": "2027-01-18", "drawer_start": "0", "drawer_now": "500",
+        "money_in_no_sale": [{ "why": "deposit", "amount": "500", "person": "Lorna" }],
+    });
+    jen.done("day.close", "day-key-1", evening, json!({})).await?;
+    assert_eq!(jen.balances(["29901"]).await?, [-1_500]);
+    let named: Option<i64> = db::query!(
+        "SELECT COUNT(*) FROM accounts
+         WHERE workspace_id = {id} AND name IN ('Customer Deposits', 'Advance Payments')"
+    )
+    .scalar()
+    .await?;
+    assert_eq!(named, Some(1));
+    Ok(())
+}

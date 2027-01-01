@@ -8,7 +8,7 @@ use app::tenancy::with_workspace_context;
 use laravel::db;
 use laravel::foundation::Application;
 use laravel::numeric::Decimal;
-use laravel::str::Uuid;
+use laravel::str::{self, Uuid};
 use serde_json::{Value, json};
 
 use super::shop::{Business, shop, with};
@@ -81,7 +81,7 @@ impl Business {
     /// What always holds after an answer of the door:
     /// - every entry and every receipt fits the bridge;
     /// - in the entries of the cards, the money lines of a place, the open debts of a person, the bills, the sales and the costs that count are the
-    ///   same as in the books. A debt that an import holds already has no entry of a card;
+    ///   same as in the books. What an old debt takes from an import has no entry of a card;
     /// - no day begins with less than 0 in its drawer, and none leaves less than 0 for tomorrow;
     /// - a saved day has one total and a day that is not saved has none;
     /// - a counted drawer ends with what was counted, or with what stays;
@@ -105,11 +105,8 @@ impl Business {
                  FROM money_lines m JOIN financial_accounts p ON p.id = m.place_id
                  WHERE m.workspace_id = {id} AND m.state = 'counted'
                  UNION ALL
-                 SELECT 'owes', person_id::text, total FROM sales s
-                 WHERE workspace_id = {id} AND state = 'counted'
-                   AND (kind = 'unpaid' OR came_from = 'start' OR kind = 'old_debt' AND EXISTS (
-                       SELECT 1 FROM entry_sources e WHERE e.record_type = 'sale' AND e.record_id = s.id
-                   ))
+                 SELECT 'owes', person_id::text, total - taken FROM sales
+                 WHERE workspace_id = {id} AND state = 'counted' AND kind IN ('unpaid', 'old_debt')
                  UNION ALL
                  SELECT 'owes', person_id::text, -amount FROM money_lines
                  WHERE workspace_id = {id} AND state = 'counted' AND why = 'old_debt'
@@ -237,6 +234,32 @@ impl Business {
             *balance = self.balance(number).await?.to_i64().expect("whole pesos");
         }
         Ok(balances)
+    }
+
+    /// A liability that a person makes by hand, without a mapping.
+    pub async fn liability(&self, number: &str, name: &str) -> laravel::Result<()> {
+        let id = self.id;
+        db::query!(
+            "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+             VALUES (gen_random_uuid(), {id}, {number}, {name}, 'liability', 'credit', 'PHP')"
+        )
+        .insert()
+        .await?;
+        Ok(())
+    }
+
+    /// A place of this kind on an account of its own, the liability 29900.
+    pub async fn place_of_kind(&self, kind: &str, name: &str) -> laravel::Result<Uuid> {
+        self.liability("29900", name).await?;
+        let (id, place) = (self.id, str::uuid());
+        db::query!(
+            "INSERT INTO financial_accounts (id, workspace_id, account_id, name, account_kind, currency_code)
+             SELECT {place}::uuid, {id}::uuid, a.id, {name}::text, {kind}::text, 'PHP'
+             FROM accounts a WHERE a.workspace_id = {id} AND a.account_number = '29900'"
+        )
+        .insert()
+        .await?;
+        Ok(place)
     }
 
     /// An imported entry of this day between two accounts.

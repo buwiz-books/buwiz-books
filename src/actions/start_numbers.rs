@@ -190,6 +190,7 @@ impl Work for StartNumbers {
         let mut places = Vec::new();
         for (place_id, amount) in &self.places {
             let place = evening::place_of(workspace_id, &shop, *place_id).await?;
+            evening::assert_holds_money(&place)?;
             let Some(amount) = amount else {
                 not_known_yet.push(place.name);
                 continue;
@@ -314,7 +315,7 @@ async fn assert_no_day_is_saved(workspace_id: Uuid, shop_id: Uuid) -> laravel::R
 /// would count twice. The price is that such a line is left out, and the books keep the number that they have.
 async fn assert_not_in_the_books(workspace_id: Uuid, account: &LineAccount, first_day: Date) -> laravel::Result<()> {
     match account.in_the_books_on(workspace_id, first_day).await? {
-        Some(balance) => Err(laravel::Error::msg(format!(
+        Some((_, balance)) => Err(laravel::Error::msg(format!(
             "{} has {balance} in the books already on {first_day}. Leave it out of the first numbers.",
             account.name()
         ))),

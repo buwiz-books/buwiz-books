@@ -291,7 +291,7 @@ impl Work for DayClose {
                 return Err(Answer::needs("wallet_in", "The drawer is counted. Leave it out here."));
             }
             said.push(Said {
-                place: places.key(*place_id).await?,
+                place: places.for_money_in("wallet_in", Some(*place_id)).await?,
                 amount: amount.clone(),
             });
         }
@@ -321,7 +321,7 @@ impl Work for DayClose {
                 },
                 amount: line.amount.clone(),
                 person,
-                place: places.key_or_drawer("money_in_no_sale", line.place).await?,
+                place: places.for_money_in("money_in_no_sale", line.place).await?,
             });
         }
         let mut old_debts = Vec::new();
@@ -329,7 +329,7 @@ impl Work for DayClose {
             old_debts.push(PlannedDebt {
                 person: people.find(who)?,
                 amount: amount.clone(),
-                place: places.key_or_drawer("old_debts_paid", *place).await?,
+                place: places.for_money_in("old_debts_paid", *place).await?,
             });
         }
         let (owed_from_before, paid_into) = self
@@ -404,13 +404,8 @@ impl Work for DayClose {
         }
         let closed_through = PeriodCloseService::closed_through(workspace_id).await?;
         let mut closed_month = None;
-        for debt in owed_from_before.iter().filter(|debt| !debt.is_in_the_books) {
-            let OwedFromBefore {
-                person,
-                first_day,
-                amount,
-                ..
-            } = debt;
+        for debt in owed_from_before.iter().filter(|debt| debt.has_an_entry()) {
+            let (person, first_day, amount) = (&debt.person, &debt.first_day, &debt.amount - &debt.taken);
             let (entry_date, tax_day) = books::written_on(workspace_id, *first_day).await?;
             if let Some(closed) = closed_through.filter(|closed| first_day <= closed) {
                 closed_month = Some(write_this_today(closed, entry_date, tax_day));
@@ -533,6 +528,12 @@ impl Places {
         }
     }
 
+    async fn for_money_in(&mut self, blank: &'static str, place_id: Option<Uuid>) -> laravel::Result<String> {
+        let key = self.key_or_drawer(blank, place_id).await?;
+        evening::assert_holds_money(self.get(&key)?)?;
+        Ok(key)
+    }
+
     fn get(&self, key: &str) -> laravel::Result<&ShopPlace> {
         self.by_key
             .get(key)
@@ -578,8 +579,14 @@ struct OwedFromBefore {
     person: Person,
     first_day: Date,
     amount: Decimal,
-    /// The balance that the books have already holds it, so it gets a row and no entry.
-    is_in_the_books: bool,
+    /// How much of it a balance holds that no card wrote. Only the rest gets an entry.
+    taken: Decimal,
+}
+
+impl OwedFromBefore {
+    fn has_an_entry(&self) -> bool {
+        self.taken < self.amount
+    }
 }
 
 struct PlannedMoneyIn {
@@ -718,10 +725,15 @@ impl DayClose {
         if *drawer.stays.as_ref().unwrap_or(&drawer.now) == ends_with {
             return Ok(());
         }
-        Err(check_numbers(format!(
-            "{next_day} is saved with {} in the drawer in the morning. Write {ends_with} as what stays for tomorrow.",
-            morning.normalized()
-        )))
+        let can_be_typed = shop.box_place_id.is_some() && ends_with <= drawer.now;
+        Err(check_numbers(if can_be_typed {
+            format!("Write {} as what stays for tomorrow.", grouped(&ends_with))
+        } else {
+            format!(
+                "{next_day} is saved and began with {}. Check the count, or take {next_day} back first.",
+                grouped(&morning)
+            )
+        }))
     }
 
     /// Looks at every person who paid an old debt, by the table "An old debt that is paid" in
@@ -748,10 +760,19 @@ impl DayClose {
         // Decided: a shop without first numbers writes an old debt on the day of the payment, because its first numbers are
         // closed once a day is saved. The price is that the debt looks as new as its payment.
         let first_day = start.map_or(self.day, |start| start.first_day);
-        // Decided: a balance from before that no card wrote is taken to hold the old debts, so that none counts twice. The
-        // price: if it did not hold this one, that account goes too low and the bookkeeper corrects it.
+        // Decided: an old debt takes what is left of the balance from before that no card wrote, less what earlier old debts
+        // took from it, and only the rest gets an entry, so that none counts twice. The price: if it did not hold this
+        // one, that account goes too low and the bookkeeper corrects it.
         let receivable = LineAccount::mapped(workspace_id, "accounts_receivable").await?;
-        let is_in_the_books = receivable.in_the_books_on(workspace_id, first_day).await?;
+        let balance = receivable.in_the_books_on(workspace_id, first_day).await?;
+        let taken: Option<Decimal> = db::query!(
+            "SELECT COALESCE(SUM(taken), 0) FROM sales WHERE workspace_id = {workspace_id} AND state = 'counted'"
+        )
+        .scalar()
+        .await?;
+        let zero = Decimal::from(0);
+        let balance = balance.map_or(zero.clone(), |(balance, _)| balance.max(zero.clone()));
+        let mut left = (balance - taken.unwrap_or_default()).max(zero);
         let mut from_before = Vec::new();
         let mut no_debts = BTreeSet::new();
         for (person, paid) in paid {
@@ -773,12 +794,16 @@ impl DayClose {
                         person: person.key(),
                     }));
                 }
-                Some(true) => from_before.push(OwedFromBefore {
-                    person,
-                    first_day,
-                    amount: paid,
-                    is_in_the_books: is_in_the_books.is_some(),
-                }),
+                Some(true) => {
+                    let taken = paid.clone().min(left.clone());
+                    left -= &taken;
+                    from_before.push(OwedFromBefore {
+                        person,
+                        first_day,
+                        amount: paid,
+                        taken,
+                    });
+                }
                 Some(false) => {
                     no_debts.insert(person.id);
                 }
@@ -820,6 +845,20 @@ impl DayClose {
             ),
         }))
     }
+}
+
+/// An amount with a comma for each thousand.
+fn grouped(amount: &Decimal) -> String {
+    let amount = amount.normalized().to_string();
+    let whole = amount.split('.').next().unwrap_or_default().len();
+    let mut grouped = String::new();
+    for (position, sign) in amount.chars().enumerate() {
+        if position > 0 && position < whole && (whole - position).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(sign);
+    }
+    grouped
 }
 
 fn day_after(day: Date) -> Date {
@@ -951,7 +990,7 @@ struct DebtFromBefore {
     id: Uuid,
     day: Date,
     name: String,
-    is_in_the_books: bool,
+    has_an_entry: bool,
 }
 
 const FIRST_VERSION: i32 = 1;
@@ -1108,20 +1147,20 @@ impl DayPlan {
         } = save;
         let (shop_id, shop_day_id, currency) = (self.shop.id, day.id, &self.currency);
         let mut written = Vec::new();
-        for OwedFromBefore {
-            person,
-            first_day,
-            amount,
-            is_in_the_books,
-        } in &self.owed_from_before
-        {
+        for debt in &self.owed_from_before {
+            let OwedFromBefore {
+                person,
+                first_day,
+                amount,
+                taken,
+            } = debt;
             let (id, person_id) = (str::uuid(), person.id);
             db::query!(
                 "INSERT INTO sales (
-                     id, workspace_id, shop_id, shop_day_id, kind, day, total, currency, person_id, created_by
+                     id, workspace_id, shop_id, shop_day_id, kind, day, total, taken, currency, person_id, created_by
                  )
                  VALUES (
-                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'old_debt', {first_day}, {amount}, {currency},
+                     {id}, {workspace_id}, {shop_id}, {shop_day_id}, 'old_debt', {first_day}, {amount}, {taken}, {currency},
                      {person_id}, {actor_user_id}
                  )"
             )
@@ -1131,7 +1170,7 @@ impl DayPlan {
                 id,
                 day: *first_day,
                 name: person.name.clone(),
-                is_in_the_books: *is_in_the_books,
+                has_an_entry: debt.has_an_entry(),
             });
         }
         Ok(written)
@@ -1307,11 +1346,11 @@ impl Plan for DayPlan {
         })];
 
         let old_debt_lines: Vec<&DayLine> = self.lines.iter().filter(|line| line.part == OLD_DEBT).collect();
-        // Each debt that the books do not have yet has two lines, in the order of the debts.
+        // Each debt that has an entry has two lines, in the order of the debts.
         let mut pairs = old_debt_lines.chunks(2);
         for debt in &debts {
             let mut parts = Vec::new();
-            if !debt.is_in_the_books {
+            if debt.has_an_entry {
                 let mut lines = Vec::new();
                 for line in pairs.next().unwrap_or_default() {
                     lines.push(self.door_line(workspace_id, line).await?);
