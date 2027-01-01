@@ -2,6 +2,8 @@
 //! This file holds the words of languages, not of countries.
 
 pub mod numbers;
+mod said;
+mod signals;
 pub mod slip;
 
 /// A part of a number in words.
@@ -172,19 +174,7 @@ static SPANISH_STYLE_AND_ENGLISH: NumberList = &[
     (Part::Hundred, &["siyentos", "syentos", "sientos", "hundred"]),
     (Part::Mil, &["mil"]),
     (Part::Thousand, &["thousand", "grand"]),
-    (
-        Part::Loose,
-        &[
-            "medya",
-            "sero",
-            "half",
-            "million",
-            "billion",
-            "zero",
-            "hundreds",
-            "thousands",
-        ],
-    ),
+    (Part::Loose, &["medya", "sero", "half", "million", "billion", "zero"]),
 ];
 
 /// The parts in one word, such as "libo't", "sandaa't", "trenta'y" or "twenty-five".
@@ -242,7 +232,9 @@ fn number_word(key: &str) -> Option<NumberWord> {
         .into_iter()
         .flatten()
         .find_map(|key| in_list(TAGALOG, key));
-    let part = tagalog.or_else(|| in_list(SPANISH_STYLE_AND_ENGLISH, key))?;
+    let part = tagalog
+        .or_else(|| in_list(SPANISH_STYLE_AND_ENGLISH, key))
+        .or_else(|| signals::is_plural_of_a_number(key).then_some(Part::Loose))?;
     Some(NumberWord {
         part,
         is_tagalog: tagalog.is_some(),
@@ -255,7 +247,28 @@ fn is_like_a_number(key: &str) -> bool {
         "daan", "daang", "raan", "raang", "libo", "libong", "ampu", "ampung", "umpu", "umpung", "yentos", "ientos",
     ];
     // Words of every day that are one letter away from a number.
-    const OTHERS: [&str; 6] = ["renta", "benta", "venta", "kwenta", "kuwenta", "thirsty"];
+    const OTHERS: [&str; 20] = [
+        "renta",
+        "benta",
+        "venta",
+        "kwenta",
+        "kuwenta",
+        "thirsty",
+        "kwarto",
+        "kuwarto",
+        "kwadro",
+        "kuwadro",
+        "nakaraan",
+        "nakaraang",
+        "shampu",
+        "asiento",
+        "mighty",
+        "weighty",
+        "bullion",
+        "pinagdaanan",
+        "daraan",
+        "daraang",
+    ];
     // The verbs that can have "n't".
     const ENGLISH_VERBS: [&str; 14] = [
         "do", "did", "does", "ca", "wo", "is", "was", "were", "are", "has", "have", "had", "could", "would",
@@ -325,33 +338,6 @@ fn is_money_word(key: &str) -> bool {
             .any(|end| key.ends_with(end))
 }
 
-fn is_other_money(key: &str) -> bool {
-    matches!(
-        key,
-        "dolyar"
-            | "dollar"
-            | "dollars"
-            | "usd"
-            | "euro"
-            | "euros"
-            | "yen"
-            | "pound"
-            | "pounds"
-            | "riyal"
-            | "riyals"
-            | "dirham"
-            | "dirhams"
-    )
-}
-
-/// A word that makes another amount of the number before it: a part of the money, or more of it.
-fn changes_the_number(key: &str) -> bool {
-    matches!(
-        key,
-        "centavo" | "centavos" | "sentimo" | "sentimos" | "cent" | "cents" | "k" | "m" | "minus" | "less"
-    )
-}
-
 fn is_percent_word(key: &str) -> bool {
     matches!(key, "percent" | "porsyento" | "porsiyento")
 }
@@ -359,6 +345,7 @@ fn is_percent_word(key: &str) -> bool {
 /// A measure, or a thing or a person that is counted. It can also name a cost, as in "GCash 50 washer 300".
 fn is_counted(key: &str) -> bool {
     is_measure(key)
+        || can_name_a_cost(key)
         || matches!(
             key,
             "sasakyan"
@@ -371,16 +358,6 @@ fn is_counted(key: &str) -> bool {
                 | "motor"
                 | "motorcycle"
                 | "motorcycles"
-                | "washer"
-                | "washers"
-                | "helper"
-                | "helpers"
-                | "tao"
-                | "people"
-                | "customer"
-                | "customers"
-                | "order"
-                | "orders"
                 | "plato"
                 | "plates"
                 | "bote"
@@ -409,6 +386,9 @@ fn is_measure(key: &str) -> bool {
             | "litre"
             | "litres"
             | "ml"
+            | "mg"
+            | "cm"
+            | "mm"
             | "l"
             | "pc"
             | "pcs"
@@ -426,6 +406,47 @@ fn is_measure(key: &str) -> bool {
             | "weeks"
             | "months"
     )
+}
+
+/// A person or an order: it can also name a cost, so only a linker makes a sure count of the number before it.
+fn can_name_a_cost(key: &str) -> bool {
+    matches!(
+        key,
+        "washer"
+            | "washers"
+            | "helper"
+            | "helpers"
+            | "driver"
+            | "drivers"
+            | "boy"
+            | "boys"
+            | "tao"
+            | "people"
+            | "staff"
+            | "crew"
+            | "customer"
+            | "customers"
+            | "order"
+            | "orders"
+    )
+}
+
+/// The unit of a count or of a price, the same for all its spellings.
+fn unit(key: &str) -> &str {
+    match key {
+        "kilo" | "kilos" | "kg" | "kgs" => "kilo",
+        "litro" | "liter" | "liters" | "litre" | "litres" | "l" => "liter",
+        "pc" | "pcs" | "pieces" | "piece" | "piraso" => "piece",
+        "g" | "gramo" | "gram" | "grams" => "gram",
+        "people" => "tao",
+        "boxes" => "box",
+        _ => key.strip_suffix('s').unwrap_or(key),
+    }
+}
+
+/// Too small for a price of its own: nobody says what one gram costs.
+fn is_a_small_unit(unit: &str) -> bool {
+    matches!(unit, "gram" | "ml" | "mg" | "cm" | "mm")
 }
 
 /// A word that is counted and has a second meaning, such as Sunday or sun. By itself it makes no count.
@@ -459,10 +480,6 @@ fn links_a_count(key: &str) -> bool {
             | "naghugas"
             | "nahugasan"
     )
-}
-
-fn is_each(key: &str) -> bool {
-    matches!(key, "each" | "apiece" | "per" | "bawat" | "kada" | "tig")
 }
 
 fn is_month(key: &str) -> bool {

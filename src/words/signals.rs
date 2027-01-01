@@ -1,0 +1,183 @@
+//! The words and signs that change what a number means, in families. A signal never passes silently: a number with one in
+//! its part of the sentence has a form of the tables in docs/plans/blueprint/steps/step-1.md, or it is asked.
+
+use super::{is_money_word, number_words};
+
+/// Words that stand between a signal and its number without a meaning of their own.
+pub(super) fn is_filler(key: &str) -> bool {
+    matches!(key, "po" | "na" | "ng" | "nang" | "lang")
+}
+
+/// How an amount for each is said, by the side where the amount stands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Each {
+    /// "@ 250" and "tig 400".
+    AmountAfter,
+    /// "400 each" and "250/kilo".
+    AmountBefore,
+    /// "400 bawat washer" and "bawat washer 400".
+    EitherSide,
+}
+
+pub(super) fn each_word(key: &str) -> Option<Each> {
+    match key {
+        "x" | "times" => Some(Each::AmountAfter),
+        "each" | "apiece" => Some(Each::AmountBefore),
+        "per" | "kada" | "bawat" => Some(Each::EitherSide),
+        _ => key.starts_with("tig").then_some(Each::AmountAfter),
+    }
+}
+
+pub(super) fn each_sign(sign: char) -> Option<Each> {
+    match sign {
+        '@' | '*' => Some(Each::AmountAfter),
+        '/' => Some(Each::AmountBefore),
+        _ => None,
+    }
+}
+
+/// A sign of the Unicode category for currencies, except the peso sign.
+pub(super) fn is_other_money_sign(sign: char) -> bool {
+    matches!(
+        sign,
+        '$' | '\u{A2}'..='\u{A5}'
+            | '\u{58F}'
+            | '\u{60B}'
+            | '\u{7FE}'..='\u{7FF}'
+            | '\u{9F2}'..='\u{9F3}'
+            | '\u{9FB}'
+            | '\u{AF1}'
+            | '\u{BF9}'
+            | '\u{E3F}'
+            | '\u{17DB}'
+            | '\u{20A0}'..='\u{20B0}'
+            | '\u{20B2}'..='\u{20CF}'
+            | '\u{A838}'
+            | '\u{FDFC}'
+            | '\u{FE69}'
+            | '\u{FFE0}'..='\u{FFE1}'
+            | '\u{FFE5}'..='\u{FFE6}'
+            | '\u{11FDD}'..='\u{11FE0}'
+            | '\u{1E2FF}'
+            | '\u{1ECB0}'
+    )
+}
+
+pub(super) fn is_other_money(key: &str) -> bool {
+    matches!(
+        key,
+        "dolyar"
+            | "dolyares"
+            | "dollar"
+            | "dollars"
+            | "usd"
+            | "euro"
+            | "euros"
+            | "yen"
+            | "yuan"
+            | "won"
+            | "baht"
+            | "rupee"
+            | "rupees"
+            | "pound"
+            | "pounds"
+            | "riyal"
+            | "riyals"
+            | "dirham"
+            | "dirhams"
+            | "ringgit"
+            | "dong"
+    )
+}
+
+/// The codes of ISO 4217 without the peso.
+const CODES: [&str; 7] = [
+    "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BOV BRL BSD BTN BWP BYN BZD",
+    "CAD CDF CHE CHF CHW CLF CLP CNY COP COU CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP",
+    "GEL GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW",
+    "KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MXV MYR MZN NAD",
+    "NGN NIO NOK NPR NZD OMR PAB PEN PGK PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL",
+    "SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD USN UYI UYU UYW UZS VED VES",
+    "VND VUV WST XAF XAG XAU XBA XBB XBC XBD XCD XCG XDR XOF XPD XPF XPT XSU XTS XUA XXX YER ZAR ZMW ZWG ZWL",
+];
+
+/// A code in capitals. In small letters it is a code only when it touches a number, and then no number is read.
+pub(super) fn is_other_money_code(typed: &str) -> bool {
+    typed.len() == 3 && CODES.iter().any(|line| line.split(' ').any(|code| code == typed))
+}
+
+/// A word that makes another amount of the number: a part of the money, more of it, or less.
+pub(super) fn changes_the_number(key: &str) -> bool {
+    matches!(
+        key,
+        "centavo" | "centavos" | "sentimo" | "sentimos" | "cent" | "cents" | "grand" | "k" | "m" | "minus" | "less"
+    )
+}
+
+/// The families of "bayad", "pay", "utang", "owe", "singil" and "collect".
+pub(super) fn is_about_paying(key: &str) -> bool {
+    const PARTS: [&str; 8] = ["bayad", "bayar", "nayar", "utang", "ingil", "collect", "olekt", "paid"];
+    // An umbrella, calm, thin, and two places for money.
+    const OTHERS: [&str; 5] = ["payong", "payapa", "payat", "paymaya", "paypal"];
+    let is_pay = (key.starts_with("pay") && !OTHERS.contains(&key))
+        || matches!(key, "repay" | "prepay" | "overpay" | "underpay" | "iou");
+    is_pay || key.starts_with("owe") || key.starts_with("owing") || PARTS.iter().any(|part| key.contains(part))
+}
+
+/// A word that takes back what was said. "Ay" and the words for "no" need more than the word.
+pub(super) fn is_correcting(key: &str) -> bool {
+    matches!(
+        key,
+        "mali" | "nagkamali" | "pala" | "mean" | "meant" | "este" | "correction" | "wrong" | "oops" | "scratch"
+    )
+}
+
+pub(super) fn is_no(key: &str) -> bool {
+    matches!(key, "hindi" | "di" | "no" | "not")
+}
+
+/// An order to the app.
+pub(super) fn is_order(key: &str) -> bool {
+    key.contains("save")
+        || matches!(
+            key,
+            "close"
+                | "i-close"
+                | "iclose"
+                | "isara"
+                | "i-sara"
+                | "pakisara"
+                | "record"
+                | "i-record"
+                | "irecord"
+                | "itala"
+        )
+}
+
+/// Whether a point after this word can belong to the word, as in "Mr. Cruz" and "Sto. Niño".
+///
+/// Decided: every short word with a capital counts, because titles and initials have no end. The price is a question
+/// when a sentence ends with a short name.
+pub(super) fn takes_a_point(typed: &str) -> bool {
+    const SHORT: [&str; 17] = [
+        "mr", "mrs", "ms", "dr", "gng", "g", "bb", "jr", "sr", "st", "sta", "sto", "no", "blk", "brgy", "co", "inc",
+    ];
+    let has_a_capital = typed.chars().next().is_some_and(char::is_uppercase);
+    (has_a_capital && typed.chars().take(5).count() <= 4) || SHORT.contains(&typed.to_lowercase().as_str())
+}
+
+/// "Fifties" and "thousands": more than one of a number, and nobody says how many.
+pub(super) fn is_plural_of_a_number(key: &str) -> bool {
+    let one = [
+        key.strip_suffix("ies").map(|start| format!("{start}y")),
+        key.strip_suffix("es").map(str::to_string),
+        key.strip_suffix('s').map(str::to_string),
+    ];
+    // A dose is no twelve.
+    key != "doses"
+        && !is_money_word(key)
+        && one
+            .into_iter()
+            .flatten()
+            .any(|one| one.len() > 2 && !one.ends_with('s') && number_words(&one).is_some())
+}

@@ -9,7 +9,7 @@
       "kind": "plain",
       "shop": "carinderia",
       "morning": "2700",
-      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150.",
+      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid me 150.",
       "answer": {
         "action": "day.close",
         "lines": [
@@ -81,7 +81,7 @@
       "kind": "plain",
       "shop": "carwash",
       "morning": "1000",
-      "sentence": "Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid 150.",
+      "sentence": "Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid me 150.",
       "answer": {
         "action": "day.close",
         "lines": [
@@ -626,15 +626,15 @@
       "kind": "words",
       "shop": "carinderia",
       "morning": null,
-      "sentence": "Bayad sa tubig, limandaan at dalawampu, galing sa bangko.",
+      "sentence": "Tubig, limandaan at dalawampu, galing sa bangko.",
       "answer": {
         "action": "cost.save",
         "lines": [
-          {"number": "n1", "goes_to": "cost_total", "what": ["w3"], "account": "a3", "place": "m4"}
+          {"number": "n1", "goes_to": "cost_total", "what": ["w1"], "account": "a3", "place": "m4"}
         ]
       },
       "blanks": [
-        {"goes_to": "cost_total", "amount": "520", "what": "tubig", "account": "Operating Expenses", "place": "bank"}
+        {"goes_to": "cost_total", "amount": "520", "what": "Tubig", "account": "Operating Expenses", "place": "bank"}
       ],
       "asks": [],
       "not_money": [],
