@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import { ChipsBlank, PickBlank, TextBlank } from '@/components/act/Blank';
 import { BIG_BUTTON } from '@/components/act/QuestionCard';
@@ -98,6 +99,7 @@ function AddCost({ ask, ...newest }: TodayValues & { ask: () => Promise<PageAnsw
             who_got_it: people.map(({ id }) => id),
         }),
     });
+    useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
     const { blanks, says } = card.view;
 
     if (says?.kind === 'saved') {

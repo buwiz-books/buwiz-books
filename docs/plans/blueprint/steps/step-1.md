@@ -414,8 +414,8 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and two routes. |
 | src/models/workspace.rs, src/http/middleware/workspace.rs, src/http/middleware/handle_inertia_requests.rs, src/http/handlers/workspaces.rs | exists | is_practice, also in the three column lists that build a Workspace (src/http/middleware/workspace.rs:30, src/http/handlers/workspaces.rs:187, 710). It is written only when the business is made. |
 | tests/rbac_and_last_owner.rs | exists | is_practice in the column list that builds a Workspace (lines 27-28). |
-| src/webhooks/mod.rs, src/http/handlers/invitations.rs | exists | A practice business can not make a key or an address for another program, and nobody is invited to it. The rule is `Workspace::assert_may_send`. |
-| resources/js/pages/Workspaces/Settings.tsx | exists | In a practice business the sentence stands in place of the button for an invitation. |
+| src/webhooks/mod.rs, src/http/handlers/ai_connections.rs, src/http/handlers/invitations.rs | exists | A practice business can not make a key or an address for another program or an AI provider, and nobody is invited to it. The rule is `Workspace::assert_may_send`. |
+| resources/js/pages/Workspaces/Settings.tsx, resources/js/components/settings/AiSettingsTab.tsx | exists | In a practice business the sentence stands in place of the button for an invitation and for an AI connection. |
 | resources/js/pages/Workspaces/Create.tsx | exists | One tick: "Only for practice. Nothing goes out." |
 | resources/js/layouts/AppLayout.tsx, resources/js/layouts/SimpleLayout.tsx | exists, made in 2 | One line: "Practice. Nothing goes out." |
 | resources/js/pages/Transactions/Show.tsx | exists | The line from 3 gets the button Undo. |
@@ -431,7 +431,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 **Migration.** `ALTER TABLE workspaces ADD COLUMN is_practice BOOLEAN NOT NULL DEFAULT FALSE`. Every business of today stays a real one.
 
-**What "Nothing goes out" covers.** Connections to other programs, keys and invitations. The mails for the sign-in of a person belong to the person and not to a business.
+"Nothing goes out" covers what a person can connect or send from inside the business: keys, connections to other programs (AI providers too) and invitations. The server's own services (its AI models, its sign-in mails) are not part of it.
 
 **Routes.** GET /w/{slug}/today, which gives the day, the shops with their places and the people to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
 
@@ -457,7 +457,7 @@ What a card does when something around it changes. Each row has its test in `act
 |---|---|---|
 | A shop is on the saved card, and the person goes on | Carries the ID of that shop, also after "saved before, with other values". A correction changes the shop and makes no second one. | the typed numbers stay after "other values", with a new key |
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
-| The page opens, also from the history of the browser, or is seen again | A page of cards does not trust what the history gives back: it asks its own address with a plain request for JSON for everything that it shows. Today: the day, the shops, their places and the people, also before the next card. Shops: the shops and the people. A failure, also without a session, keeps what is there. A card that is locked or has something typed on it is not replaced. An untouched shop card becomes the newest of its shop, or the first shop when there was none. | kept |
+| The page opens, also from the history of the browser, or is seen again | A page of cards does not trust what the history gives back: it asks its own address with a plain request for JSON for everything that it shows. Today: the day, the shops, their places and the people, also before the next card. Shops: the shops and the people. A failure, also without a session, keeps what is there. A card that is locked or has something typed on it is not replaced. An untouched card is always the card that a fresh page would show, and is made again from what arrives. A cost: with two shops "Which shop?" has nothing picked, and the only shop is picked with its drawer. A shop: the newest of its shop, or the first shop when there was none. | kept |
 | The business has a new day | A day that nobody touched becomes the new one when the card catches up (the next row). A day that the person picked stays. | kept |
 | The card catches up with the business | At two moments only: when it starts (an empty card, the next card, a card brought back that is not locked), which lasts until the first change or press, and when the person changes a blank. Never right after an answer, and never while a question or a refusal is on the card: the answer to a press is shown on exactly the card that was sent. | as on the card |
 | The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
@@ -500,7 +500,7 @@ What a card does when something around it changes. Each row has its test in `act
 - `act_page::an_open_page_gets_the_day_the_shops_and_the_people`.
 - `act_page::the_page_opens_for_a_person_who_may_book`: a bookkeeper and a viewer see no Save.
 - `act_page::only_open_places_of_this_business_are_offered`.
-- `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `nobody_is_invited_to_a_practice_business`: 422 and no mail. `practice_stays_practice`: the settings can not change it.
+- `practice_business::no_key_and_no_address_for_other_programs`: 422 and 0 rows. `no_ai_connection_in_a_practice_business`: 422, for a new one and for a change. `nobody_is_invited_to_a_practice_business`: 422 and no mail. `practice_stays_practice`: the settings can not change it.
 
 **Done when**
 

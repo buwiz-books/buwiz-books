@@ -30,6 +30,9 @@ vi.mock('@inertiajs/react', () => ({
     useForm: (data: object) => ({ data, setData: vi.fn(), errors: {}, processing: false }),
 }));
 vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/settings/AiSettingsTab', () => ({
+    AiSettingsTab: ({ noNewConnection }: { noNewConnection?: ReactNode }) => noNewConnection || 'Add connection',
+}));
 vi.mock('@/components/ui/Toast', () => ({ useToast: () => ({ showToast }) }));
 vi.mock('@/components/ui/Modal', () => ({
     Modal: ({ open, children, footer }: { open: boolean; children: ReactNode; footer?: ReactNode }) =>
@@ -136,6 +139,14 @@ it.each(actions)("%s: shows the server's reason, or only this when there is none
     expect(await shown()).toBe(general);
     fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     expect(await shown()).toBe(general);
+});
+
+it.each([true, false])('a practice business says why no AI connection can be added: %s', (isPractice) => {
+    business.is_practice = isPractice;
+    const text = mount(<WorkspaceSettings initialTab="ai" countryCodes={[]} />).text();
+    business.is_practice = false;
+    expect(text.includes('Nothing goes out, so no AI connection can be added.')).toBe(isPractice);
+    expect(text.includes('Add connection')).toBe(!isPractice);
 });
 
 it.each([true, false])('a practice business says why nobody can be invited: %s', (isPractice) => {

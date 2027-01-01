@@ -148,6 +148,8 @@ pub struct WorkspaceMember {
 pub enum GoesOut {
     /// A key or an address for another program.
     Connection,
+    /// A key for an AI provider, or the address of one.
+    AiConnection,
     Invitation,
 }
 
@@ -163,6 +165,10 @@ impl Workspace {
             (Some(true), GoesOut::Connection) => {
                 laravel::abort!(422, "This business is only for practice. Nothing goes out.")
             }
+            (Some(true), GoesOut::AiConnection) => laravel::abort!(
+                422,
+                "This business is only for practice. Nothing goes out, so no AI connection can be added."
+            ),
             (Some(true), GoesOut::Invitation) => laravel::abort!(
                 422,
                 "This business is only for practice. Nothing goes out, so nobody can be invited."

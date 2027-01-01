@@ -106,6 +106,14 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
+it('says why no connection can be added, in place of the button', async () => {
+    const adds = () => [...document.querySelectorAll('button')].some((b) => b.textContent?.includes('Add connection'));
+    expect(adds()).toBe(true);
+    await act(async () => root.render(<AiSettingsTab slug="demo" noNewConnection="Only for practice." />));
+    expect(adds()).toBe(false);
+    expect(document.body.textContent).toContain('Only for practice.');
+});
+
 describe('A model whose provider cannot do the work', () => {
     it('is not offered for that work', () => {
         expect(offered('Add a Text model')).toEqual(['writer', 'older']);

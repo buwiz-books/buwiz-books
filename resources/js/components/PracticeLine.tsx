@@ -16,3 +16,13 @@ export function PracticeLine() {
         </p>
     );
 }
+
+/** Stands in place of a button that a practice business does not have, and says why. */
+export function PracticeNote({ words }: { words: string }) {
+    const { locale } = useTexts();
+    return (
+        <p lang={locale} className="text-sm font-medium text-slate-700 dark:text-slate-300">
+            {words}
+        </p>
+    );
+}

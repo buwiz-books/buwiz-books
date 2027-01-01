@@ -78,10 +78,9 @@ function useNewestShop({ act }: Card, shops: LoadedShop[]) {
     useEffect(() => {
         const had = before.current;
         before.current = shops;
-        if (!act.isUntouched) return;
         const same = ({ shop }: LoadedShop) => shop === act.view.blanks.shop;
         const now = act.view.blanks.shop || had.length > 0 ? shops.find(same) : shops.at(0);
-        if (now && now.updated_at !== had.find(same)?.updated_at) act.load(fillingOf(now));
+        if (now) act.renew(fillingOf(now));
     }, [shops]);
 }
 

@@ -503,9 +503,10 @@ describe('what the page has now', () => {
 
     it('a card that nobody touched follows the day, until a press', async () => {
         const act = open({ blanks: { ...EMPTY, day: MONDAY } });
-        act.follow({ follows: { day: TUESDAY } });
+        act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
         expect(act.view.blanks.day).toBe(TUESDAY);
-        await press(act, READY, READY);
+        await press(act, READY);
+        act.renew({ blanks: { ...EMPTY, day: MONDAY }, filledFrom: '' });
         act.follow({ follows: { day: MONDAY } });
         expect(act.view.blanks.day).toBe(TUESDAY);
     });

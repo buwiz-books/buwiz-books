@@ -22,6 +22,7 @@ import {
     Users,
     Webhook,
 } from 'lucide-react';
+import { PracticeNote } from '@/components/PracticeLine';
 import { EndingTokensAndWebhooks, accessThatEnds, endsAnything, hasEnded } from '@/components/settings/AccessThatEnds';
 import { AiSettingsTab } from '@/components/settings/AiSettingsTab';
 import { ConfirmModal } from '@/components/shared/ConfirmModal';
@@ -120,7 +121,7 @@ export default function WorkspaceSettings({
 }: WorkspaceSettingsProps) {
     const { auth, workspace } = usePage<SharedProps>().props;
     const { showToast } = useToast();
-    const { t, locale } = useTexts();
+    const { t } = useTexts();
     const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
 
     const [inviteModalOpen, setInviteModalOpen] = useState(false);
@@ -891,11 +892,11 @@ export default function WorkspaceSettings({
                                     </p>
                                 </div>
                                 {canManage && workspace?.is_practice && (
-                                    <p lang={locale} className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                                        {t(
+                                    <PracticeNote
+                                        words={t(
                                             'This business is only for practice. Nothing goes out, so nobody can be invited.',
                                         )}
-                                    </p>
+                                    />
                                 )}
                                 {canManage && !workspace?.is_practice && auth.user?.email_verified && (
                                     <button
@@ -1471,7 +1472,20 @@ export default function WorkspaceSettings({
                     </section>
                 )}
 
-                {activeTab === 'ai' && canManage && slug && <AiSettingsTab slug={slug} />}
+                {activeTab === 'ai' && canManage && slug && (
+                    <AiSettingsTab
+                        slug={slug}
+                        noNewConnection={
+                            workspace?.is_practice && (
+                                <PracticeNote
+                                    words={t(
+                                        'This business is only for practice. Nothing goes out, so no AI connection can be added.',
+                                    )}
+                                />
+                            )
+                        }
+                    />
+                )}
 
                 {activeTab === 'tokens' && canManage && (
                     <section className="space-y-4">

@@ -135,9 +135,18 @@ export class Act {
     follow(offered: Offered) {
         this.offered = offered;
         const { blanks, says } = this.view;
-        if (!this.isStarting || says) return;
+        // An untouched card is made again with `renew`.
+        if (!this.isStarting || says || this.isUntouched) return;
         const now = asOffered(blanks, offered, this.picked);
         if (Object.keys(now).some((name) => now[name] !== blanks[name])) this.refill({ blanks: now });
+    }
+
+    /** An untouched card is always the card that a fresh page would show. Every other card stays. */
+    renew({ blanks, filledFrom }: Filling) {
+        const now = this.view.blanks;
+        const isSame =
+            filledFrom === this.filledFrom && Object.keys(blanks).every((name) => blanks[name] === now[name]);
+        if (this.isUntouched && !isSame) this.replace({ blanks, filledFrom });
     }
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */

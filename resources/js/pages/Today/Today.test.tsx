@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { UndoButton } from '@/components/act/SavedCard';
 import { LOOK_AFTER_MS } from '@/lib/act';
@@ -184,6 +184,44 @@ it('a page from the history of the browser shows the shop that was set up after 
     expect(sent.at(-1)?.blanks).toMatchObject({ shop: 'shop-1', paid_from: 'drawer' });
 });
 
+describe('a cost card when the shops are others now', () => {
+    const places = [{ id: 'drawer-2', name: 'Drawer The Carwash' }];
+    const two = [...TODAY.shops, { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', places }];
+
+    async function seenAgain(shops: typeof two) {
+        dayOfTheBusiness = dayIs('2027-01-18', shops);
+        becomesVisible();
+        await vi.advanceTimersByTimeAsync(0);
+    }
+
+    it('an untouched card is the one that a fresh page would show', async () => {
+        const mounted = mount(<TodayShow {...TODAY} />);
+        expect(mounted.text()).not.toContain('Which shop?');
+        await seenAgain(two);
+        expect(mounted.text()).toContain('Which shop?');
+        expect(mounted.text()).not.toContain('Paid from');
+        await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'shop', why: 'Choose a shop.' }] });
+        expect(sent.at(-1)).toMatchObject({ save: false, blanks: { shop: '', paid_from: '' } });
+        expect(mounted.text()).toContain('Choose a shop.');
+    });
+
+    it('the only shop that is left is picked with its drawer', async () => {
+        const mounted = mount(<TodayShow {...TODAY} shops={two} />);
+        await seenAgain(TODAY.shops);
+        expect(mounted.text()).not.toContain('Which shop?');
+        await save(mounted, READY);
+        expect(sent.at(-1)?.blanks).toMatchObject({ shop: 'shop-1', paid_from: 'drawer' });
+    });
+
+    it('a card with something typed on it keeps its shop', async () => {
+        const mounted = mount(<TodayShow {...TODAY} />);
+        mounted.change('amount', '90');
+        await seenAgain(two);
+        await look(READY);
+        expect(sent.at(-1)?.blanks).toMatchObject({ amount: '90', shop: 'shop-1', paid_from: 'drawer' });
+    });
+});
+
 it('the page of the shops asks when it opens, and shows the shop that was saved after it', async () => {
     loadsNext(CARWASH);
     const mounted = mount(shopPage());
@@ -192,12 +230,12 @@ it('the page of the shops asks when it opens, and shows the shop that was saved 
     expect(valueOf(mounted, 'name')).toBe('Carwsh');
 
     // The same shop, saved again somewhere else.
-    await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
     const now = { ...CARWASH, name: 'Carwash', updated_at: '2027-01-18T12:05:00Z' };
     loadsNext({ ...CARWASH, shop: 'shop-0', name: 'Another' }, now);
     becomesVisible();
     await vi.advanceTimersByTimeAsync(0);
     expect(valueOf(mounted, 'name')).toBe('Carwash');
+    mounted.change('closes_at', '21:00');
     await look({ ...READY, shop_now: { updated_at: now.updated_at } });
     expect(sent.at(-1)?.blanks).toMatchObject({ shop: 'shop-1', name: 'Carwash' });
 });

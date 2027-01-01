@@ -223,7 +223,13 @@ function modelFormFrom(model: AiModelItem): ModelForm {
     };
 }
 
-export function AiSettingsTab({ slug }: { slug: string }) {
+interface AiSettingsTabProps {
+    slug: string;
+    /** Says why no connection can be added, in place of the button. */
+    noNewConnection?: ReactNode;
+}
+
+export function AiSettingsTab({ slug, noNewConnection }: AiSettingsTabProps) {
     const { showToast } = useToast();
     const [settings, setSettings] = useState<AiSettingsPayload | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -474,17 +480,19 @@ export function AiSettingsTab({ slug }: { slug: string }) {
                 title="Provider connections"
                 description="Anthropic, OpenAI, Google Gemini, or any server that speaks the OpenAI API."
                 action={
-                    <button
-                        type="button"
-                        className={PRIMARY}
-                        onClick={() => {
-                            setFormError(null);
-                            setEditingConnection(null);
-                            setConnectionForm(EMPTY_CONNECTION);
-                        }}
-                    >
-                        <Plus className="h-3.5 w-3.5" /> Add connection
-                    </button>
+                    noNewConnection || (
+                        <button
+                            type="button"
+                            className={PRIMARY}
+                            onClick={() => {
+                                setFormError(null);
+                                setEditingConnection(null);
+                                setConnectionForm(EMPTY_CONNECTION);
+                            }}
+                        >
+                            <Plus className="h-3.5 w-3.5" /> Add connection
+                        </button>
+                    )
                 }
             >
                 {settings.connections.length === 0 ? (
