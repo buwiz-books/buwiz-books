@@ -106,11 +106,13 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-it('says why no connection can be added, in place of the button', async () => {
+it('says why no connection can be added, in place of the button and of the words about keys', async () => {
     const adds = () => [...document.querySelectorAll('button')].some((b) => b.textContent?.includes('Add connection'));
     expect(adds()).toBe(true);
+    expect(document.body.textContent).toContain('Connect your own provider keys');
     await act(async () => root.render(<AiSettingsTab slug="demo" noNewConnection="Only for practice." />));
     expect(adds()).toBe(false);
+    expect(document.body.textContent).not.toContain('Connect your own provider keys');
     expect(document.body.textContent).toContain('Only for practice.');
 });
 

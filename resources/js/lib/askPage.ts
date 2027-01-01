@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePage } from '@inertiajs/react';
+import { getPersonHeader } from '@/lib/csrf';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 export const PAGE_WAIT_MS = 5_000;
@@ -16,10 +17,10 @@ export type PageAnswer<Values = Record<string, unknown>> =
  * Decided: it is a plain request, because a visit to a page without a session would leave the card. The price is that
  * the values stay the old ones until the server answers.
  */
-export async function askPage(url: string): Promise<PageAnswer> {
+export async function askPage(url: string, userId: string | undefined): Promise<PageAnswer> {
     try {
         const response = await fetch(url, {
-            headers: { Accept: 'application/json' },
+            headers: { Accept: 'application/json', ...getPersonHeader(userId) },
             // The browser would show a kept answer as the page.
             cache: 'no-store',
             redirect: 'error',
@@ -57,23 +58,28 @@ export function useNewest<Values extends object>(
     given: Values,
     isWhole: (values: Partial<Values>) => boolean,
 ) {
-    const { workspace } = usePage<SharedProps>().props;
+    const { auth, workspace } = usePage<SharedProps>().props;
+    const [userId] = useState(auth.user?.id);
     const [newest, setNewest] = useState(given);
     const asked = useRef(0);
     const shown = useRef(0);
+    /** The newest request has no answer yet. */
+    const isAsking = useRef(false);
     const isOpen = useRef(false);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
     const ask = async (): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
-        const answer = await askPage(workspacePath(workspace?.slug ?? '', path));
+        isAsking.current = true;
+        const answer = await askPage(workspacePath(workspace?.slug ?? '', path), userId);
+        if (mine === asked.current) isAsking.current = false;
         const { day_ends_in: dayEndsIn, ...rest } = answer.kind === 'values' ? answer.values : {};
         const hasDay = typeof dayEndsIn === 'number' && isWhole(rest as Partial<Values>);
         // An answer that was overtaken by a later one is older than what the page shows.
         if (mine > shown.current) {
             clearTimeout(timer.current);
             const wait = hasDay ? dayEndsIn * 1_000 + AFTER_THE_DAY_MS : DAY_AGAIN_MS;
-            if (isOpen.current) timer.current = setTimeout(ask, wait);
+            if (isOpen.current) timer.current = setTimeout(askByItself, wait);
             if (hasDay) {
                 shown.current = mine;
                 setNewest(rest as Values);
@@ -83,20 +89,24 @@ export function useNewest<Values extends object>(
         return answer.kind === 'signed_out' ? answer : { kind: 'none' };
     };
 
+    /** Not for a button: its person waits for an answer of its own. */
+    const askByItself = () => {
+        if (!isAsking.current) void ask();
+    };
+
     useEffect(() => {
         isOpen.current = true;
         void ask();
-        const askOnFocus = () => void ask();
         const askWhenSeen = () => {
-            if (document.visibilityState === 'visible') void ask();
+            if (document.visibilityState === 'visible') askByItself();
         };
         document.addEventListener('visibilitychange', askWhenSeen);
-        window.addEventListener('focus', askOnFocus);
+        window.addEventListener('focus', askByItself);
         return () => {
             isOpen.current = false;
             clearTimeout(timer.current);
             document.removeEventListener('visibilitychange', askWhenSeen);
-            window.removeEventListener('focus', askOnFocus);
+            window.removeEventListener('focus', askByItself);
         };
     }, []);
 

@@ -16,8 +16,8 @@ use crate::http::handlers::{
     two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
-    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_quickbooks_migration,
-    require_verified_email, resolve_workspace,
+    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_person_of_page,
+    require_quickbooks_migration, require_verified_email, resolve_workspace,
 };
 
 /// Outside the web group, because a phone asks for it without cookies, and each such request would start a session.
@@ -149,15 +149,25 @@ pub fn routes(route: &mut Router) {
         .prefix("/w/{slug}")
         .middleware(normalize_machine_action_json)
         .middleware(Authenticate)
+        .middleware(require_person_of_page)
+        .middleware(resolve_workspace)
+        .middleware(enforce_json_content_contract)
+        .group(|route| {
+            route.post("/act", acts::store);
+            route.get("/today", today::show);
+            route.get("/shop", shops::show);
+        });
+
+    route
+        .prefix("/w/{slug}")
+        .middleware(normalize_machine_action_json)
+        .middleware(Authenticate)
         .middleware(resolve_workspace)
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/", workspaces::show);
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
-            route.post("/act", acts::store);
-            route.get("/today", today::show);
-            route.get("/shop", shops::show);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

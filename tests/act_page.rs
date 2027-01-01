@@ -87,6 +87,7 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
         let day = app
             .get(url)
             .acting_as(&jen.owner)
+            .header("X-Books-Person", jen.owner.id.to_string())
             .header("Accept", "application/json")
             .await;
         day.assert_status(200);
@@ -108,9 +109,50 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
     app.get(url).header(json.0, json.1).await.assert_status(401);
     app.get(url)
         .acting_as(&stranger)
+        .header("X-Books-Person", stranger.id.to_string())
         .header(json.0, json.1)
         .await
         .assert_status(403);
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_card_is_saved_only_by_the_person_it_was_made_for(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
+    let ana = jen.member("accountant").await?;
+    let stranger = person("stranger@example.com").await?;
+    let look = jen.seen("cost.save", "ice-key-1", jen.ice(shop_id).await?).await;
+    let save = with(look.clone(), json!({ "save": true }));
+    let look = with(look, json!({ "save": false }));
+    let setup = jen.setup().await?;
+    let of_jen = Some(jen.owner.id.to_string());
+    for (session, page_of) in [(&ana, of_jen.clone()), (&ana, None), (&stranger, of_jen)] {
+        for body in [&look, &save] {
+            let mut knock = app.post("/w/carinderia/act").acting_as(session).json(body.clone());
+            if let Some(id) = &page_of {
+                knock = knock.header("X-Books-Person", id);
+            }
+            let refused = knock.await;
+            refused.assert_status(401);
+            assert!(refused.json().get("answer").is_none(), "{}", refused.text());
+        }
+        for page in ["today", "shop"] {
+            let mut ask = app
+                .get(format!("/w/carinderia/{page}"))
+                .acting_as(session)
+                .header("Accept", "application/json");
+            if let Some(id) = &page_of {
+                ask = ask.header("X-Books-Person", id);
+            }
+            let refused = ask.await;
+            refused.assert_status(401);
+            assert!(refused.json().get("shops").is_none(), "{}", refused.text());
+        }
+    }
+    assert_eq!((jen.rows().await?, jen.setup().await?), (NOTHING, setup));
+
+    assert_eq!(jen.knock(&jen.owner, save).await.json()["answer"], "done");
+    assert_eq!(jen.rows().await?, ONE_COST);
     Ok(())
 }
 
@@ -138,7 +180,12 @@ async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Applicatio
     let page = jen.card_page(&jen.owner, "shop").await?;
     let url = "/w/carinderia/shop";
     let json = ("Accept", "application/json");
-    let now = app.get(url).acting_as(&jen.owner).header(json.0, json.1).await;
+    let now = app
+        .get(url)
+        .acting_as(&jen.owner)
+        .header("X-Books-Person", jen.owner.id.to_string())
+        .header(json.0, json.1)
+        .await;
     now.assert_status(200);
     assert_eq!(
         now.json(),
@@ -150,6 +197,7 @@ async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Applicatio
     app.get(url).header(json.0, json.1).await.assert_status(401);
     app.get(url)
         .acting_as(&stranger)
+        .header("X-Books-Person", stranger.id.to_string())
         .header(json.0, json.1)
         .await
         .assert_status(403);

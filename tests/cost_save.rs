@@ -507,6 +507,7 @@ async fn a_broken_body_is_not_an_answer(app: Application) -> laravel::Result<()>
         .app
         .post("/w/carinderia/act")
         .acting_as(&jen.owner)
+        .header("X-Books-Person", jen.owner.id.to_string())
         .header("content-type", "application/json")
         .body(r#"{"action": "cost.save""#)
         .await;

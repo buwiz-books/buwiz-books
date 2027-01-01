@@ -459,20 +459,22 @@ export function AiSettingsTab({ slug, noNewConnection }: AiSettingsTabProps) {
 
     return (
         <section className="space-y-4">
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
-                <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
-                    <Sparkles className="h-3.5 w-3.5 text-[#2a9d8f]" /> AI is optional and only ever suggests.
-                </p>
-                <p className="mt-1">
-                    Connect your own provider keys, pick the models you trust for each job, and AI features turn on once
-                    a default model is set. People still review and post every entry. Keys are encrypted and never shown
-                    again.
-                </p>
-                <p className="mt-1 font-medium text-slate-700 dark:text-slate-200">
-                    When AI runs, the data for that job is sent to the provider you choose here, including statement
-                    images and transaction descriptions. That provider&apos;s data terms apply.
-                </p>
-            </div>
+            {!noNewConnection && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+                    <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                        <Sparkles className="h-3.5 w-3.5 text-[#2a9d8f]" /> AI is optional and only ever suggests.
+                    </p>
+                    <p className="mt-1">
+                        Connect your own provider keys, pick the models you trust for each job, and AI features turn on
+                        once a default model is set. People still review and post every entry. Keys are encrypted and
+                        never shown again.
+                    </p>
+                    <p className="mt-1 font-medium text-slate-700 dark:text-slate-200">
+                        When AI runs, the data for that job is sent to the provider you choose here, including statement
+                        images and transaction descriptions. That provider&apos;s data terms apply.
+                    </p>
+                </div>
+            )}
 
             <SwitchesCard switches={settings.switches} flipping={flipping} onFlip={flipSwitch} />
 

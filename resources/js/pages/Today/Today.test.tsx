@@ -11,6 +11,7 @@ import TodayShop, { type LoadedShop } from './Shop';
 import TodayShow, { type TodayShowProps } from './Show';
 
 const page = vi.hoisted(() => ({
+    userId: '1',
     reload: vi.fn<() => void>(),
     post: vi.fn<(url: string, data: undefined, options: { onFinish: () => void }) => void>(),
     listeners: new Map<string, (event: { detail: object }) => void>(),
@@ -32,7 +33,7 @@ vi.mock('@inertiajs/react', () => ({
     },
     usePage: () => ({
         url: '/w/carinderia/today',
-        props: { auth: { user: { id: '1' } }, workspace: { slug: 'carinderia', functional_currency: 'PHP' } },
+        props: { auth: { user: { id: page.userId } }, workspace: { slug: 'carinderia', functional_currency: 'PHP' } },
     }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
@@ -49,6 +50,8 @@ const READY = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
 const RECEIPT = { id: 'receipt-1', records: [{ type: 'shop', id: 'shop-1' }], created_at: SAVED_AT };
 
 let sent: Sent[];
+/** The person of each request, to the door and to the address of the page. */
+let sentFor: Array<[url: string, person: string | null]>;
 let replies: Array<object | 'lost' | 'signed out' | Promise<object>>;
 let becomesVisible: () => void;
 let getsFocus: () => void;
@@ -60,6 +63,8 @@ let shopsOfTheBusiness: () => Response | Promise<Response>;
 beforeEach(() => {
     vi.useFakeTimers();
     sent = [];
+    sentFor = [];
+    page.userId = '1';
     replies = [];
     phone = new Map();
     tab = new Map();
@@ -88,6 +93,7 @@ beforeEach(() => {
         removeEventListener: () => {},
     });
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        sentFor.push([url, new Headers(init.headers).get('X-Books-Person')]);
         if (url !== '/w/carinderia/act') {
             expect(init).toMatchObject({ headers: { Accept: 'application/json' }, redirect: 'error' });
             return url === '/w/carinderia/today' ? dayOfTheBusiness() : shopsOfTheBusiness();
@@ -170,6 +176,7 @@ const dayIs =
 
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
     dayOfTheBusiness = dayIs('2027-01-19');
     becomesVisible();
     await vi.advanceTimersByTimeAsync(0);
@@ -259,10 +266,54 @@ it('only the newest answer sets the timer', async () => {
 
 it('the page asks when its window gets the focus', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
     dayOfTheBusiness = dayIs('2027-01-19');
     getsFocus();
     await vi.advanceTimersByTimeAsync(0);
     expect(valueOf(mounted, 'day')).toBe('2027-01-19');
+});
+
+it('a page that becomes visible and gets the focus asks once, and again after the answer', async () => {
+    mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = onItsWay<Response>();
+    const ask = vi.fn(() => first.request);
+    dayOfTheBusiness = ask;
+    becomesVisible();
+    getsFocus();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await first.answer(dayIs('2027-01-18')());
+    getsFocus();
+    expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it('every request names the person that the page was made for, also when somebody else is signed in by now', async () => {
+    const cost = mount(<TodayShow {...TODAY} />);
+    const shops = mount(shopPage());
+    replies.push(READY);
+    const undo = mount(<UndoButton receiptId="receipt-1" onUndone={() => {}} />);
+    await vi.advanceTimersByTimeAsync(0);
+    page.userId = '2';
+    cost.rerender(<TodayShow {...TODAY} />);
+    shops.rerender(shopPage());
+    undo.rerender(<UndoButton receiptId="receipt-1" onUndone={() => {}} />);
+
+    getsFocus();
+    cost.change('amount', '90');
+    await look(READY);
+    await save(cost, 'signed out');
+    expect(cost.text()).toContain(SIGNED_OUT);
+    replies.push('signed out');
+    await load(undo, 'Undo');
+    expect(undo.text()).toContain(SIGNED_OUT);
+    await vi.advanceTimersByTimeAsync(DAY_AGAIN_MS);
+
+    const asks = (url: string) => sentFor.filter(([to]) => to === url).length;
+    expect(asks('/w/carinderia/act')).toBe(4);
+    expect(asks('/w/carinderia/today')).toBeGreaterThan(1);
+    expect(asks('/w/carinderia/shop')).toBeGreaterThan(1);
+    expect(new Set(sentFor.map(([, person]) => person))).toEqual(new Set(['1']));
 });
 
 it('a page from the history of the browser asks for the day before the first press', async () => {
@@ -288,6 +339,7 @@ describe('a cost card when the shops are others now', () => {
     const two = [...TODAY.shops, { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', places }];
 
     async function seenAgain(shops: typeof two) {
+        await vi.advanceTimersByTimeAsync(0);
         dayOfTheBusiness = dayIs('2027-01-18', shops);
         becomesVisible();
         await vi.advanceTimersByTimeAsync(0);
@@ -341,6 +393,7 @@ it('the page of the shops asks when it opens, and shows the shop that was saved 
 
 it('what arrives does not replace a shop card that has something on it', async () => {
     const typed = mount(shopPage());
+    await vi.advanceTimersByTimeAsync(0);
     typed.change('name', 'Bakery');
     loadsNext(CARWASH);
     becomesVisible();
@@ -369,11 +422,12 @@ it('"New shop" stays when the shops arrive again', async () => {
 });
 
 it('an answer that was overtaken does not bring older values back', async () => {
+    const mounted = await savedIce();
     const older = onItsWay<Response>();
     dayOfTheBusiness = () => older.request;
-    const mounted = mount(<TodayShow {...TODAY} />);
-    dayOfTheBusiness = dayIs('2027-01-20');
     becomesVisible();
+    dayOfTheBusiness = dayIs('2027-01-20');
+    mounted.click('Add a cost');
     await vi.advanceTimersByTimeAsync(0);
     await older.answer(dayIs('2027-01-19')());
     expect(valueOf(mounted, 'day')).toBe('2027-01-20');

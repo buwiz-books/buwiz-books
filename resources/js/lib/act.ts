@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { isSignedOut } from '@/lib/askPage';
-import { getJsonHeaders } from '@/lib/csrf';
+import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
@@ -50,7 +50,7 @@ export interface ActOptions {
     filledFrom?: string;
     /** The name of this kind of card in the tab and on the phone. An action with a key of its own keeps nothing. */
     keepAs?: string;
-    /** The person of the page, whose Sign out ends the keeping. */
+    /** The person that the page was made for: only this person saves the card, and their Sign out ends the keeping. */
     userId?: string;
     /** The only key that the action takes: an Undo has the ID of its receipt. */
     ownKey?: string;
@@ -246,7 +246,7 @@ export class Act {
     private async send(why: 'look' | 'press') {
         const mine = ++this.newest;
         const seenHash = why === 'press' ? this.view.shown?.seen_hash : undefined;
-        const outcome = await knock(this.options.url, {
+        const outcome = await knock(this.options, {
             action: this.options.action,
             version: 1,
             repeat_key: this.key,
@@ -444,12 +444,12 @@ function isSaveOfTheCard({ how }: Saved): boolean {
 }
 
 /** Sends one knock. A failure of the server counts as no answer, because it does not say whether something was saved. */
-async function knock(url: string, body: object): Promise<Outcome> {
+async function knock({ url, userId }: ActOptions, body: object): Promise<Outcome> {
     let response: Response;
     try {
         response = await fetch(url, {
             method: 'POST',
-            headers: getJsonHeaders(),
+            headers: { ...getJsonHeaders(), ...getPersonHeader(userId) },
             body: JSON.stringify(body),
             signal: AbortSignal.timeout(WAIT_MS),
         });
@@ -497,12 +497,13 @@ export function useCard(action: string, { blanks, filledFrom }: Filling, offered
 }
 
 export function useUndo(receiptId: string): Card {
-    const { workspace } = usePage<SharedProps>().props;
+    const { auth, workspace } = usePage<SharedProps>().props;
     return useAct({
         url: workspacePath(workspace?.slug ?? '', '/act'),
         action: 'undo',
         blanks: { receipt: receiptId },
         ownKey: receiptId,
+        userId: auth.user?.id,
     });
 }
 

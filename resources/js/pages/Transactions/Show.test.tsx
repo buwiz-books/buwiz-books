@@ -18,7 +18,10 @@ vi.mock('@inertiajs/react', () => ({
     Link: ({ href, children }: { href: string; children: ReactNode }) => <a href={href}>{children}</a>,
     router: { put: page.put, post: page.post },
     usePage: () => ({
-        props: { workspace: { slug: 'acme', functional_currency: 'PHP', role: 'owner', timezone: 'Asia/Manila' } },
+        props: {
+            auth: { user: { id: '1' } },
+            workspace: { slug: 'acme', functional_currency: 'PHP', role: 'owner', timezone: 'Asia/Manila' },
+        },
     }),
 }));
 vi.mock('@/layouts/AppLayout', () => ({ AppLayout: ({ children }: { children: ReactNode }) => children }));
