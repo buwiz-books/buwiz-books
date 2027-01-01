@@ -183,7 +183,7 @@ impl Carinderia {
             id: self.cost,
             day: self.day,
             entry_day: None,
-            words: "Rice",
+            words: "Rice".into(),
             keeps: &[],
         }
     }

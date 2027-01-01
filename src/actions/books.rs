@@ -17,7 +17,7 @@ pub(crate) struct Record<'a> {
     /// The date of a new entry, when that is not `day`. Then `day` is its tax day.
     pub entry_day: Option<Date>,
     /// The description of its entries.
-    pub words: &'a str,
+    pub words: String,
     /// Accounts that a new entry may have although they are not active any more, besides the ones that the record had.
     pub keeps: &'a [Uuid],
 }
@@ -142,7 +142,7 @@ pub(crate) async fn show(
             let input = DoorEntryInput {
                 entry_date,
                 tax_day,
-                description: record.words.to_string(),
+                description: record.words.clone(),
                 replaces,
                 kept_accounts: kept_accounts.clone(),
                 lines: wanted,

@@ -18,6 +18,7 @@ use crate::accounting::{
     TransactionKind, UpdateDraftInput, UpdatePostedMetadataInput, parse_csv_strings, parse_csv_uuids,
     parse_optional_date, parse_optional_decimal as parse_query_decimal, parse_strict_decimal,
 };
+use crate::actions::evening::receipt_for_undo;
 use crate::http::handlers::ledger_batch::MAX_BATCH_TRANSACTIONS;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::http::json::{is_inertia, refused, saved, wants_inertia_or_html};
@@ -635,10 +636,7 @@ pub async fn show(
         let res = with_workspace_context(ws_id, Some(user.id as i64), current.role, async move |_ctx| {
             let journal = JournalService::get_journal(ws_id, id).await?;
             let saved_by_card = JournalService::is_door_entry(ws_id, id).await?;
-            let receipt_id: Option<Uuid> =
-                db::query!("SELECT receipt_id FROM entry_sources WHERE workspace_id = {ws_id} AND journal_id = {id}")
-                    .scalar()
-                    .await?;
+            let receipt_id = receipt_for_undo(ws_id, id).await?;
             let (accounts, parties, tax_codes, dimensions) = load_transaction_form_options(ws_id).await?;
             Ok((
                 journal,

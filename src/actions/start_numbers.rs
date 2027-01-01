@@ -540,13 +540,13 @@ pub(super) async fn assert_fits_the_first_day(
     }
 }
 
-fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
+fn record(shop_id: Uuid, first_day: Date, words: &str) -> Record<'static> {
     Record {
         kind: "start",
         id: shop_id,
         day: first_day,
         entry_day: None,
-        words,
+        words: words.into(),
         keeps: &[],
     }
 }

@@ -13,8 +13,8 @@ use super::books::{self, Part, PlannedLine, Record};
 use super::cost_save;
 use super::cost_words::{CostAccount, account_for};
 use super::day_close::{
-    Again, DayClose, DayPlan, DayRow, DebtDay, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, PaidLine, WhyIn,
-    as_it_was, day_record, debt_record, saved_again, words_of,
+    Again, DayClose, DayPlan, DayRow, DebtDay, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, OfTheDay, PaidLine,
+    WhyIn, as_it_was, day_record, debt_record, saved_again, words_of,
 };
 use super::day_show::{DayNumbers, EarlierCost, IS_CHANGING, SavedDebt, SavedEvening, own_drawer};
 use super::door::{Answer, Answers, Plan, Save, Work, Written, write_this_today};
@@ -522,7 +522,7 @@ async fn earlier_costs(
             new.person = Some(people.find(who)?);
         }
         if name_key(&new.what) != name_key(&old.what) {
-            new.account = account_for(workspace_id, &new.what, &saved.held().accounts).await?;
+            new.account = account_for(workspace_id, &new.what).await?;
         }
         let person = |cost: &EarlierCost| cost.person.as_ref().map(|person| person.id);
         if new.what != old.what || new.amount != old.amount || person(&new) != person(old) {
@@ -576,10 +576,9 @@ impl FixPlan {
     }
 
     async fn planned_lines(&self, workspace_id: Uuid) -> laravel::Result<Vec<(PlannedLine, CostAccount)>> {
-        let words = words_of(&self.evening.shop.name);
         let record = Record {
             keeps: &self.evening.kept_accounts,
-            ..day_record(self.saved.row.id, self.saved.row.day, &words)
+            ..day_record(self.saved.row.id, self.saved.row.day, &self.evening.shop.name)
         };
         let mut lines = self.evening.planned_lines(workspace_id, &record).await?;
         let mut others = Vec::new();
@@ -726,8 +725,8 @@ impl Plan for FixPlan {
             receipt_id,
         } = save;
         let saved_row = &self.saved.row;
-        let words = words_of(&self.evening.shop.name);
-        let record = day_record(saved_row.id, saved_row.day, &words);
+        let shop = &self.evening.shop.name;
+        let record = day_record(saved_row.id, saved_row.day, shop);
         let day = DayRow {
             id: saved_row.id,
             version: saved_row.rev + 1,
@@ -752,7 +751,7 @@ impl Plan for FixPlan {
 
         let record = Record {
             keeps: &self.evening.kept_accounts,
-            ..day_record(day.id, saved_row.day, &words)
+            ..day_record(day.id, saved_row.day, shop)
         };
         let parts = self.evening.parts(workspace_id).await?;
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
@@ -817,7 +816,9 @@ struct ChangedDebt {
 
 /// A fix that is the newest change of its day.
 pub(super) struct StandingFix {
+    /// The title of the card.
     what: String,
+    shop: String,
     day: Date,
     currency: String,
     id: Uuid,
@@ -925,7 +926,8 @@ impl StandingFix {
         };
         let (currency, _) = evening::business(workspace_id).await?;
         Ok(Self {
-            what: format!("The fix of {}", words_of(&shop)),
+            what: format!("The fix of {}", words_of(OfTheDay::Evening { shop: &shop })),
+            shop,
             day,
             currency,
             id,
@@ -952,7 +954,7 @@ impl StandingFix {
 
     /// The day first, then each debt from before that the fix changed, and each cost.
     pub fn records(&self) -> Vec<Record<'_>> {
-        let day = day_record(self.id, self.day, &self.what);
+        let day = day_record(self.id, self.day, &self.shop);
         let debts = self.debts.iter().map(|debt| Record {
             entry_day: self.debt_entry_day,
             ..debt_record(debt.id, debt.day, &debt.person)

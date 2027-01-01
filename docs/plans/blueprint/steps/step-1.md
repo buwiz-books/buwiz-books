@@ -844,7 +844,8 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 
 | What is not active any more, or has changed | The answer |
 |---|---|
-| A person, a place or an account that any row of the saved day has already: a cost of the closing or from before it, not paid, an old debt that was paid, money in that is no sale, what the owner took, the sales, what went to the box, the gap, a debt from before, a typed morning | done, for a fix of that row and for a second line like it. One list in the code names every kind of row. A cost keeps its account while its words stay |
+| A person, a place or an account that any row of the saved day has already: a cost of the closing or from before it, not paid, an old debt that was paid, money in that is no sale, what the owner took, the sales, what went to the box, the gap, a debt from before, a typed morning | done, for a fix of that row. Its person and its place stay valid for a second line too. One list in the code names every kind of row. A cost keeps its account while its words stay |
+| The account of a line that the fix adds, when the day holds another account of the same name or kind that is not active any more | the account that cost.save gives the same words today, or that a closing gives the same line. An account that is not active is only for a line that stands |
 | The mapping of an account, such as what people owe us, points at another one by now | a line that stands, also a changed one: the account the day had. A line the fix adds: the account of today, as in a closing |
 | Two lines of one person with the same amount, such as a deposit of 200 and 200 borrowed | each keeps its own account. A line is found by its own row: the receipt of the day names the account of each row |
 | A day whose receipt does not name these accounts yet | a fix takes the accounts of today |
@@ -866,6 +867,8 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | What is there | The answer |
 |---|---|
 | The fix is the newest change of its day | done. The rows, the numbers and the entries of the day before the fix count again, in a new version of the day |
+| An entry that comes back | it has the words of the entry it was, such as "The day of The Carinderia". "The fix of …" is only the title of the card |
+| The Undo button on the page of an entry | it takes the receipt that stands for the entry now: the newest fix, or else the closing, and never the receipt of an Undo. An entry that is taken back, or takes another one back, has no button. Neither has a cost that an older fix changed, while a newer fix stands |
 | A newer fix is there. The Undo of a closing that a fix changed is refused in the same way | refused: "Something newer changed this day. Take that back first." |
 | An old cost that a fix changed | refused: "Something newer changed this cost. Take that back first." After the Undo of the fix it can be taken back again |
 | It moves the drawer, and a later day that counted the drawer is saved | refused, as in rule 1 |
@@ -934,7 +937,10 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
 - `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The take-back of 3,850 and the new entry of 3,950 have entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
 - `what_a_saved_day_holds_stays_valid`: every place, account and mapping of the day is set inactive or moved. Three fixes and their Undo are done, and only the old accounts move. `what_a_fix_names_first_has_to_be_active`.
-- `every_row_of_a_saved_day_stays_valid`: for each kind of row, its person, place and accounts are set inactive. A fix of the row and a second line like it are done.
+- `every_row_of_a_saved_day_stays_valid`: for each kind of row, its person and place are set inactive, and a second line like it is done. Then its account is set inactive too, and a fix of the row is done.
+- `an_added_cost_gets_the_account_of_cost_save`: Water, Light bill, Rent and Charcoal, on a day that holds inactive accounts of the same names.
+- `an_entry_that_comes_back_has_its_words`: after the Undo the entries read "The day of The Carinderia" and "Romy owed this from before". Every Undo of a fix in these tests is checked for the words, accounts and amounts of all entries.
+- `the_entry_page_gives_the_receipt_that_stands`: the closing, then the fix, and after each Undo the one before. `the_page_of_an_earlier_cost_gives_the_receipt_that_stands` walks the same for a cost with a receipt of its own.
 - `a_fix_never_moves_a_drawer_under_a_later_day`: January 15 did not count the drawer, and January 16 began with 1,000. Ice 90 from the drawer on January 15 is refused, and from GCash it is done. The Undo of such a fix is under the same rule.
 - `a_day_that_changes_while_it_is_read_is_shown_in_one_version`: with a fix, and with the Undo of the closing. `a_day_is_read_again_while_it_changes`: three times at most.
 - `two_equal_lines_of_one_person_keep_their_accounts`. `an_added_line_takes_the_account_of_today`: 200 that the owner put in goes to the new account, and 100 that becomes 150 stays in the old one.

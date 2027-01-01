@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::books::{self, Part, Record};
 use super::cost_words::{CostAccount, account_for};
+use super::day_close::{OfTheDay, words_of};
 use super::door::{Plan, Save, Work, Written};
 use super::evening;
 use super::kinds::{Blanks, NeedsBlank, name_key};
@@ -157,7 +158,7 @@ impl Work for CostSave {
         .await?
         .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
         Ok(CostPlan {
-            account: account_for(workspace_id, &self.what, &[]).await?,
+            account: account_for(workspace_id, &self.what).await?,
             cost: self,
             shop,
             place,
@@ -332,13 +333,13 @@ fn saved_version(receipt: &Receipt) -> laravel::Result<SavedVersion> {
     Ok(saved)
 }
 
-pub(super) fn record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+pub(super) fn record(id: Uuid, day: Date, what: &str) -> Record<'static> {
     Record {
         kind: "cost",
         id,
         day,
         entry_day: None,
-        words,
+        words: words_of(OfTheDay::Cost { what }),
         keeps: &[],
     }
 }

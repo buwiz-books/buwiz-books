@@ -134,6 +134,8 @@ impl Business {
         body["save"] = json!(true);
         body["seen_hash"] = look["seen_hash"].clone();
         let (blanks, before) = (body["blanks"].clone(), self.parts().await);
+        let fix = blanks["receipt"].as_str().and_then(|receipt| receipt.parse().ok());
+        let before_the_fix = self.standing_entries(fix).await;
         let saved = self.knock(&self.owner, body).await;
         saved.assert_status(200);
         let saved = saved.json();
@@ -145,10 +147,48 @@ impl Business {
             if saved["receipt"]["action"] == "day.fix" {
                 self.assert_other_parts_stay(&blanks, &before, &saved).await;
             }
+            if saved["receipt"]["action"] == "undo" && self.is_a_fix(fix).await {
+                assert_eq!(self.standing_entries(None).await, before_the_fix, "{blanks}");
+            }
         } else {
             assert_eq!(saved, look);
         }
         saved
+    }
+
+    async fn is_a_fix(&self, receipt: Option<Uuid>) -> bool {
+        let action: Option<String> = db::query!("SELECT action FROM action_receipts WHERE id = {receipt}::uuid")
+            .scalar()
+            .await
+            .expect("the receipt");
+        action.as_deref() == Some("day.fix")
+    }
+
+    /// Every line of the entries that stand, with the words of its entry, or that stood before this newest fix.
+    async fn standing_entries(&self, before_fix: Option<Uuid>) -> Vec<(String, String, String, String, String)> {
+        let id = self.id;
+        db::query!(
+            "SELECT s.record_type || ' ' || s.record_id || ' ' || s.part, h.description, a.account_number,
+                    COALESCE(l.party_id::text, ''), trim_scale(l.debit - l.credit)::text
+             FROM entry_sources s
+             JOIN journal_headers h ON h.id = s.journal_id
+             JOIN journal_lines l ON l.journal_header_id = h.id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.workspace_id = {id} AND NOT s.takes_back AND (
+                 (h.reversed_by_journal_id IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM entry_sources f
+                     WHERE f.receipt_id = {before_fix}::uuid AND f.record_type = s.record_type
+                       AND f.record_id = s.record_id AND f.part = s.part
+                 ))
+                 OR h.reversed_by_journal_id IN (
+                     SELECT journal_id FROM entry_sources WHERE receipt_id = {before_fix}::uuid AND takes_back
+                 )
+             )
+             ORDER BY 1, 2, 3, 4, 5"
+        )
+        .select_as()
+        .await
+        .expect("the entries")
     }
 
     /// What each account holds in each part of the cards, for each person.

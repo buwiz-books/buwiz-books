@@ -229,18 +229,86 @@ pub(super) async fn version_that_counts(
 
 /// The receipt of what a saved day holds now.
 pub(super) async fn receipt_of(workspace_id: Uuid, day: &ShopDay) -> laravel::Result<Option<Receipt>> {
-    let version = version_that_counts(workspace_id, "shop_day", day.id, day.rev).await?;
-    let day_id = day.id;
-    let receipt_id: Option<Uuid> = db::query!(
+    match receipt_that_counts(workspace_id, "shop_day", day.id, day.rev).await? {
+        Some(id) => receipts::with_id(workspace_id, id).await,
+        None => Ok(None),
+    }
+}
+
+/// The receipt that saved what a record has now.
+async fn receipt_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+    rev: i32,
+) -> laravel::Result<Option<Uuid>> {
+    let version = version_that_counts(workspace_id, record_type, record_id, rev).await?;
+    db::query!(
         "SELECT r.id FROM action_receipts r
          CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
-         WHERE r.workspace_id = {workspace_id} AND saved.record->>'type' = 'shop_day'
-           AND saved.record->>'id' = {day_id}::uuid::text AND (saved.record->>'version')::integer = {version}"
+         WHERE r.workspace_id = {workspace_id} AND r.action <> 'undo' AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text AND (saved.record->>'version')::integer = {version}"
+    )
+    .scalar()
+    .await
+}
+
+/// The receipt that an Undo of this entry takes now. None for an entry that no card wrote, and for one that is taken back
+/// or takes another one back.
+///
+/// Decided: a debt from before goes by the receipt of its day, because a day is taken back with its debts. The price is
+/// that the button on its entry takes the whole closing or fix back. A cost that an older fix changed has none, until the
+/// newer fix is taken back.
+pub(crate) async fn receipt_for_undo(workspace_id: Uuid, journal_id: Uuid) -> laravel::Result<Option<Uuid>> {
+    let record: Option<(String, Uuid)> = db::query!(
+        "SELECT CASE WHEN s.shop_day_id IS NULL THEN source.record_type ELSE 'shop_day' END,
+                COALESCE(s.shop_day_id, source.record_id)
+         FROM entry_sources source
+         JOIN journal_headers h ON h.workspace_id = source.workspace_id AND h.id = source.journal_id
+         LEFT JOIN sales s
+             ON s.workspace_id = source.workspace_id AND s.id = source.record_id AND source.record_type = 'sale'
+         WHERE source.workspace_id = {workspace_id} AND source.journal_id = {journal_id} AND NOT source.takes_back
+           AND h.reversed_by_journal_id IS NULL"
+    )
+    .select_one_as()
+    .await?;
+    let Some((record_type, record_id)) = record else {
+        return Ok(None);
+    };
+    let Some(receipt_id) = newest_receipt_that_counts(workspace_id, &record_type, record_id).await? else {
+        return Ok(None);
+    };
+    let fixed_day: Option<Uuid> = db::query!(
+        "SELECT (saved.record->>'id')::uuid FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND r.id = {receipt_id} AND r.action = 'day.fix'
+           AND saved.record->>'type' = 'shop_day'"
     )
     .scalar()
     .await?;
-    match receipt_id {
-        Some(id) => receipts::with_id(workspace_id, id).await,
+    let stands = match fixed_day {
+        Some(day_id) => newest_receipt_that_counts(workspace_id, "shop_day", day_id).await? == Some(receipt_id),
+        None => true,
+    };
+    Ok(stands.then_some(receipt_id))
+}
+
+/// The receipt that saved what the newest version of a record has.
+async fn newest_receipt_that_counts(
+    workspace_id: Uuid,
+    record_type: &str,
+    record_id: Uuid,
+) -> laravel::Result<Option<Uuid>> {
+    let rev: Option<Option<i32>> = db::query!(
+        "SELECT MAX((saved.record->>'version')::integer) FROM action_receipts r
+         CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
+         WHERE r.workspace_id = {workspace_id} AND saved.record->>'type' = {record_type}
+           AND saved.record->>'id' = {record_id}::uuid::text"
+    )
+    .scalar()
+    .await?;
+    match rev.flatten() {
+        Some(rev) => receipt_that_counts(workspace_id, record_type, record_id, rev).await,
         None => Ok(None),
     }
 }
@@ -651,20 +719,6 @@ impl LineAccount {
                 "This business has no account for '{source_key}'. Choose a list of accounts first."
             ))
         })
-    }
-
-    /// The account of this mapping when it is one of `held`, also when it is not active any more.
-    pub async fn held(workspace_id: Uuid, source_key: &str, held: &[Uuid]) -> laravel::Result<Option<Self>> {
-        let held = in_one(held);
-        let account: Option<CostAccount> = db::query!(
-            "SELECT a.id, a.account_number, a.name FROM category_mappings m
-             JOIN accounts a ON a.workspace_id = m.workspace_id AND a.id = m.account_id
-             WHERE m.workspace_id = {workspace_id} AND m.mapping_type = 'core' AND m.source_key = {source_key}
-               AND a.id = ANY(string_to_array({held}, ',')::uuid[])"
-        )
-        .select_one_as()
-        .await?;
-        Ok(account.map(Self::Known))
     }
 
     pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {

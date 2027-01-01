@@ -383,9 +383,7 @@ impl DayClose {
             saved_earlier,
             first_number,
         } = self.drawer(workspace_id, &shop, start.as_ref(), &places, again).await?;
-        let mut told = self
-            .told(workspace_id, &mut places, &mut people, &held.accounts)
-            .await?;
+        let mut told = self.told(workspace_id, &mut places, &mut people).await?;
         let (mut owed_from_before, mut paid_into) = self
             .owed_from_before(workspace_id, &mut told.old_debts, &told.said, again)
             .await?;
@@ -421,7 +419,6 @@ impl DayClose {
             places: &places,
             told: &told,
             income: &income,
-            held: &held.accounts,
         };
         let single = match again {
             Some(Again { saved, .. }) => SingleLines {
@@ -539,8 +536,6 @@ struct Accounts<'a> {
     places: &'a Places,
     told: &'a Told,
     income: &'a Account,
-    /// The accounts that the saved day has already. They stay valid when they are not active any more.
-    held: &'a [Uuid],
 }
 
 impl Accounts<'_> {
@@ -551,23 +546,16 @@ impl Accounts<'_> {
         if let Some(account) = kept {
             return Ok(LineAccount::Known(account.clone()));
         }
-        let (source_key, made_when_needed) = match role {
-            Role::Place(key) => return self.places.account(key).await,
-            Role::Sales => return Ok(LineAccount::Known(self.income.clone().into())),
-            Role::Cost(position) => return Ok(LineAccount::Known(self.told.costs[*position].account.clone())),
-            Role::Owes(_) => ("accounts_receivable", None),
-            Role::OwnerTook => ("owner_draw", None),
-            Role::OwnerPut => ("owner_equity", None),
-            Role::Deposit(_) => (CUSTOMER_DEPOSITS.source_key, Some(&CUSTOMER_DEPOSITS)),
-            Role::Borrowed(_) => (BORROWED.source_key, Some(&BORROWED)),
-            Role::Gap => ("drawer_gap", None),
-        };
-        if let Some(account) = LineAccount::held(workspace_id, source_key, self.held).await? {
-            return Ok(account);
-        }
-        match made_when_needed {
-            Some(wanted) => LineAccount::when_needed(workspace_id, wanted).await,
-            None => LineAccount::mapped(workspace_id, source_key).await,
+        match role {
+            Role::Place(key) => self.places.account(key).await,
+            Role::Sales => Ok(LineAccount::Known(self.income.clone().into())),
+            Role::Cost(position) => Ok(LineAccount::Known(self.told.costs[*position].account.clone())),
+            Role::Owes(_) => LineAccount::mapped(workspace_id, "accounts_receivable").await,
+            Role::OwnerTook => LineAccount::mapped(workspace_id, "owner_draw").await,
+            Role::OwnerPut => LineAccount::mapped(workspace_id, "owner_equity").await,
+            Role::Deposit(_) => LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await,
+            Role::Borrowed(_) => LineAccount::when_needed(workspace_id, &BORROWED).await,
+            Role::Gap => LineAccount::mapped(workspace_id, "drawer_gap").await,
         }
     }
 }
@@ -917,13 +905,7 @@ pub(super) fn assert_day_of_shop(day: Date, timezone: &str, shop: &Shop, start: 
 }
 
 impl DayClose {
-    async fn told(
-        &self,
-        workspace_id: Uuid,
-        places: &mut Places,
-        people: &mut People,
-        held: &[Uuid],
-    ) -> laravel::Result<Told> {
+    async fn told(&self, workspace_id: Uuid, places: &mut Places, people: &mut People) -> laravel::Result<Told> {
         let mut said = Vec::new();
         for (place_id, amount) in &self.wallet_in {
             if [places.shop.drawer_place_id, places.drawer_now].contains(&Some(*place_id)) {
@@ -944,7 +926,7 @@ impl DayClose {
                 from: places.key_or_drawer("paid_out", line.from).await?,
                 account: match &line.account {
                     Some(account) => account.clone(),
-                    None => account_for(workspace_id, &line.what, held).await?,
+                    None => account_for(workspace_id, &line.what).await?,
                 },
             });
         }
@@ -1422,28 +1404,40 @@ pub(super) struct DebtFromBefore {
 
 const FIRST_VERSION: i32 = 1;
 
-pub(super) fn words_of(shop: &str) -> String {
-    format!("The day of {shop}")
+/// What an entry of a day is about.
+pub(super) enum OfTheDay<'a> {
+    Evening { shop: &'a str },
+    DebtFromBefore { person: &'a str },
+    Cost { what: &'a str },
 }
 
-pub(super) fn day_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+/// The words of an entry, the same for a closing, a fix and an Undo that posts it again.
+pub(super) fn words_of(entry: OfTheDay<'_>) -> String {
+    match entry {
+        OfTheDay::Evening { shop } => format!("The day of {shop}"),
+        OfTheDay::DebtFromBefore { person } => format!("{person} owed this from before"),
+        OfTheDay::Cost { what } => what.into(),
+    }
+}
+
+pub(super) fn day_record(id: Uuid, day: Date, shop: &str) -> Record<'static> {
     Record {
         kind: "shop_day",
         id,
         day,
         entry_day: None,
-        words,
+        words: words_of(OfTheDay::Evening { shop }),
         keeps: &[],
     }
 }
 
-pub(super) fn debt_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
+pub(super) fn debt_record(id: Uuid, day: Date, person: &str) -> Record<'static> {
     Record {
         kind: "sale",
         id,
         day,
         entry_day: None,
-        words,
+        words: words_of(OfTheDay::DebtFromBefore { person }),
         keeps: &[],
     }
 }
@@ -1815,11 +1809,10 @@ impl DayPlan {
                 name: OLD_DEBT.into(),
                 lines,
             };
-            let words = format!("{} owed this from before", debt.name);
             let record = Record {
                 entry_day: Some(self.debt_day.entry_day),
                 keeps: &self.kept_accounts,
-                ..debt_record(debt.id, self.debt_day.first_day, &words)
+                ..debt_record(debt.id, self.debt_day.first_day, &debt.name)
             };
             let entries = books::show(
                 workspace_id,
@@ -2018,8 +2011,7 @@ impl Plan for DayPlan {
         let day = DayRow { id, version: rev + 1 };
 
         let debts = self.write_rows(save, &day).await?;
-        let words = words_of(&self.shop.name);
-        let record = day_record(day.id, self.day, &words);
+        let record = day_record(day.id, self.day, &self.shop.name);
         let parts = self.parts(workspace_id).await?;
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, day.version, parts).await?;
         let mut records = vec![json!({
@@ -2038,6 +2030,7 @@ impl Plan for DayPlan {
 /// A saved day that can be taken back, with the debts from before that it wrote down.
 pub(super) struct StandingDay {
     pub what: String,
+    shop: String,
     pub day: Date,
     pub currency: String,
     id: Uuid,
@@ -2050,7 +2043,7 @@ pub(super) struct StandingDay {
 struct StandingDebt {
     id: Uuid,
     day: Date,
-    words: String,
+    person: String,
     rev: i32,
 }
 
@@ -2130,7 +2123,7 @@ impl StandingDay {
         assert_nobody_paid_too_much(workspace_id, &people, Without::Day(id), &[]).await?;
 
         let debts = db::query!(
-            "SELECT s.id, s.day, p.name || ' owed this from before' AS words, s.rev FROM sales s
+            "SELECT s.id, s.day, p.name AS person, s.rev FROM sales s
              JOIN parties p ON p.workspace_id = s.workspace_id AND p.id = s.person_id
              WHERE s.workspace_id = {workspace_id} AND s.shop_day_id = {id} AND s.kind = 'old_debt'
                AND s.state = 'counted'
@@ -2140,7 +2133,8 @@ impl StandingDay {
         .await?;
         let (currency, _) = evening::business(workspace_id).await?;
         Ok(Self {
-            what: words_of(&shop),
+            what: words_of(OfTheDay::Evening { shop: &shop }),
+            shop,
             day,
             currency,
             id,
@@ -2152,11 +2146,11 @@ impl StandingDay {
 
     /// The day first, and then each debt from before.
     pub fn records(&self) -> Vec<Record<'_>> {
-        let day = day_record(self.id, self.day, &self.what);
+        let day = day_record(self.id, self.day, &self.shop);
         let debts = self
             .debts
             .iter()
-            .map(|debt| debt_record(debt.id, debt.day, &debt.words));
+            .map(|debt| debt_record(debt.id, debt.day, &debt.person));
         std::iter::once(day).chain(debts).collect()
     }
 
