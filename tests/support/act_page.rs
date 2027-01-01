@@ -21,7 +21,7 @@ impl Business {
             .await;
         opened.assert_status(200);
         let props = opened.json()["props"].clone();
-        if page == "today" {
+        if page.split('?').next() == Some("today") {
             self.assert_offers_what_the_door_takes(&props).await?;
         }
         assert_eq!((self.rows().await?, self.setup().await?), before);
@@ -55,7 +55,9 @@ impl Business {
                     .await
                     .json();
                 let is_offered = offered.iter().any(|offered| offered["id"] == json!(place));
-                assert_eq!(is_offered, look["answer"] == "ready", "{shop} {place} {look}");
+                // A saved day takes the cost from its drawer as a fix.
+                let takes_it = look["answer"] == "ready" || look["fix_day"].is_object();
+                assert_eq!(is_offered, takes_it, "{shop} {place} {look}");
             }
         }
         Ok(())

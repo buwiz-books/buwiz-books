@@ -95,6 +95,7 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
             day.json(),
             json!({
                 "today": page["today"], "day_ends_in": day_ends_in, "shops": page["shops"], "people": page["people"],
+                "evening": page["evening"],
             })
         );
         assert_eq!(names(&day.json()["shops"]), ["The Carinderia"]);

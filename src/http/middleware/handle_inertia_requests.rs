@@ -28,6 +28,7 @@ struct SharedWorkspaceRow {
     is_practice: bool,
     books_closed_through: Option<Date>,
     has_accounts: bool,
+    has_shop: bool,
 }
 
 impl inertia::Middleware for HandleInertiaRequests {
@@ -56,7 +57,9 @@ impl inertia::Middleware for HandleInertiaRequests {
                 db::query!(
                     "SELECT w.id, w.name, w.slug, w.functional_currency, w.country_code, w.timezone,
                             w.fiscal_year_start_month, wm.role, w.is_practice, w.books_closed_through,
-                            EXISTS(SELECT 1 FROM accounts a WHERE a.workspace_id = w.id) AS has_accounts
+                            EXISTS(SELECT 1 FROM accounts a WHERE a.workspace_id = w.id) AS has_accounts,
+                            EXISTS(SELECT 1 FROM shops s WHERE s.workspace_id = w.id AND s.closed_on IS NULL)
+                                AS has_shop
                      FROM workspaces w
                      INNER JOIN workspace_members wm ON wm.workspace_id = w.id
                      WHERE wm.user_id = {uid}
@@ -81,6 +84,7 @@ impl inertia::Middleware for HandleInertiaRequests {
                         "is_practice": r.is_practice,
                         "closed_through": r.books_closed_through,
                         "has_accounts": r.has_accounts,
+                        "has_shop": r.has_shop,
                     })
                 })
                 .collect()
