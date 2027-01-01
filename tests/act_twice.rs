@@ -822,3 +822,38 @@ async fn a_fix_and_an_undo_at_the_same_moment(_app: Application) -> laravel::Res
     }
     Ok(())
 }
+
+/// A day with money is no rest day, so the one who is first decides what the other one is told.
+#[laravel::test]
+async fn a_rest_day_and_a_cost_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    for cost_is_first in [true, false] {
+        in_own_database(async |jen, shop_id, mut third| {
+            let start = jen.start_of_the_carinderia(shop_id).await?;
+            jen.done("start.numbers", "start-key-1", start, json!({})).await?;
+            // The box pays it, so that the two share only the row of the day.
+            let box_at_home = json!({ "paid_from": jen.place("10110").await? });
+            let ice = with(jen.ice(shop_id).await?, box_at_home);
+            let ice = jen.seen("cost.save", "ice-key-1", ice).await;
+            let monday = json!({ "shop": shop_id, "day": "2027-01-18", "how_often": "once" });
+            let rest = jen.seen("day.rest", "rest-key-1", monday).await;
+            if cost_is_first {
+                let (saved, refused) = one_after_the_other(&jen, &mut third, ice, rest).await?;
+                assert_eq!(saved["answer"], "done", "{saved}");
+                let why = "Ice 90 is saved for 2027-01-18, so it is not a rest day.";
+                assert_eq!((&refused["answer"], &refused["why"]), (&json!("refused"), &json!(why)));
+            } else {
+                // The cost comes second and makes it an open day again.
+                let (rested, saved) = one_after_the_other(&jen, &mut third, rest, ice).await?;
+                assert_eq!((&rested["answer"], &saved["answer"]), (&json!("done"), &json!("done")));
+            }
+            let state: Option<String> = db::query!("SELECT state FROM shop_days WHERE shop_id = {shop_id}")
+                .scalar()
+                .await?;
+            assert_eq!(state.as_deref(), Some("open"), "{cost_is_first}");
+            assert_eq!(jen.balance("60100").await?, Decimal::from(90));
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}

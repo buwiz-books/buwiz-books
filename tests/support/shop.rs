@@ -125,7 +125,7 @@ impl Business {
     }
 
     /// Looks and then saves with nothing changed in between. The save is done when the look was ready, and else it gives
-    /// the same answer as the look.
+    /// the same answer as the look. What a fix, a rest day or an Undo posts is what its card said.
     pub async fn look_then_save(&self, mut body: Value) -> Value {
         body["save"] = json!(false);
         let look = self.knock(&self.owner, body.clone()).await;
@@ -138,10 +138,49 @@ impl Business {
         let saved = saved.json();
         if look["answer"] == "ready" {
             assert_eq!(saved["answer"], "done", "{look} {saved}");
+            if let Some("day.fix" | "day.rest" | "undo") = saved["receipt"]["action"].as_str() {
+                self.assert_the_card_was_true(&look, &saved).await;
+            }
         } else {
             assert_eq!(saved, look);
         }
         saved
+    }
+
+    /// The card had every line that the save posted, with the same account, amount and days, and no other line.
+    async fn assert_the_card_was_true(&self, look: &Value, saved: &Value) {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let lines = [&look["takes_back"], &look["lines"]]
+            .into_iter()
+            .filter_map(Value::as_array);
+        let mut seen: Vec<[String; 5]> = lines
+            .flatten()
+            .map(|line| ["account", "side", "amount", "day", "tax_day"].map(|name| text(&line[name])))
+            .collect();
+        let receipt = id_of(&saved["receipt"]["id"]);
+        let posted: Vec<(String, String, String, String, String)> = db::query!(
+            "SELECT a.name, CASE WHEN l.debit > 0 THEN 'debit' ELSE 'credit' END,
+                    trim_scale(l.debit + l.credit)::text, h.entry_date::text, COALESCE(h.tax_day::text, '')
+             FROM entry_sources s
+             JOIN journal_headers h ON h.id = s.journal_id
+             JOIN journal_lines l ON l.journal_header_id = h.id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.receipt_id = {receipt}"
+        )
+        .select_as()
+        .await
+        .expect("the entries of the receipt");
+        let mut posted: Vec<[String; 5]> = posted
+            .into_iter()
+            .map(|(account, side, amount, day, tax_day)| [account, side, amount, day, tax_day])
+            .collect();
+        seen.sort();
+        posted.sort();
+        assert_eq!(
+            seen, posted,
+            "the card and the entries of {}",
+            saved["receipt"]["action"]
+        );
     }
 
     /// Looks and saves as the owner, and gives the answer of the door.

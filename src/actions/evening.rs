@@ -225,21 +225,61 @@ pub(super) async fn business(workspace_id: Uuid) -> laravel::Result<(String, Str
         .ok_or_else(|| laravel::Error::msg("Workspace not found"))
 }
 
-/// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
-/// drawer except the one that the shop has now.
-pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) -> laravel::Result<ShopPlace> {
-    let place: ShopPlace = db::query!(
-        "SELECT p.id, p.account_id, p.name, p.account_kind, p.shop_id
+/// A place of this business, as it is now.
+#[derive(db::FromRow)]
+struct FoundPlace {
+    account_id: Uuid,
+    name: String,
+    account_kind: String,
+    shop_id: Option<Uuid>,
+    is_active: bool,
+    has_the_currency: bool,
+}
+
+/// A place of this business in its currency, and whether it is active.
+async fn find_place(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<(ShopPlace, bool)> {
+    let found: FoundPlace = db::query!(
+        "SELECT p.account_id, p.name, p.account_kind, p.shop_id, p.is_active,
+                p.currency_code = w.functional_currency AS has_the_currency
          FROM financial_accounts p
          JOIN workspaces w ON w.id = p.workspace_id
-         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id} AND p.is_active
-           AND p.currency_code = w.functional_currency"
+         WHERE p.workspace_id = {workspace_id} AND p.id = {place_id}"
     )
     .select_one_as()
     .await?
-    .ok_or_else(|| {
-        laravel::Error::msg("This place of money is not in this business, is closed, or holds another currency.")
-    })?;
+    .ok_or_else(|| laravel::Error::msg("This place of money is not in this business."))?;
+    if !found.has_the_currency {
+        return Err(laravel::Error::msg(format!(
+            "{} holds another currency than this business. Choose another place.",
+            found.name
+        )));
+    }
+    let place = ShopPlace {
+        id: place_id,
+        account_id: found.account_id,
+        name: found.name,
+        account_kind: found.account_kind,
+        shop_id: found.shop_id,
+    };
+    Ok((place, found.is_active))
+}
+
+/// A place that a saved day has already. It stays valid when it is not active any more, or is no drawer of the shop now.
+pub(super) async fn place_as_saved(workspace_id: Uuid, place_id: Uuid) -> laravel::Result<ShopPlace> {
+    let (place, _) = find_place(workspace_id, place_id).await?;
+    Ok(place)
+}
+
+/// A place that this shop can use, by the same rule as for a cost: open, in the currency of the business, and not a
+/// drawer except the one that the shop has now.
+pub(super) async fn place_of(workspace_id: Uuid, shop: &Shop, place_id: Uuid) -> laravel::Result<ShopPlace> {
+    let (place, is_active) = find_place(workspace_id, place_id).await?;
+    if !is_active {
+        return Err(laravel::Error::msg(format!(
+            "{} is not active. Activate it first, or choose another place.",
+            place.name
+        )));
+    }
     if place.shop_id.is_some_and(|shop_id| shop_id != shop.id) {
         return Err(laravel::Error::msg(format!(
             "{} is the drawer of another shop.",
@@ -493,6 +533,25 @@ pub(super) async fn assert_nobody_paid_too_much(
     Ok(())
 }
 
+/// The account of a place of money, and whether it is active.
+async fn account_of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<(CostAccount, bool)> {
+    let account_id = place.account_id;
+    let account: Option<(Uuid, String, String, bool)> = db::query!(
+        "SELECT id, account_number, name, is_active FROM accounts
+         WHERE workspace_id = {workspace_id} AND id = {account_id}"
+    )
+    .select_one_as()
+    .await?;
+    let (id, account_number, name, is_active) =
+        account.ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+    let account = CostAccount {
+        id,
+        account_number,
+        name,
+    };
+    Ok((account, is_active))
+}
+
 /// The account of a line.
 pub(super) enum LineAccount {
     Known(CostAccount),
@@ -536,26 +595,20 @@ impl LineAccount {
     }
 
     pub async fn of_place(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
-        let account_id = place.account_id;
-        let account: Option<(Uuid, String, String, bool)> = db::query!(
-            "SELECT id, account_number, name, is_active FROM accounts
-             WHERE workspace_id = {workspace_id} AND id = {account_id}"
-        )
-        .select_one_as()
-        .await?;
-        let (id, account_number, name, is_active) =
-            account.ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+        let (account, is_active) = account_of_place(workspace_id, place).await?;
         if !is_active {
             return Err(laravel::Error::msg(format!(
-                "The account '{account_number} {name}' of {} is not active. Activate it first.",
-                place.name
+                "The account '{} {}' of {} is not active. Activate it first.",
+                account.account_number, account.name, place.name
             )));
         }
-        Ok(Self::Known(CostAccount {
-            id,
-            account_number,
-            name,
-        }))
+        Ok(Self::Known(account))
+    }
+
+    /// The account of a place that a saved day has already, also when it is not active any more.
+    pub async fn of_place_as_saved(workspace_id: Uuid, place: &ShopPlace) -> laravel::Result<Self> {
+        let (account, _) = account_of_place(workspace_id, place).await?;
+        Ok(Self::Known(account))
     }
 
     pub fn name(&self) -> &str {

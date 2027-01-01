@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::accounting::journal::JournalWithLines;
+use crate::accounting::journal::{DoorLine, JournalWithLines};
 use crate::accounting::money::normalize_currency;
 use crate::accounting::period_close::PeriodCloseService;
 use crate::accounting::reconciliation_smart::normalize_text;
@@ -256,8 +256,51 @@ struct MatchToMove {
     foreign_credit: Decimal,
 }
 
+/// What a bank match looks at in a line of an entry.
+struct LineToMatch {
+    account_id: Uuid,
+    currency_code: String,
+    debit: Decimal,
+    credit: Decimal,
+    foreign_debit: Decimal,
+    foreign_credit: Decimal,
+}
+
+impl From<&JournalLine> for LineToMatch {
+    fn from(line: &JournalLine) -> Self {
+        Self {
+            account_id: line.account_id,
+            currency_code: line.currency_code.clone(),
+            debit: line.debit.clone(),
+            credit: line.credit.clone(),
+            foreign_debit: line.foreign_debit.clone(),
+            foreign_credit: line.foreign_credit.clone(),
+        }
+    }
+}
+
+impl LineToMatch {
+    /// A line of a card that is not posted yet.
+    fn planned(line: &DoorLine, currency: &str) -> Self {
+        let zero = Decimal::from(0_i64);
+        let (debit, credit) = if line.amount > zero {
+            (line.amount.clone(), zero)
+        } else {
+            (zero, line.amount.abs())
+        };
+        Self {
+            account_id: line.account_id,
+            currency_code: currency.to_string(),
+            foreign_debit: debit.clone(),
+            foreign_credit: credit.clone(),
+            debit,
+            credit,
+        }
+    }
+}
+
 impl MatchToMove {
-    fn fits(&self, line: &JournalLine) -> bool {
+    fn fits(&self, line: &LineToMatch) -> bool {
         let same_amount = if self.in_foreign_currency {
             line.currency_code == self.currency_code
                 && line.foreign_debit == self.foreign_debit
@@ -1373,16 +1416,23 @@ impl ReconciliationService {
         )
     }
 
-    /// Moves the matches of an entry to the entry that replaces it. The caller holds the lock of the original entry,
-    /// so no match of it can appear or be released.
-    pub(crate) async fn move_matches_to_replacement(
+    /// Refuses, before anything is posted, what [`Self::move_matches_to_replacement`] refuses for these lines.
+    pub(crate) async fn assert_matches_can_move(
         workspace_id: Uuid,
-        actor_user_id: i64,
         original_lines: &[JournalLine],
-        replacement: &JournalWithLines,
+        entry_date: Date,
+        currency: &str,
+        lines: &[DoorLine],
     ) -> laravel::Result<()> {
+        let matches = Self::matches_to_move(workspace_id, original_lines).await?;
+        let new_lines: Vec<LineToMatch> = lines.iter().map(|line| LineToMatch::planned(line, currency)).collect();
+        Self::lines_for_matches(&matches, original_lines, &new_lines, entry_date)?;
+        Ok(())
+    }
+
+    async fn matches_to_move(workspace_id: Uuid, original_lines: &[JournalLine]) -> laravel::Result<Vec<MatchToMove>> {
         let original_line_ids: Vec<Uuid> = original_lines.iter().map(|line| line.id).collect();
-        let matches: Vec<MatchToMove> = db::query!(
+        db::query!(
             "SELECT rm.id, rm.reconciliation_id, rm.statement_line_id, rm.journal_line_id,
                     r.statement_end_date,
                     fa.currency_code <> w.functional_currency AS in_foreign_currency,
@@ -1396,32 +1446,62 @@ impl ReconciliationService {
              ORDER BY jl.line_number"
         )
         .select_as()
-        .await?;
+        .await
+    }
 
+    /// For each match the position of the new line that takes it over.
+    fn lines_for_matches(
+        matches: &[MatchToMove],
+        original_lines: &[JournalLine],
+        new_lines: &[LineToMatch],
+        entry_date: Date,
+    ) -> laravel::Result<Vec<usize>> {
         // The second of several equal lines moves to the second equal one. Only then do the others take what is left.
-        let same_lines: Vec<Option<&JournalLine>> = matches
+        let same_lines: Vec<Option<usize>> = matches
             .iter()
             .map(|matched| {
-                let mut equal_lines = original_lines.iter().filter(|line| matched.fits(line));
+                let mut equal_lines = original_lines
+                    .iter()
+                    .filter(|line| matched.fits(&LineToMatch::from(*line)));
                 let rank = equal_lines.position(|line| line.id == matched.journal_line_id)?;
-                replacement.lines.iter().filter(|line| matched.fits(line)).nth(rank)
+                let mut fitting = new_lines.iter().enumerate().filter(|(_, line)| matched.fits(line));
+                fitting.nth(rank).map(|(position, _)| position)
             })
             .collect();
-        let mut free_lines: Vec<&JournalLine> = replacement
-            .lines
-            .iter()
-            .filter(|line| !same_lines.iter().flatten().any(|taken| taken.id == line.id))
+        let mut free_lines: Vec<usize> = (0..new_lines.len())
+            .filter(|position| !same_lines.contains(&Some(*position)))
             .collect();
-        for (matched, same_line) in matches.into_iter().zip(same_lines) {
+        let mut positions = Vec::new();
+        for (matched, same_line) in matches.iter().zip(same_lines) {
             let fitting = same_line.or_else(|| {
-                let position = free_lines.iter().position(|line| matched.fits(line))?;
-                Some(free_lines.remove(position))
+                let free = free_lines
+                    .iter()
+                    .position(|position| matched.fits(&new_lines[*position]))?;
+                Some(free_lines.remove(free))
             });
-            let Some(new_line) = fitting.filter(|_| replacement.header.entry_date <= matched.statement_end_date) else {
+            let Some(position) = fitting.filter(|_| entry_date <= matched.statement_end_date) else {
                 return Err(laravel::Error::msg(
                     "This entry is matched in an open reconciliation. Unmatch it first.",
                 ));
             };
+            positions.push(position);
+        }
+        Ok(positions)
+    }
+
+    /// Moves the matches of an entry to the entry that replaces it. The caller holds the lock of the original entry,
+    /// so no match of it can appear or be released.
+    pub(crate) async fn move_matches_to_replacement(
+        workspace_id: Uuid,
+        actor_user_id: i64,
+        original_lines: &[JournalLine],
+        replacement: &JournalWithLines,
+    ) -> laravel::Result<()> {
+        let matches = Self::matches_to_move(workspace_id, original_lines).await?;
+        let new_lines: Vec<LineToMatch> = replacement.lines.iter().map(LineToMatch::from).collect();
+        let positions = Self::lines_for_matches(&matches, original_lines, &new_lines, replacement.header.entry_date)?;
+        for (matched, position) in matches.into_iter().zip(positions) {
+            let new_line = &replacement.lines[position];
             let (match_id, new_line_id) = (matched.id, new_line.id);
             db::query!(
                 "UPDATE reconciliation_matches SET journal_line_id = {new_line_id}

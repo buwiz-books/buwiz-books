@@ -832,3 +832,401 @@ async fn one_day_never_says_profit(app: Application) -> laravel::Result<()> {
     assert_eq!(jen.everything().await?, before);
     Ok(())
 }
+
+/// The day of a place, an account or a person is over: it is not active any more.
+async fn inactive(jen: &Business, table: &str, name: &str) -> laravel::Result<()> {
+    let id = jen.id;
+    let sql = format!("UPDATE {table} SET is_active = FALSE WHERE workspace_id = '{id}' AND name = $${name}$$");
+    let changed = db::default_connection()?.query(db::AssertSqlSafe(sql)).update().await?;
+    assert_eq!(changed, 1, "{table} {name}");
+    Ok(())
+}
+
+/// A new account of the same kind as the one with this number, for a mapping that moves to it.
+async fn map_to_another(jen: &Business, number: &str, name: &str) -> laravel::Result<()> {
+    let id = jen.id;
+    db::query!(
+        "WITH made AS (
+             INSERT INTO accounts (
+                 id, workspace_id, account_number, name, account_type, subtype, normal_balance, currency_code
+             )
+             SELECT gen_random_uuid(), workspace_id, '9' || account_number, {name}, account_type, subtype,
+                    normal_balance, currency_code
+             FROM accounts WHERE workspace_id = {id} AND account_number = {number}
+             RETURNING id
+         )
+         UPDATE category_mappings SET account_id = (SELECT id FROM made)
+         WHERE workspace_id = {id}
+           AND account_id = (SELECT id FROM accounts WHERE workspace_id = {id} AND account_number = {number})"
+    )
+    .update()
+    .await?;
+    Ok(())
+}
+
+/// The name of the account with this number.
+async fn account_name(jen: &Business, number: &str) -> laravel::Result<String> {
+    let id = jen.id;
+    let name = db::query!("SELECT name FROM accounts WHERE workspace_id = {id} AND account_number = {number}")
+        .scalar()
+        .await?;
+    Ok(name.expect("an account"))
+}
+
+/// The evening with an account of its own for ice, a deposit, borrowed money and a debt from before.
+async fn closed_with_everything(app: &Application, slug: &'static str) -> laravel::Result<(Business, Uuid)> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(app, slug).await?;
+    let id = jen.id;
+    db::query!(
+        "INSERT INTO accounts (id, workspace_id, account_number, name, account_type, normal_balance, currency_code)
+         VALUES (gen_random_uuid(), {id}, '60950', 'Ice', 'expense', 'debit', 'PHP')"
+    )
+    .insert()
+    .await?;
+    let more = json!({
+        "money_in_no_sale": [
+            { "why": "deposit", "person": "Lito", "amount": "200" },
+            { "why": "borrowed", "person": "Ana", "amount": "500" },
+            { "why": "owner_put", "amount": "100" },
+        ],
+        "old_debts_paid": [{ "person": "Tess", "amount": "150" }, { "person": "Romy", "amount": "40" }],
+        "said_total": "3,100",
+    });
+    let evening = with(jen.evening_of_the_carinderia(shop_id).await?, more);
+    let answers = json!({ "owed_before": { "romy": true }, "gap": "Nobody knows" });
+    jen.done("day.close", "day-key-1", evening, answers).await?;
+    Ok((jen, shop_id))
+}
+
+/// Row 1 of "What a saved day holds stays valid" in docs/plans/blueprint/steps/step-1.md. Each round sets something of the
+/// saved day inactive, and then fixes the market cost, the debt from before and the deposit, and takes each fix back.
+#[laravel::test]
+async fn what_a_saved_day_holds_stays_valid(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = closed_with_everything(&app, "carinderia").await?;
+    let shown = show(&jen, shop_id, MONDAY).await?;
+    let market = line(&shown, "costs", "Market");
+    let (romy, lito) = (
+        line(&shown, "old_debts_paid", "Romy"),
+        line(&shown, "money_in_no_sale", "Lito"),
+    );
+    let before = accounts(&jen).await?;
+    // A fix that is saved before all this is taken back after it.
+    let helper = json!({ "paid_out": [{ "line": line(&shown, "costs", "Helper"), "amount": "450" }] });
+    let older = jen
+        .done(
+            "day.fix",
+            "older-key-1",
+            of_monday(shop_id, helper),
+            json!({ "gap": "Nobody knows" }),
+        )
+        .await?;
+
+    for (table, name) in [
+        ("financial_accounts", "GCash"),
+        ("financial_accounts", "Box at Home"),
+        ("parties", "Dodong"),
+        ("parties", "Lito"),
+    ] {
+        inactive(&jen, table, name).await?;
+    }
+    // Every account of the day is over, and the mappings point at new ones.
+    for (number, _) in &before {
+        map_to_another(&jen, number, &format!("New {number}")).await?;
+        let name = account_name(&jen, number).await?;
+        inactive(&jen, "accounts", &name).await?;
+    }
+    undone(&jen, &older).await?;
+    assert_eq!(accounts(&jen).await?, before);
+
+    for (position, changes) in [
+        json!({ "paid_out": [{ "line": market, "amount": "1,400" }] }),
+        json!({ "old_debts_paid": [{ "line": romy, "amount": "60" }] }),
+        json!({ "money_in_no_sale": [{ "line": lito, "amount": "250" }] }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fix-key-{position}");
+        let answers = json!({ "gap": "Nobody knows", "owed_before": { "romy": true } });
+        let fix = jen
+            .done("day.fix", &key, of_monday(shop_id, changes.clone()), answers)
+            .await?;
+        let now = accounts(&jen).await?;
+        assert!(now != before, "{changes}");
+        // Only the accounts that the day had before have moved.
+        let names =
+            |accounts: &[(String, Decimal)]| accounts.iter().map(|(number, _)| number.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&now), names(&before), "{changes}");
+        undone(&jen, &fix).await?;
+        assert_eq!(accounts(&jen).await?, before, "{changes}");
+        assert_eq!(show(&jen, shop_id, MONDAY).await?, shown, "{changes}");
+    }
+    Ok(())
+}
+
+/// Row 2 of the same table: what only the fix names has to be active, and the look says its name.
+#[laravel::test]
+async fn what_a_fix_names_first_has_to_be_active(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let bank = jen.place("10200").await?;
+    let bank_name = account_name(&jen, "10200").await?;
+    let from_bank = of_monday(
+        shop_id,
+        json!({ "paid_out": [{ "what": "Rice", "amount": "60", "from": bank }] }),
+    );
+    let rice = of_monday(shop_id, json!({ "paid_out": [{ "what": "Rice", "amount": "60" }] }));
+    let costs_name = account_name(&jen, COSTS).await?;
+    inactive(&jen, "accounts", &bank_name).await?;
+    let of_account = format!("The account '10200 {bank_name}' of {bank_name} is not active. Activate it first.");
+    let refused = jen.press("day.fix", "fix-key-1", from_bank.clone(), json!({})).await?;
+    assert_eq!(
+        (&refused["answer"], said(&refused)),
+        (&json!("refused"), of_account.as_str())
+    );
+    inactive(&jen, "financial_accounts", &bank_name).await?;
+    let of_place = format!("{bank_name} is not active. Activate it first, or choose another place.");
+    let refused = jen.press("day.fix", "fix-key-1", from_bank, json!({})).await?;
+    assert_eq!(
+        (&refused["answer"], said(&refused)),
+        (&json!("refused"), of_place.as_str())
+    );
+    inactive(&jen, "accounts", &costs_name).await?;
+    let refused = jen.press("day.fix", "fix-key-1", rice, json!({})).await?;
+    assert_eq!(refused["answer"], "refused", "{refused}");
+    assert!(said(&refused).contains(&costs_name), "{refused}");
+    Ok(())
+}
+
+/// Rule C of section 8 holds for an Undo of a fix too, and each step that its answer names works.
+#[laravel::test]
+async fn an_undo_of_a_fix_keeps_the_first_day_of_a_place(app: Application) -> laravel::Result<()> {
+    for (slug, step) in [("first-numbers", "the first numbers"), ("fix", "a fix")] {
+        let (jen, shop_id) = Business::before_the_start(&app, slug, "The Carinderia", json!({})).await?;
+        let gcash = jen.place(GCASH).await?;
+        let evening = json!({
+            "shop": shop_id, "day": MONDAY, "drawer_start": "2,700", "drawer_now": "3,270",
+            "paid_out": [{ "what": "Ice", "amount": "90", "from": gcash }],
+        });
+        jen.done("day.close", "day-key-1", evening, json!({})).await?;
+        let shown = show(&jen, shop_id, MONDAY).await?;
+        let from_the_drawer = json!({
+            "paid_out": [{ "line": line(&shown, "costs", "Ice"), "from": jen.place(DRAWER).await? }],
+        });
+        let fix = jen
+            .done("day.fix", "fix-key-1", of_monday(shop_id, from_the_drawer), json!({}))
+            .await?;
+        let other = jen.save_shop("shop-key-2", shop::shop("Night Food")).await;
+        let numbers = async |first_day: &str| {
+            Ok::<_, laravel::Error>(json!({
+                "shop": other, "first_day": first_day, "places": jen.places(&[(GCASH, "500")]).await?,
+            }))
+        };
+        jen.done("start.numbers", "start-key-1", numbers("2027-01-20").await?, json!({}))
+            .await?;
+
+        let refused = jen.undo(&fix, json!({})).await?;
+        assert_eq!(
+            (&refused["answer"], said(&refused)),
+            (
+                &json!("refused"),
+                "This is before the first day of GCash, 2027-01-20. Fix the day instead, or change the first numbers of \
+                 GCash to 2027-01-18 or earlier."
+            )
+        );
+        if step == "a fix" {
+            let other_ice = json!({
+                "paid_out": [{ "line": line(&show(&jen, shop_id, MONDAY).await?, "costs", "Ice"), "amount": "0" }],
+            });
+            jen.done("day.fix", "fix-key-2", of_monday(shop_id, other_ice), json!({}))
+                .await?;
+        } else {
+            jen.done("start.numbers", "start-key-2", numbers(MONDAY).await?, json!({}))
+                .await?;
+            undone(&jen, &fix).await?;
+            assert_eq!(show(&jen, shop_id, MONDAY).await?, shown);
+        }
+    }
+    Ok(())
+}
+
+/// A place that holds another currency by now takes no line back either.
+#[laravel::test]
+async fn an_undo_of_a_fix_looks_at_the_currency_of_a_place(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let ice = line(&show(&jen, shop_id, MONDAY).await?, "costs", "Ice");
+    let fix = json!({ "paid_out": [{ "line": ice, "amount": "100" }] });
+    let fix = jen
+        .done("day.fix", "fix-key-1", of_monday(shop_id, fix), json!({}))
+        .await?;
+    let id = jen.id;
+    db::query!("UPDATE financial_accounts SET currency_code = 'USD' WHERE workspace_id = {id} AND name = 'GCash'")
+        .update()
+        .await?;
+    let refused = jen.undo(&fix, json!({})).await?;
+    assert_eq!(
+        said(&refused),
+        "GCash holds another currency than this business. Choose another place."
+    );
+    Ok(())
+}
+
+/// The open days of a shop change only by the right of `shop.save`.
+#[laravel::test]
+async fn only_the_owner_closes_a_weekday(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let body = |action: &str, key: &str, blanks: Value, save: bool| json!({ "action": action, "version": 1, "repeat_key": key, "save": save, "blanks": blanks });
+    let open_days = async || {
+        let days: Option<String> = db::query!("SELECT open_days FROM shops WHERE id = {shop_id}")
+            .scalar()
+            .await?;
+        Ok::<_, laravel::Error>(days.expect("the shop"))
+    };
+    for (role, day) in [("admin", "2027-01-18"), ("accountant", "2027-01-19")] {
+        let member = jen.member(role).await?;
+        let before = jen.everything().await?;
+        let changed = with(shop::shop("The Carinderia"), json!({ "shop": shop_id }));
+        let of_the_shop = jen
+            .knock(&member, body("shop.save", "shop-key-9", changed, false))
+            .await;
+        of_the_shop.assert_status(403);
+        let of_the_shop = of_the_shop.text();
+        for save in [false, true] {
+            let refused = body("day.rest", "rest-key-1", rest(shop_id, day, "every_week"), save);
+            let refused = jen.knock(&member, refused).await;
+            refused.assert_status(403);
+            assert_eq!(refused.text(), of_the_shop, "{role}");
+        }
+        assert_eq!(jen.everything().await?, before, "{role}");
+
+        let key = format!("rest-key-{role}");
+        let look = jen
+            .knock(&member, body("day.rest", &key, rest(shop_id, day, "once"), false))
+            .await
+            .json();
+        assert_eq!(look["answer"], "ready", "{role}: {look}");
+        let mut save = body("day.rest", &key, rest(shop_id, day, "once"), true);
+        save["seen_hash"] = look["seen_hash"].clone();
+        let saved = jen.knock(&member, save).await.json();
+        assert_eq!(saved["answer"], "done", "{role}: {saved}");
+    }
+    assert_eq!(open_days().await?, "123456");
+
+    let wednesday = rest(shop_id, "2027-01-20", "every_week");
+    jen.done("day.rest", "rest-key-2", wednesday, json!({})).await?;
+    assert_eq!(open_days().await?, "12456");
+    // The owner puts the weekday back with the shop itself.
+    let changed = with(shop::shop("The Carinderia"), json!({ "shop": shop_id }));
+    jen.save_shop("shop-key-3", changed).await;
+    assert_eq!(open_days().await?, "123456");
+    Ok(())
+}
+
+/// The accounts for deposits and for borrowed money are made by the save, and the card names each of them before it.
+#[laravel::test]
+async fn the_card_shows_every_line_under_its_own_account(app: Application) -> laravel::Result<()> {
+    for (slug, lender) in [("two-people", "Ana"), ("one-person", "Lito")] {
+        let (jen, shop_id) = Business::carinderia_with_numbers(&app, slug).await?;
+        let evening = jen.evening_of_the_carinderia(shop_id).await?;
+        jen.done("day.close", "day-key-1", evening, json!({})).await?;
+        let money_in = json!({ "money_in_no_sale": [
+            { "why": "deposit", "person": "Lito", "amount": "200" },
+            { "why": "borrowed", "person": lender, "amount": "500" },
+        ] });
+        let fix = of_monday(shop_id, money_in);
+        let look = card(&jen, &fix, json!({})).await;
+        let lines = look["lines"].as_array().expect("lines").iter();
+        let credits: Vec<(&str, &str)> = lines
+            .filter(|line| line["part"] == "other_in" && line["side"] == "credit")
+            .map(|line| {
+                (
+                    line["account"].as_str().expect("a name"),
+                    line["amount"].as_str().expect("an amount"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            credits,
+            [("Customer Deposits", "200"), ("Borrowed Money", "500")],
+            "{lender}"
+        );
+        let fix = jen.done("day.fix", "fix-key-1", fix, json!({})).await?;
+        undone(&jen, &fix).await?;
+    }
+    Ok(())
+}
+
+/// The software business has no drawer, so its fix is about its places.
+#[laravel::test]
+async fn a_shop_without_a_drawer_is_fixed_too(app: Application) -> laravel::Result<()> {
+    let no_drawer = json!({ "drawer": false, "box_at_home": false, "stays_in_drawer": "" });
+    let (keeper, shop_id) = Business::before_the_start(&app, "software", "The Software", no_drawer).await?;
+    let bank = keeper.place("10200").await?;
+    let start = json!({
+        "shop": shop_id,
+        "first_day": MONDAY,
+        "places": keeper.places(&[(GCASH, "22,540"), ("10200", "65,720")]).await?,
+        "owed_to_us": [{ "person": "Green Gate School", "amount": "30,000" }],
+    });
+    keeper.done("start.numbers", "start-key-1", start, json!({})).await?;
+    let evening = json!({
+        "shop": shop_id,
+        "day": MONDAY,
+        "wallet_in": keeper.places(&[(GCASH, "5,000")]).await?,
+        "old_debts_paid": [{ "person": "Green Gate School", "amount": "29,400", "place": bank }],
+    });
+    keeper.done("day.close", "day-key-1", evening, json!({})).await?;
+    let (before, shown) = (accounts(&keeper).await?, show(&keeper, shop_id, MONDAY).await?);
+    let school = line(&shown, "old_debts_paid", "Green Gate School");
+    for (position, (changes, why, balances)) in [
+        (
+            json!({ "wallet_in": keeper.places(&[(GCASH, "5,500")]).await? }),
+            "",
+            [28_040, 95_120, 600, -5_500],
+        ),
+        (
+            json!({ "old_debts_paid": [{ "line": school, "amount": "29,000" }] }),
+            "",
+            [27_540, 94_720, 1_000, -5_000],
+        ),
+        (
+            json!({ "paid_out": [{ "what": "Server", "amount": "1,200", "from": bank }] }),
+            "",
+            [27_540, 93_920, 600, -5_000],
+        ),
+        (
+            json!({ "drawer_now": "100" }),
+            "Leave this empty: this shop has no drawer.",
+            [27_540, 95_120, 600, -5_000],
+        ),
+        (
+            json!({ "sale_after": "100", "is_inside": false }),
+            "No drawer was counted on this day. Change the number of the place instead.",
+            [27_540, 95_120, 600, -5_000],
+        ),
+        (
+            json!({ "paid_out": [{ "what": "Server", "amount": "1,200" }] }),
+            "This shop has no drawer. Choose a place in each line.",
+            [27_540, 95_120, 600, -5_000],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("fix-key-{position}");
+        let answer = keeper
+            .press("day.fix", &key, of_monday(shop_id, changes.clone()), json!({}))
+            .await?;
+        assert_eq!(said(&answer), why, "{changes}");
+        assert_eq!(
+            keeper.balances([GCASH, "10200", OWED_TO_US, SOLD]).await?,
+            balances,
+            "{changes}"
+        );
+        if let Some(receipt) = answer["receipt"]["id"].as_str() {
+            undone(&keeper, receipt).await?;
+            assert_eq!(accounts(&keeper).await?, before, "{changes}");
+            assert_eq!(show(&keeper, shop_id, MONDAY).await?, shown, "{changes}");
+        }
+    }
+    Ok(())
+}

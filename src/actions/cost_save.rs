@@ -339,6 +339,7 @@ pub(super) fn record(id: Uuid, day: Date, words: &str) -> Record<'_> {
         day,
         entry_day: None,
         words,
+        keeps: &[],
     }
 }
 

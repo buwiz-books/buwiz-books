@@ -66,6 +66,7 @@ const SAID_BY_THE_DOOR: &[&str] = &[
     "This day is after today.",
     "This day is too long ago. Check the year.",
     "This place of money is not in this business, is closed, or holds another currency.",
+    "This place of money is not in this business.",
     "The person who got it is not in this business.",
     "The person who closes is not in this business.",
     "This shop is not in this business, or it is closed.",

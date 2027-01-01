@@ -6,7 +6,7 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 
 use crate::accounting::journal::{DoorEntryInput, DoorLine};
-use crate::accounting::{JournalService, MONEY_SCALE, date_in_timezone};
+use crate::accounting::{JournalService, MONEY_SCALE, ReconciliationService, date_in_timezone};
 use crate::migration::write_authority::assert_operational_write_allowed;
 
 /// The thing that a card saved, such as a cost.
@@ -18,6 +18,8 @@ pub(crate) struct Record<'a> {
     pub entry_day: Option<Date>,
     /// The description of its entries.
     pub words: &'a str,
+    /// Accounts that a new entry may have although they are not active any more, besides the ones that the record had.
+    pub keeps: &'a [Uuid],
 }
 
 /// One part of a record, such as its sales, and what the books show for it. The lines are balanced.
@@ -109,6 +111,7 @@ pub(crate) async fn show(
     .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
 
     let standing = standing_lines(workspace_id, record).await?;
+    let kept_accounts = accounts_of(workspace_id, record).await?;
     let mut posted = Vec::new();
     for Change {
         name,
@@ -135,11 +138,13 @@ pub(crate) async fn show(
         let mut replacement = None;
         if !wanted.is_empty() {
             let (entry_date, tax_day) = books.days(date_of_new_entry(record, &standing), record.day)?;
+            assert_accounts_are_open(workspace_id, &kept_accounts, &wanted).await?;
             let input = DoorEntryInput {
                 entry_date,
                 tax_day,
                 description: record.words.to_string(),
                 replaces,
+                kept_accounts: kept_accounts.clone(),
                 lines: wanted,
             };
             let entry =
@@ -294,6 +299,7 @@ pub(crate) async fn planned_lines(
     .await?
     .ok_or_else(|| laravel::Error::msg("Workspace not found"))?;
     let standing = read_standing_lines(workspace_id, record).await?;
+    let kept_accounts = accounts_of(workspace_id, record).await?;
     let mut lines = Vec::new();
     for change in changed_parts(record, &standing, parts) {
         for line in &change.standing {
@@ -314,6 +320,18 @@ pub(crate) async fn planned_lines(
         }
         let own_date = date_of_new_entry(record, &change.standing);
         let (entry_date, tax_day) = books.days(own_date, record.day)?;
+        assert_accounts_are_open(workspace_id, &kept_accounts, &change.wanted).await?;
+        if let Some(replaced) = change.standing.first() {
+            let replaced = JournalService::get_journal(workspace_id, replaced.journal_id).await?;
+            ReconciliationService::assert_matches_can_move(
+                workspace_id,
+                &replaced.lines,
+                entry_date,
+                &books.functional_currency,
+                &change.wanted,
+            )
+            .await?;
+        }
         lines.extend(change.wanted.into_iter().map(|line| PlannedLine {
             part: change.name.clone(),
             takes_back: false,
@@ -325,6 +343,45 @@ pub(crate) async fn planned_lines(
         }));
     }
     Ok(lines)
+}
+
+/// The accounts that an entry of the record ever had, and the ones that it keeps.
+///
+/// Decided: an entry that is posted again keeps its accounts, also when one is not active any more, because the money was
+/// there on that day. The price is that an account can still change after it was set inactive.
+async fn accounts_of(workspace_id: Uuid, record: &Record<'_>) -> laravel::Result<Vec<Uuid>> {
+    let (record_type, record_id) = (record.kind, record.id);
+    let mut accounts: Vec<Uuid> = db::query!(
+        "SELECT DISTINCT jl.account_id
+         FROM entry_sources source
+         INNER JOIN journal_lines jl
+             ON jl.workspace_id = source.workspace_id AND jl.journal_header_id = source.journal_id
+         WHERE source.workspace_id = {workspace_id} AND source.record_type = {record_type}
+           AND source.record_id = {record_id}"
+    )
+    .select_as()
+    .await?;
+    accounts.extend(record.keeps);
+    Ok(accounts)
+}
+
+/// Refuses an account that is not active, except one of `kept`, and names it.
+async fn assert_accounts_are_open(workspace_id: Uuid, kept: &[Uuid], lines: &[DoorLine]) -> laravel::Result<()> {
+    for line in lines.iter().filter(|line| !kept.contains(&line.account_id)) {
+        let account_id = line.account_id;
+        let closed: Option<(String, String)> = db::query!(
+            "SELECT account_number, name FROM accounts
+             WHERE workspace_id = {workspace_id} AND id = {account_id} AND NOT is_active"
+        )
+        .select_one_as()
+        .await?;
+        if let Some((number, name)) = closed {
+            return Err(laravel::Error::msg(format!(
+                "The account '{number} {name}' is not active. Activate it first."
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// What the books showed for the record before this receipt changed it. A part that the receipt did not change is as it

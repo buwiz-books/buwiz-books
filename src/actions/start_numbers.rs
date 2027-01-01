@@ -486,6 +486,8 @@ fn before_this_first_day(line: &str, day: Date, closed: Option<Date>) -> String 
 pub(super) enum InPlace {
     /// A money line on this day.
     Line(Date),
+    /// A money line on this day that an Undo of a fix brings back.
+    LineThatComesBack(Date),
     /// The first number of the place, on this first day.
     FirstNumber(Date),
 }
@@ -499,13 +501,19 @@ pub(super) async fn assert_fits_the_first_day(
 ) -> laravel::Result<()> {
     let place_id = place.id;
     match writes {
-        InPlace::Line(day) => {
+        InPlace::Line(day) | InPlace::LineThatComesBack(day) => {
             let holders = holders_of(workspace_id, place_id).await?;
             match holders.iter().find_map(|holder| holder.first_day) {
-                Some(first_day) if day < first_day => Err(laravel::Error::msg(format!(
-                    "This is before the first day of {}, {first_day}.",
-                    place.name
-                ))),
+                Some(first_day) if day < first_day => {
+                    let name = &place.name;
+                    let refusal = format!("This is before the first day of {name}, {first_day}.");
+                    Err(laravel::Error::msg(match writes {
+                        InPlace::LineThatComesBack(_) => format!(
+                            "{refusal} Fix the day instead, or change the first numbers of {name} to {day} or earlier."
+                        ),
+                        InPlace::Line(_) | InPlace::FirstNumber(_) => refusal,
+                    }))
+                }
                 Some(_) | None => Ok(()),
             }
         }
@@ -539,6 +547,7 @@ fn record<'a>(shop_id: Uuid, first_day: Date, words: &'a str) -> Record<'a> {
         day: first_day,
         entry_day: None,
         words,
+        keeps: &[],
     }
 }
 

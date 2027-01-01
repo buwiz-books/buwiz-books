@@ -170,6 +170,8 @@ pub(crate) struct DoorEntryInput {
     pub description: String,
     /// The entry that this one is posted instead of.
     pub replaces: Option<Uuid>,
+    /// Accounts that the lines may have although they are not active any more.
+    pub kept_accounts: Vec<Uuid>,
     pub lines: Vec<DoorLine>,
 }
 
@@ -179,6 +181,7 @@ struct EntryOrigin {
     tax_day: Option<Date>,
     reverses: Option<Uuid>,
     replaces: Option<Uuid>,
+    kept_accounts: Vec<Uuid>,
 }
 
 impl EntryOrigin {
@@ -188,6 +191,7 @@ impl EntryOrigin {
             tax_day: None,
             reverses: None,
             replaces: None,
+            kept_accounts: Vec::new(),
         }
     }
 }
@@ -550,6 +554,7 @@ impl JournalService {
                 tax_day: input.tax_day,
                 reverses: None,
                 replaces: input.replaces,
+                kept_accounts: input.kept_accounts,
             },
             &locations,
         )
@@ -610,6 +615,7 @@ impl JournalService {
             tax_day,
             reverses: Some(journal_id),
             replaces: None,
+            kept_accounts: Vec::new(),
         };
         let taken_back = Self::write_entry(workspace_id, actor_user_id, entry, &lines, true, origin).await?;
         Self::link_take_back(workspace_id, journal_id, taken_back.header.id).await?;
@@ -679,6 +685,7 @@ impl JournalService {
             input.exchange_rate.clone(),
             &input.lines,
             post_immediately,
+            &origin.kept_accounts,
         )
         .await?;
         for (line, location_id) in resolved_lines.iter_mut().zip(locations) {
@@ -741,6 +748,7 @@ impl JournalService {
             tax_day,
             reverses,
             replaces,
+            kept_accounts: _,
         } = origin;
         let header: JournalHeader = db::query!(
             "INSERT INTO journal_headers (
@@ -829,6 +837,7 @@ impl JournalService {
             input.exchange_rate,
             &input.lines,
             false,
+            &[],
         )
         .await?;
 
@@ -1580,6 +1589,7 @@ impl JournalService {
                 rep_input.exchange_rate,
                 &rep_input.lines,
                 true,
+                &[],
             )
             .await?;
 
@@ -1696,6 +1706,7 @@ impl JournalService {
         explicit_rate: Option<Decimal>,
         lines: &[JournalLineInput],
         require_balanced: bool,
+        kept_accounts: &[Uuid],
     ) -> laravel::Result<Vec<ResolvedLine>> {
         if lines.len() < 2 {
             return Err(laravel::Error::msg("Journal entry requires at least two lines"));
@@ -1741,7 +1752,7 @@ impl JournalService {
                     "Account {acct_id} does not belong to this workspace"
                 )));
             };
-            if !row.is_active {
+            if !row.is_active && !kept_accounts.contains(&acct_id) {
                 return Err(laravel::Error::msg(format!(
                     "Account {acct_id} is inactive and cannot be used in a journal"
                 )));

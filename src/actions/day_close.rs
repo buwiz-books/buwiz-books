@@ -24,6 +24,7 @@ use super::kinds::{Blanks, Filled, Kind, NeedsBlank, Who, name_key};
 use super::receipts::Receipt;
 use super::shop_save::open_shop;
 use super::start_numbers::{InPlace, Start, assert_can_be_the_first_number, assert_fits_the_first_day};
+use super::undo::with_accounts;
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::journal::DoorLine;
@@ -41,7 +42,7 @@ const BORROWED: MappedAccount = MappedAccount {
 pub(super) const OLD_DEBT: &str = "old_debt";
 
 /// The part of a morning that was typed, as in the entry of the first numbers.
-const START: &str = "start";
+pub(super) const START: &str = "start";
 
 #[derive(Clone)]
 pub(crate) struct DayClose {
@@ -352,7 +353,10 @@ impl DayClose {
         };
         assert_has_no_vat(&income)?;
 
-        let mut places = Places::of(workspace_id, &shop).await?;
+        let of_the_day = again
+            .map(|again| again.saved.places_of_the_day.clone())
+            .unwrap_or_default();
+        let mut places = Places::of(workspace_id, &shop, of_the_day).await?;
         if let (Some(box_id), Some(_)) = (shop.box_place_id, &self.stays_for_tomorrow) {
             places.key(box_id).await?;
         }
@@ -392,15 +396,23 @@ impl DayClose {
         let gap_answer = self.answer_about_the_gap(&sum, again)?;
 
         let debt_day = DebtDay::of(workspace_id, start.as_ref(), self.day).await?;
-        let mut lines = first_number_lines(workspace_id, &places, first_number.as_ref()).await?;
-        lines.extend(evening_lines(workspace_id, &sum, &places, &people, &told.costs, &income).await?);
-        lines.extend(old_debt_lines(workspace_id, &owed_from_before, &debt_day, self.day).await?);
+        let accounts = Accounts {
+            workspace_id,
+            places: &places,
+            costs: &told.costs,
+            income: &income,
+            saved: again.map(|again| again.saved),
+        };
+        let mut lines = first_number_lines(&accounts, first_number.as_ref()).await?;
+        lines.extend(evening_lines(&accounts, &sum, &people).await?);
+        lines.extend(old_debt_lines(&accounts, &owed_from_before, &debt_day, self.day).await?);
         Ok(DayPlan {
             open_days_before: match self.day.yesterday() {
                 Ok(yesterday) => missing_days(workspace_id, &shop, FIRST_DAY, yesterday).await?,
                 Err(_) => Vec::new(),
             },
             replaces_total: again.map(|again| again.saved.total_id),
+            kept_accounts: again.map(|again| again.saved.accounts()).unwrap_or_default(),
             kept_debts: kept_debts.into_iter().cloned().collect(),
             day: self.day,
             said_total: self.said_total,
@@ -458,12 +470,38 @@ impl DebtDay {
     }
 }
 
-/// The entry of a morning that was typed: the first number of the drawer, against Owner's Capital.
-async fn first_number_lines(
+/// Where the accounts of the lines come from.
+struct Accounts<'a> {
     workspace_id: Uuid,
-    places: &Places,
-    first_number: Option<&Decimal>,
-) -> laravel::Result<Vec<DayLine>> {
+    places: &'a Places,
+    costs: &'a [PlannedCost],
+    income: &'a Account,
+    /// The day that is posted again. What it used already stays.
+    saved: Option<&'a SavedEvening>,
+}
+
+impl Accounts<'_> {
+    async fn of(&self, role: &Role) -> laravel::Result<LineAccount> {
+        let workspace_id = self.workspace_id;
+        if let Some(account) = self.saved.and_then(|saved| saved.account_of(role)) {
+            return Ok(LineAccount::Known(account));
+        }
+        match role {
+            Role::Place(key) => self.places.account(key).await,
+            Role::Owes(_) => LineAccount::mapped(workspace_id, "accounts_receivable").await,
+            Role::Sales => Ok(LineAccount::Known(self.income.clone().into())),
+            Role::Cost(position) => Ok(LineAccount::Known(self.costs[*position].account.clone())),
+            Role::OwnerTook => LineAccount::mapped(workspace_id, "owner_draw").await,
+            Role::OwnerPut => LineAccount::mapped(workspace_id, "owner_equity").await,
+            Role::Deposit(_) => LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await,
+            Role::Borrowed(_) => LineAccount::when_needed(workspace_id, &BORROWED).await,
+            Role::Gap => LineAccount::mapped(workspace_id, "drawer_gap").await,
+        }
+    }
+}
+
+/// The entry of a morning that was typed: the first number of the drawer, against Owner's Capital.
+async fn first_number_lines(accounts: &Accounts<'_>, first_number: Option<&Decimal>) -> laravel::Result<Vec<DayLine>> {
     let Some(amount) = first_number else {
         return Ok(Vec::new());
     };
@@ -475,51 +513,24 @@ async fn first_number_lines(
         on_another_day: None,
     };
     Ok(vec![
-        line(
-            LineAccount::of_place(workspace_id, places.get(DRAWER)?).await?,
-            amount.clone(),
-        ),
-        line(LineAccount::mapped(workspace_id, "owner_equity").await?, -amount),
+        line(accounts.of(&Role::Place(DRAWER.into())).await?, amount.clone()),
+        line(accounts.of(&Role::OwnerPut).await?, -amount),
     ])
 }
 
 /// The lines of the sum, each with the account and the person of its role.
-async fn evening_lines(
-    workspace_id: Uuid,
-    sum: &Sum,
-    places: &Places,
-    people: &People,
-    costs: &[PlannedCost],
-    income: &Account,
-) -> laravel::Result<Vec<DayLine>> {
+async fn evening_lines(accounts: &Accounts<'_>, sum: &Sum, people: &People) -> laravel::Result<Vec<DayLine>> {
     let mut lines = Vec::new();
     for part in &sum.parts {
         for line in &part.lines {
-            let (account, person_id) = match &line.role {
-                Role::Place(key) => (LineAccount::of_place(workspace_id, places.get(key)?).await?, None),
-                Role::Owes(id) => (
-                    LineAccount::mapped(workspace_id, "accounts_receivable").await?,
-                    Some(id),
-                ),
-                Role::Sales => (LineAccount::Known(income.clone().into()), None),
-                Role::Cost(position) => (LineAccount::Known(costs[*position].account.clone()), None),
-                Role::OwnerTook => (LineAccount::mapped(workspace_id, "owner_draw").await?, None),
-                Role::OwnerPut => (LineAccount::mapped(workspace_id, "owner_equity").await?, None),
-                Role::Deposit(id) => (
-                    LineAccount::when_needed(workspace_id, &CUSTOMER_DEPOSITS).await?,
-                    Some(id),
-                ),
-                Role::Borrowed(id) => (LineAccount::when_needed(workspace_id, &BORROWED).await?, Some(id)),
-                Role::Gap => (LineAccount::mapped(workspace_id, "drawer_gap").await?, None),
-            };
-            let person = match (&line.role, person_id) {
-                (Role::Cost(position), _) => costs[*position].person.clone(),
-                (_, Some(id)) => Some(people.with_id(id)?),
-                (_, None) => None,
+            let person = match &line.role {
+                Role::Cost(position) => accounts.costs[*position].person.clone(),
+                Role::Owes(id) | Role::Deposit(id) | Role::Borrowed(id) => Some(people.with_id(id)?),
+                Role::Place(_) | Role::Sales | Role::OwnerTook | Role::OwnerPut | Role::Gap => None,
             };
             lines.push(DayLine {
                 part: part.name,
-                account,
+                account: accounts.of(&line.role).await?,
                 person,
                 amount: line.amount.clone(),
                 on_another_day: None,
@@ -531,7 +542,7 @@ async fn evening_lines(
 
 /// Two lines for each debt from before, in the order of the debts.
 async fn old_debt_lines(
-    workspace_id: Uuid,
+    accounts: &Accounts<'_>,
     owed_from_before: &[(Person, Decimal)],
     debt_day: &DebtDay,
     day: Date,
@@ -540,13 +551,13 @@ async fn old_debt_lines(
     let tax_day = (entry_day != first_day).then_some(first_day);
     let mut lines = Vec::new();
     for (person, amount) in owed_from_before {
-        for (source_key, person, amount) in [
-            ("accounts_receivable", Some(person.clone()), amount.clone()),
-            ("owner_equity", None, -amount),
+        for (role, person, amount) in [
+            (Role::Owes(person.id.to_string()), Some(person.clone()), amount.clone()),
+            (Role::OwnerPut, None, -amount),
         ] {
             lines.push(DayLine {
                 part: OLD_DEBT,
-                account: LineAccount::mapped(workspace_id, source_key).await?,
+                account: accounts.of(&role).await?,
                 person,
                 amount,
                 on_another_day: (first_day != day).then_some((entry_day, tax_day)),
@@ -560,9 +571,9 @@ fn amount_of(line: &Blanks) -> Decimal {
     line.money("amount").expect("a needed blank")
 }
 
-/// The income account of the shop, with the labels that the sale copies.
-pub(super) async fn account_for_sales(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
-    let account: Account = db::query!(
+/// An income account of a shop or of a saved day, also when it is not active any more.
+pub(super) async fn sales_account(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+    db::query!(
         "SELECT id, workspace_id, parent_id, account_number, name, account_type, subtype, normal_balance,
                 currency_code, description, is_system, is_active, bir_income_category, vat_classification,
                 is_vat_exempt, default_atc_code, created_at, updated_at
@@ -571,7 +582,12 @@ pub(super) async fn account_for_sales(workspace_id: Uuid, account_id: Uuid) -> l
     )
     .select_one_as()
     .await?
-    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))?;
+    .ok_or_else(|| laravel::Error::msg("The income account of this shop is gone"))
+}
+
+/// The income account of the shop, with the labels that the sale copies.
+async fn account_for_sales(workspace_id: Uuid, account_id: Uuid) -> laravel::Result<Account> {
+    let account = sales_account(workspace_id, account_id).await?;
     if !account.is_active {
         return Err(laravel::Error::msg(format!(
             "The income account '{} {}' of the shop is not active. Activate it first.",
@@ -595,14 +611,17 @@ fn assert_has_no_vat(account: &Account) -> laravel::Result<()> {
 struct Places {
     workspace_id: Uuid,
     shop: Shop,
+    /// The places that the saved day has already.
+    of_the_day: BTreeSet<Uuid>,
     by_key: BTreeMap<String, ShopPlace>,
 }
 
 impl Places {
-    async fn of(workspace_id: Uuid, shop: &Shop) -> laravel::Result<Self> {
+    async fn of(workspace_id: Uuid, shop: &Shop, of_the_day: BTreeSet<Uuid>) -> laravel::Result<Self> {
         let mut places = Self {
             workspace_id,
             shop: shop.clone(),
+            of_the_day,
             by_key: BTreeMap::new(),
         };
         if let Some(drawer_id) = shop.drawer_place_id {
@@ -620,7 +639,11 @@ impl Places {
             place_id.to_string()
         };
         if !self.by_key.contains_key(&key) {
-            let place = evening::place_of(self.workspace_id, &self.shop, place_id).await?;
+            let place = if self.of_the_day.contains(&place_id) {
+                evening::place_as_saved(self.workspace_id, place_id).await?
+            } else {
+                evening::place_of(self.workspace_id, &self.shop, place_id).await?
+            };
             self.by_key.insert(key.clone(), place);
         }
         Ok(key)
@@ -642,6 +665,15 @@ impl Places {
         let key = self.key_or_drawer(blank, place_id).await?;
         evening::assert_holds_money(self.get(&key)?)?;
         Ok(key)
+    }
+
+    async fn account(&self, key: &str) -> laravel::Result<LineAccount> {
+        let place = self.get(key)?;
+        if self.of_the_day.contains(&place.id) {
+            LineAccount::of_place_as_saved(self.workspace_id, place).await
+        } else {
+            LineAccount::of_place(self.workspace_id, place).await
+        }
     }
 
     fn get(&self, key: &str) -> laravel::Result<&ShopPlace> {
@@ -1241,6 +1273,8 @@ pub(crate) struct DayPlan {
     gap_answer: Option<String>,
     open_days_before: Vec<Date>,
     lines: Vec<DayLine>,
+    /// The accounts that the day has already.
+    kept_accounts: Vec<Uuid>,
     /// The total that a fix writes again.
     replaces_total: Option<Uuid>,
     /// The debts from before that a fix leaves as they are.
@@ -1272,6 +1306,7 @@ pub(super) fn day_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
         day,
         entry_day: None,
         words,
+        keeps: &[],
     }
 }
 
@@ -1282,6 +1317,7 @@ pub(super) fn debt_record(id: Uuid, day: Date, words: &str) -> Record<'_> {
         day,
         entry_day: None,
         words,
+        keeps: &[],
     }
 }
 
@@ -1555,39 +1591,49 @@ impl DayPlan {
         Ok(books::in_parts(lines))
     }
 
-    /// What `books::show` would post for the day and for its new debts from before. An account that is not made yet has
-    /// no lines in the books, so its part counts as changed.
+    /// What `books::show` would post for the day and for its new debts from before, each line with its account. An
+    /// account that is not made yet has its name and no ID.
     pub(super) async fn planned_lines(
         &self,
         workspace_id: Uuid,
         record: &Record<'_>,
-    ) -> laravel::Result<Vec<PlannedLine>> {
-        let lines = self.lines.iter().filter(|line| line.part != OLD_DEBT);
-        let lines = lines.map(|line| {
-            let account_id = line.account.id().unwrap_or_default();
+    ) -> laravel::Result<Vec<(PlannedLine, CostAccount)>> {
+        // Each account that is not made yet stands for itself, so that lines of two of them are never added up.
+        let mut not_made: BTreeMap<&str, Uuid> = BTreeMap::new();
+        for line in self.lines.iter().filter(|line| line.account.id().is_none()) {
+            not_made.entry(line.account.name()).or_insert_with(str::uuid);
+        }
+        let planned_line = |line: &DayLine| {
+            let account_id = line.account.id().unwrap_or_else(|| not_made[line.account.name()]);
             (line.part.to_string(), self.line_on(account_id, line))
-        });
+        };
+        let lines = self.lines.iter().filter(|line| line.part != OLD_DEBT).map(planned_line);
         let mut planned = books::planned_lines(workspace_id, record, books::in_parts(lines)).await?;
         for two_lines in self.old_debt_lines().chunks(2) {
-            let lines = two_lines.iter().map(|line| {
-                let account_id = line.account.id().unwrap_or_default();
-                (line.part.to_string(), self.line_on(account_id, line))
-            });
+            let lines = two_lines.iter().map(|line| planned_line(line));
             // The row of the debt is not there yet, so nothing stands for it.
             let record = Record {
                 entry_day: Some(self.debt_day.entry_day),
+                keeps: &self.kept_accounts,
                 ..debt_record(Uuid::nil(), self.debt_day.first_day, "")
             };
             planned.extend(books::planned_lines(workspace_id, &record, books::in_parts(lines)).await?);
         }
-        Ok(planned)
-    }
-
-    /// The name of the account of a part that is not made yet.
-    pub(super) fn new_account_of(&self, part: &str) -> Option<&str> {
-        let mut lines = self.lines.iter();
-        let line = lines.find(|line| line.part == part && line.account.id().is_none())?;
-        Some(line.account.name())
+        let mut lines = Vec::new();
+        for line in planned {
+            match not_made.iter().find(|(_, id)| **id == line.account_id) {
+                Some((name, _)) => {
+                    let account = CostAccount {
+                        id: Uuid::nil(),
+                        account_number: String::new(),
+                        name: (*name).to_string(),
+                    };
+                    lines.push((line, account));
+                }
+                None => lines.extend(with_accounts(workspace_id, vec![line]).await?),
+            }
+        }
+        Ok(lines)
     }
 
     /// Two for each debt, in the order of the debts.
@@ -1615,6 +1661,7 @@ impl DayPlan {
             let words = format!("{} owed this from before", debt.name);
             let record = Record {
                 entry_day: Some(self.debt_day.entry_day),
+                keeps: &self.kept_accounts,
                 ..debt_record(debt.id, self.debt_day.first_day, &words)
             };
             let entries = books::show(

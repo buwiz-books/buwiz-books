@@ -21,6 +21,7 @@ use super::door::{Answer, Answers, Plan, Save, Work, Written, write_this_today};
 use super::evening::{self, People, Without, assert_nobody_paid_too_much, saved_record, version_that_counts};
 use super::kinds::{Blanks, NeedsBlank, Who, name_key};
 use super::receipts::Receipt;
+use super::start_numbers::{InPlace, assert_fits_the_first_day};
 use super::undo::{shown_line, with_accounts};
 use crate::accounting::PeriodCloseService;
 
@@ -261,11 +262,7 @@ impl Work for DayFix {
         assert_nobody_paid_too_much(workspace_id, &owing, Without::Day(saved.row.id), &moves).await?;
 
         let drawer_account_id = match saved.shop.drawer_place_id {
-            Some(drawer_id) => Some(
-                evening::place_of(workspace_id, &saved.shop, drawer_id)
-                    .await?
-                    .account_id,
-            ),
+            Some(drawer_id) => Some(evening::place_as_saved(workspace_id, drawer_id).await?.account_id),
             None => None,
         };
         let mut plan = FixPlan {
@@ -599,23 +596,14 @@ impl FixPlan {
         let words = words_of(&self.evening.shop.name);
         let record = day_record(self.saved.row.id, self.saved.row.day, &words);
         let mut lines = self.evening.planned_lines(workspace_id, &record).await?;
+        let mut others = Vec::new();
         for (record, _) in self.removed_debt_records() {
-            lines.extend(books::planned_lines(workspace_id, &record, Vec::new()).await?);
+            others.extend(books::planned_lines(workspace_id, &record, Vec::new()).await?);
         }
         for (record, _, parts) in self.cost_parts() {
-            lines.extend(books::planned_lines(workspace_id, &record, parts).await?);
+            others.extend(books::planned_lines(workspace_id, &record, parts).await?);
         }
-        let (new, known): (Vec<_>, Vec<_>) = lines.into_iter().partition(|line| line.account_id.is_nil());
-        let mut lines = with_accounts(workspace_id, known).await?;
-        lines.extend(new.into_iter().map(|line| {
-            let name = self.evening.new_account_of(&line.part).unwrap_or_default().to_string();
-            let account = CostAccount {
-                id: Uuid::nil(),
-                account_number: String::new(),
-                name,
-            };
-            (line, account)
-        }));
+        lines.extend(with_accounts(workspace_id, others).await?);
         Ok(lines)
     }
 
@@ -936,6 +924,19 @@ impl StandingFix {
         .await?;
         let people = moves.iter().map(|(person_id, ..)| *person_id).chain(now).collect();
         assert_nobody_paid_too_much(workspace_id, &people, Without::Day(id), &moves).await?;
+
+        let places: Vec<Uuid> = db::query!(
+            "SELECT DISTINCT place_id FROM money_lines
+             WHERE workspace_id = {workspace_id} AND why <> 'start'
+               AND id = ANY(string_to_array({money_lines}, ',')::uuid[])
+             ORDER BY 1"
+        )
+        .select_as()
+        .await?;
+        for place_id in places {
+            let place = evening::place_as_saved(workspace_id, place_id).await?;
+            assert_fits_the_first_day(workspace_id, &place, InPlace::LineThatComesBack(day)).await?;
+        }
 
         let debt_entry_day = match debts.first() {
             Some(debt) => Some(DebtDay::on(workspace_id, debt.day, day).await?.entry_day),

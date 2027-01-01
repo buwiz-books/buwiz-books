@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::cost_words::CostAccount;
-use super::day_close::{DayClose, DebtLine, MoneyInLine, NotPaidLine, PaidLine, WhyIn, account_for_sales};
+use super::day_close::{DayClose, DebtLine, MoneyInLine, NotPaidLine, OLD_DEBT, PaidLine, START, WhyIn, sales_account};
+use super::day_sum::Role;
 use super::evening::{self, Person};
 use super::kinds::{Blanks, Who};
 use super::receipts::Receipt;
@@ -122,6 +123,18 @@ struct CostRow {
     place_id: Uuid,
 }
 
+/// A line of an entry that stands for the day, or for a debt from before that it wrote down.
+#[derive(db::FromRow)]
+struct StandingLine {
+    part: String,
+    account_id: Uuid,
+    account_number: String,
+    account: String,
+    person_id: Option<Uuid>,
+    amount: Decimal,
+    is_of_a_place: bool,
+}
+
 /// A saved day as its rows have it now.
 pub(super) struct SavedEvening {
     pub row: ShopDay,
@@ -143,6 +156,9 @@ pub(super) struct SavedEvening {
     income_category: Option<String>,
     vat_class: Option<String>,
     places: BTreeMap<Uuid, String>,
+    /// The places that the day has already.
+    pub places_of_the_day: BTreeSet<Uuid>,
+    standing: Vec<StandingLine>,
 }
 
 impl SavedEvening {
@@ -267,6 +283,36 @@ impl SavedEvening {
                 });
             }
         }
+        let standing: Vec<StandingLine> = db::query!(
+            "SELECT source.part, a.id AS account_id, a.account_number, a.name AS account, l.party_id AS person_id,
+                    l.debit - l.credit AS amount,
+                    EXISTS (
+                        SELECT 1 FROM financial_accounts p
+                        WHERE p.workspace_id = a.workspace_id AND p.account_id = a.id
+                    ) AS is_of_a_place
+             FROM entry_sources source
+             JOIN journal_headers h ON h.workspace_id = source.workspace_id AND h.id = source.journal_id
+             JOIN journal_lines l ON l.workspace_id = h.workspace_id AND l.journal_header_id = h.id
+             JOIN accounts a ON a.workspace_id = l.workspace_id AND a.id = l.account_id
+             WHERE source.workspace_id = {workspace_id} AND NOT source.takes_back AND h.reversed_by_journal_id IS NULL
+               AND (
+                   (source.record_type = 'shop_day' AND source.record_id = {day_id})
+                   OR (source.record_type = 'sale' AND source.record_id IN (
+                       SELECT id FROM sales
+                       WHERE workspace_id = {workspace_id} AND shop_day_id = {day_id} AND kind = 'old_debt'
+                         AND state = 'counted'
+                   ))
+               )
+             ORDER BY source.record_type DESC, source.version, source.part, h.id, l.line_number"
+        )
+        .select_as()
+        .await?;
+        let places_of_the_day = money.iter().map(|(.., place_id, _)| *place_id);
+        let places_of_the_day = places_of_the_day
+            .chain(wallet_in.iter().map(|(place_id, _)| *place_id))
+            .chain(shop.drawer_place_id)
+            .collect();
+
         // When everything stays, what stays follows the count.
         let stays_for_tomorrow = row
             .stays_for_tomorrow
@@ -311,16 +357,63 @@ impl SavedEvening {
             income_category,
             vat_class,
             places: places.into_iter().collect(),
+            places_of_the_day,
+            standing,
         })
     }
 
-    /// The account of the saved sales, with the tax labels that they have.
+    /// The account of the saved sales, with the tax labels that they have. It may be inactive by now.
     pub async fn income(&self, workspace_id: Uuid) -> laravel::Result<Account> {
-        let account = account_for_sales(workspace_id, self.income_account_id).await?;
+        let account = sales_account(workspace_id, self.income_account_id).await?;
         Ok(Account {
             bir_income_category: self.income_category.clone(),
             vat_classification: self.vat_class.clone(),
             ..account
+        })
+    }
+
+    /// Every account in the entries of the day.
+    pub fn accounts(&self) -> Vec<Uuid> {
+        self.standing.iter().map(|line| line.account_id).collect()
+    }
+
+    /// The account that the day used for this, when the entries say it and not a place, the shop or a cost.
+    ///
+    /// Decided: a day that is posted again keeps the accounts that it had, also when a mapping points at another one by
+    /// now, so that only the numbers change. The price is that a new mapping counts from the next day that is closed.
+    pub fn account_of(&self, role: &Role) -> Option<CostAccount> {
+        let of_parts = |parts: &[&str], is_it: &dyn Fn(&StandingLine) -> bool| {
+            let mut lines = self.standing.iter();
+            lines.find(|line| parts.contains(&line.part.as_str()) && !line.is_of_a_place && is_it(line))
+        };
+        let of_person = |wanted: &dyn Fn(&WhyIn) -> bool| {
+            let money = self.told.money_in_no_sale.iter().filter(|money| wanted(&money.why));
+            let people: BTreeSet<Uuid> = money.clone().filter_map(|money| known(money.why.person()?)).collect();
+            people.into_iter().find_map(|person_id| {
+                let of_this = money
+                    .clone()
+                    .filter(|money| money.why.person() == Some(&Who::Known(person_id)));
+                let amount: Decimal = of_this.map(|money| &money.amount).sum();
+                of_parts(&["other_in"], &|line| {
+                    line.person_id == Some(person_id) && line.amount == -&amount
+                })
+            })
+        };
+        let line = match role {
+            Role::Owes(_) => of_parts(&["sales", "old_debts", OLD_DEBT], &|line| line.person_id.is_some()),
+            Role::OwnerTook => of_parts(&["owner"], &|_| true),
+            Role::OwnerPut => of_parts(&["other_in", START, OLD_DEBT], &|line| line.person_id.is_none()),
+            Role::Gap => of_parts(&["sales"], &|line| {
+                line.person_id.is_none() && line.account_id != self.income_account_id
+            }),
+            Role::Deposit(_) => of_person(&|why| matches!(why, WhyIn::Deposit(_))),
+            Role::Borrowed(_) => of_person(&|why| matches!(why, WhyIn::Borrowed(_))),
+            Role::Place(_) | Role::Sales | Role::Cost(_) => None,
+        }?;
+        Some(CostAccount {
+            id: line.account_id,
+            account_number: line.account_number.clone(),
+            name: line.account.clone(),
         })
     }
 

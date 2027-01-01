@@ -6,6 +6,7 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
+use super::Action;
 use super::day_close::assert_day_of_shop;
 use super::door::{Answer, Plan, Save, Work, Written};
 use super::evening;
@@ -29,6 +30,12 @@ impl Work for DayRest {
             day: blanks.day("day").expect("a needed blank"),
             is_every_week: blanks.words("how_often").expect("a needed blank") == "every_week",
         })
+    }
+
+    /// Decided: the open days of a shop have one right, the one of `shop.save`, wherever they change. The price is that an
+    /// admin who finds a weekday closed asks the owner.
+    fn also_does(&self) -> Option<Action> {
+        self.is_every_week.then_some(Action::ShopSave)
     }
 
     fn own_key(&self) -> Option<String> {

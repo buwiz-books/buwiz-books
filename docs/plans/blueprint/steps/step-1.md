@@ -831,12 +831,30 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | A line that the saved day does not have any more | refused: "This line is not in the saved day any more. Look at the day again." |
 | A cost that the drawer paid before the closing gets another place | refused: take it out here, and save it again from the other place |
 | What a closing refuses or asks about the evening | the same answer. A gap and an old debt that did not change are not asked again |
+| The fix names a place or an account that the day does not have yet, and it is not active | refused, with its name, at the look already: "Cash in Bank is not active. Activate it first, or choose another place." |
 | Rule 2. Nothing is different | refused, without any question and also in closed books: "Nothing is different. The day stays as it is saved." with the receipt of the day |
 | Rule 1. What stays in the drawer changes, and a later day that counted the drawer is saved | refused: "This changes what stays in the drawer, and later days are saved. Take the later days back first, the last one first: 2027-01-19." When one of them is in the closed books: "Open them first, then take the later days back" |
 | Rule 1. Anything else changes, and later days are saved | done |
 | A person would have paid more than they owe on a later day | refused: that payment goes first |
 | Rule 4. The entries that change are in closed books | "Write this today?" Yes: the take-back and the new entry are dated today, with the day as their tax day |
 | Anything else | done. Rule 3: one receipt. The card shows the day as it was and as it will be, and the entries that are taken back and posted. Only the parts that change are posted again |
+
+**What a saved day holds stays valid.** For a fix and for the Undo of a fix.
+
+| What is not active any more, or has changed | The answer |
+|---|---|
+| A place, its account, the income account, the account of a cost or a person that the saved day has already | done. A cost keeps its account while its words stay |
+| An account behind a mapping, such as what people owe us, when the mapping points at another one by now | done, with the account that the day had. The price: a new mapping counts from the next day that is closed |
+| A place or an account that only the fix names | refused, with its name |
+| A place that holds another currency by now | refused, with its name |
+
+**The card is true.** What the save checks, the look checks too: the accounts, the places, the first days, the later days and the bank matches. So a look that says "ready" is followed by a save that is done, when nothing changed in between.
+
+| What the save posts | What the card shows |
+|---|---|
+| A line | the name of its account, its side, its amount, its day and its tax day |
+| Two lines for two accounts that the save makes, such as a deposit of 200 and 500 borrowed, also from one person | two lines, each under its own name |
+| A part of the day that does not change | nothing |
 
 **What a fix writes.** The rows of the evening become replaced, and the new ones point to them. A cost with a receipt of its own, and the row of the day, stay one row with the next version. A debt from before that did not change keeps its row.
 
@@ -848,19 +866,22 @@ The morning number is not in it. A wrong morning takes the days back, by rules A
 | A newer fix is there. The Undo of a closing that a fix changed is refused in the same way | refused: "Something newer changed this day. Take that back first." |
 | An old cost that a fix changed | refused: "Something newer changed this cost. Take that back first." After the Undo of the fix it can be taken back again |
 | What stays in the drawer would change, and a later day is saved | refused, as in rule 1 |
+| A money line that comes back is before the first day of its place, by rule C of 8 | refused: "This is before the first day of GCash, 2027-01-20. Fix the day instead, or change the first numbers of GCash to 2027-01-18 or earlier." |
+| A place, an account or a person of the day before the fix is not active any more | done |
 | The entries of the fix are in closed books | "Write this today?" The day stays saved, so it is not refused like the Undo of a closing. A fix that was written in the open month is taken back there without a question, with the same tax day |
 
 **What day.rest answers** (shop, day, how_often: once or every_week)
 
 | What is there | The answer |
 |---|---|
+| every_week, from somebody who is not the owner | 403, at the look already, with the words that shop.save answers. once is for everyone who may book |
 | The day is saved | refused: "2027-01-18 is saved, so it is not a rest day." with the receipt of the day |
 | Rule 5. Money of the shop on that day | refused, and it names it: "Ice 90 is saved for 2027-01-18, so it is not a rest day." A first number is a count, and not money of the day |
 | The day is after today, before the year 2000 or before the first day of the shop | refused |
 | every_week on the only open weekday of the shop | refused: "A shop is open on at least one day of the week." |
 | It is a rest day already, and nothing else changes | refused: "2027-01-18 is a rest day already." |
 | once | done. The day is a rest day. 0 entries, also in closed books |
-| every_week | done. The same, and the weekday leaves the open days of the shop. The price: earlier days of that weekday are not missing any more either |
+| every_week | done. The same, and the weekday leaves the open days of the shop. The price: earlier days of that weekday are not missing any more either. The owner puts the weekday back with the open days in shop.save |
 | Its Undo | refused. A closing wins over a rest day, and a cost makes it an open day again |
 
 missing_days(shop, from, to) gives the days on which the shop is open and that are neither saved nor a rest day. It never gives a day before the first day of the shop. The closing uses it for the open days before.
@@ -883,6 +904,7 @@ No answer names a profit.
 | A fix | an Undo of the closing is refused: something newer changed the day |
 | An Undo of the closing | a fix is refused: the day is not saved |
 | A cost, or a closing | a rest day is refused |
+| A rest day | a cost is saved, and makes it an open day again |
 
 All of them take the row of the shop day first, and then the row of the shop, as in 8. A cost from any place takes the row of its day from now on, so that a rest day sees it.
 
@@ -901,6 +923,11 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.
 - `undo_of_a_fix_brings_back_the_day_before_it`: 3,850.
 - `a_fix_in_a_closed_month_keeps_the_tax_day`: December 31, 2026 goes from 3,850 to 3,950 on January 18, 2027. The take-back of 3,850 and the new entry of 3,950 have entry_date January 18 and tax_day December 31. October to December 3,950, January to March 0.
+- `what_a_saved_day_holds_stays_valid`: every place, account and mapping of the day is set inactive or moved. Three fixes and their Undo are done, and only the old accounts move. `what_a_fix_names_first_has_to_be_active`.
+- `an_undo_of_a_fix_keeps_the_first_day_of_a_place`: and both steps that the answer names work. `an_undo_of_a_fix_looks_at_the_currency_of_a_place`.
+- `the_card_shows_every_line_under_its_own_account`. Every look in these tests that is ready is followed by a save that is done and posts what the card showed, account by account.
+- `a_shop_without_a_drawer_is_fixed_too`: 5,000 becomes 5,500.
+- `only_the_owner_closes_a_weekday`: an admin and an accountant get 403 for every week, and done for once. `a_rest_day_and_a_cost_at_the_same_moment`.
 - `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.
 - `a_business_in_another_country_has_no_invoice_line`.
 - `one_day_never_says_profit`.

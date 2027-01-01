@@ -182,6 +182,11 @@ pub(crate) trait Work: Sized {
     /// Takes the answers of the person. Only an action with questions of its own needs them.
     fn hear(&mut self, _answers: &Answers) {}
 
+    /// Another action that these blanks do a part of, so that the person needs its right too.
+    fn also_does(&self) -> Option<Action> {
+        None
+    }
+
     /// The only `repeat_key` that the action takes. None takes the key that the phone made.
     fn own_key(&self) -> Option<String>;
 
@@ -356,6 +361,9 @@ async fn open<W: Work>(
         Err(blanks) => return Ok(Answer::NeedsBlank { blanks }),
     };
 
+    if let Some(other) = work.also_does() {
+        assert_may(workspace_id, actor_user_id, role, other.listed()).await?;
+    }
     work.hear(&act.answers);
 
     if let Some(own_key) = work.own_key()
