@@ -3,27 +3,28 @@ import { cardsOf } from '@/lib/act';
 import { phoneStorage } from '@/lib/phoneStorage';
 
 /**
- * Decided: the cards of this person leave the phone before the request, and come back when it fails, because a page that
- * is closed in between must not leave them on a shared phone. The price is that closing it then loses a locked card.
+ * Decided: the cards of this person come back only when the sign-out got no answer at all, because privacy on a shared
+ * phone comes first. The price is that an answer with an error loses a locked card, and a saved cost that is typed again
+ * meets "another one?".
  */
 export function signOut(userId: string | undefined) {
     const start = cardsOf(userId);
+    // Before the request, because the page can be closed in between.
     const cards = takeOff(start);
-    let isFailed = false;
-    const fail = () => {
-        isFailed = true;
+    let isAnswered = true;
+    const noAnswer = () => {
+        isAnswered = false;
         putBack(cards);
     };
     router.post('/logout', undefined, {
-        onHttpException: fail,
-        // Any other error of a visit comes after the answer, so the person is signed out.
+        // Every other error of a visit comes after the answer.
         onNetworkError: (error) => {
-            if (error.name === 'HttpNetworkError') fail();
+            if (error.name === 'HttpNetworkError') noAnswer();
         },
-        onCancel: fail,
+        onCancel: noAnswer,
         // A second tap cancels the first request, which puts the cards back.
         onFinish: () => {
-            if (!isFailed) takeOff(start);
+            if (isAnswered) takeOff(start);
         },
     });
 }

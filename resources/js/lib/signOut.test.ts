@@ -5,7 +5,8 @@ import { signOut } from './signOut';
 const post = vi.hoisted(() => vi.fn<(url: string, data: undefined, options: Callbacks) => void>());
 vi.mock('@inertiajs/react', () => ({ router: { post }, usePage: () => ({}) }));
 
-type Callbacks = Required<Pick<VisitOptions, 'onHttpException' | 'onNetworkError' | 'onCancel' | 'onFinish'>>;
+type Callbacks = Required<Pick<VisitOptions, 'onNetworkError' | 'onCancel' | 'onFinish'>> &
+    Pick<VisitOptions, 'onHttpException'>;
 
 const locked = JSON.stringify({ isLocked: true });
 const INDEX = 'books.act.1:1:carinderia:cost.save';
@@ -47,14 +48,22 @@ function press(): Callbacks {
 
 type End = (calls: Callbacks) => unknown;
 const noInternet = Object.assign(new Error('No answer'), { name: 'HttpNetworkError' });
-const answers = (status: number) => ({ status, data: '', headers: {} });
+const answers =
+    (status: number, headers = {}): End =>
+    (calls) =>
+        calls.onHttpException?.({ status, data: '', headers });
 
 it.each<[string, End, 'gone' | 'there']>([
-    ['it succeeds', () => {}, 'gone'],
-    ['it succeeds, and the next page does not load', (calls) => calls.onNetworkError(new Error('No chunk')), 'gone'],
-    ['no internet', (calls) => calls.onNetworkError(noInternet), 'there'],
-    ['a failure of the server', (calls) => calls.onHttpException(answers(500)), 'there'],
-    ['another visit cancels it', (calls) => calls.onCancel(), 'there'],
+    ['no connection', (calls) => calls.onNetworkError(noInternet), 'there'],
+    ['cancelled before an answer', (calls) => calls.onCancel(), 'there'],
+    ['a redirect to the next page', () => {}, 'gone'],
+    ['a redirect, and the next page can not be shown', (calls) => calls.onNetworkError(new Error('No chunk')), 'gone'],
+    // The browser follows the redirect, so this is the answer that arrives.
+    ['a redirect, and a 503 from the next page', answers(503), 'gone'],
+    ['204', answers(204), 'gone'],
+    ['401', answers(401), 'gone'],
+    ['403 for the token of the page', answers(403, { 'x-csrf-error': 'token-mismatch' }), 'gone'],
+    ['500', answers(500), 'gone'],
 ])('the cards of this person after the request to sign out: %s', (_name, end, cards) => {
     const calls = press();
     expect({ ...phone }).toEqual(others);

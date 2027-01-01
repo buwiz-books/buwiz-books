@@ -27,6 +27,20 @@ pub fn date_in_timezone(now: Timestamp, tz_name: &str) -> Date {
         })
 }
 
+/// The seconds until the date of `date_in_timezone` changes, rounded up.
+pub fn seconds_until_next_date(now: Timestamp, tz_name: &str) -> u64 {
+    let here = now
+        .in_tz(tz_name.trim())
+        .or_else(|_| now.in_tz("UTC"))
+        .expect("UTC is a time zone");
+    let next = here
+        .tomorrow()
+        .and_then(|tomorrow| tomorrow.start_of_day())
+        .expect("a day follows the day of a clock");
+    let left = next.timestamp().as_millisecond() - now.as_millisecond();
+    left.unsigned_abs().div_ceil(1000)
+}
+
 /// Compute the default month-to-date `(from, to)` civil date range in the workspace's IANA timezone.
 pub fn mtd_range_in_timezone(now: Timestamp, tz_name: &str) -> (Date, Date) {
     let today = date_in_timezone(now, tz_name);

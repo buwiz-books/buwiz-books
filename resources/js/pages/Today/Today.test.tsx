@@ -28,6 +28,8 @@ interface Sent {
     blanks: Blanks;
 }
 
+/** The seconds of a whole day. */
+const DAY = 86_400;
 const SAVED_AT = '2027-01-18T12:00:00Z';
 const READY = { answer: 'ready', lines: [], seen_hash: 'hash-1' };
 const RECEIPT = { id: 'receipt-1', records: [{ type: 'shop', id: 'shop-1' }], created_at: SAVED_AT };
@@ -35,6 +37,7 @@ const RECEIPT = { id: 'receipt-1', records: [{ type: 'shop', id: 'shop-1' }], cr
 let sent: Sent[];
 let replies: Array<object | 'lost' | 'signed out' | Promise<object>>;
 let becomesVisible: () => void;
+let getsFocus: () => void;
 let phone: Map<string, string>;
 /** What the address of the day answers. */
 let dayOfTheBusiness: () => Response | Promise<Response>;
@@ -63,6 +66,10 @@ beforeEach(() => {
         addEventListener: (_name: string, listener: () => void) => (becomesVisible = listener),
         removeEventListener: () => {},
     });
+    vi.stubGlobal('window', {
+        addEventListener: (_name: string, listener: () => void) => (getsFocus = listener),
+        removeEventListener: () => {},
+    });
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         if (url !== '/w/carinderia/act') {
             expect(init).toMatchObject({ headers: { Accept: 'application/json' }, redirect: 'error' });
@@ -87,7 +94,7 @@ type Mounted = ReturnType<typeof mount>;
 
 /** The shops as the server has them, when the page asks again. */
 function loadsNext(...shops: LoadedShop[]) {
-    shopsOfTheBusiness = () => new Response(JSON.stringify({ shops, people: PEOPLE }));
+    shopsOfTheBusiness = () => new Response(JSON.stringify({ day_ends_in: DAY, shops, people: PEOPLE }));
 }
 
 /** Presses a button that loads something, and waits for it. */
@@ -141,9 +148,9 @@ const valueOf = (mounted: Mounted, id: string) => mounted.find((props) => props.
 const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in props).disabled;
 /** What the address of Today answers on another day, or with other shops. */
 const dayIs =
-    (today: string, shops = TODAY.shops) =>
+    (today: string, shops = TODAY.shops, day_ends_in = DAY) =>
     () =>
-        new Response(JSON.stringify({ today, shops, people: TODAY.people }));
+        new Response(JSON.stringify({ today, day_ends_in, shops, people: TODAY.people }));
 
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
@@ -164,6 +171,46 @@ it('the day is the one of the business when the page is seen again, and on the n
     expect(valueOf(mounted, 'day')).toBe('2027-01-20');
     expect(valueOf(mounted, 'amount')).toBe('');
     expect(page.reload).not.toHaveBeenCalled();
+});
+
+it('a page that stays open asks again when the day of the business ends, and a touched card stays', async () => {
+    dayOfTheBusiness = dayIs('2027-01-18', TODAY.shops, 4 * 3600);
+    const untouched = mount(<TodayShow {...TODAY} />);
+    const touched = mount(<TodayShow {...TODAY} />);
+    touched.change('what', 'Ice');
+    await look({ answer: 'needs_blank', blanks: [] });
+
+    const ask = vi.fn(dayIs('2027-01-19'));
+    dayOfTheBusiness = ask;
+    await vi.advanceTimersByTimeAsync(4 * 3600 * 1000 - LOOK_AFTER_MS);
+    expect(ask).not.toHaveBeenCalled();
+    // At 08:00 each page has asked once.
+    await vi.advanceTimersByTimeAsync(8 * 3600 * 1000);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(valueOf(untouched, 'day')).toBe('2027-01-19');
+    expect(valueOf(touched, 'day')).toBe('2027-01-18');
+    expect(valueOf(touched, 'what')).toBe('Ice');
+});
+
+it('only the newest answer sets the timer', async () => {
+    dayOfTheBusiness = dayIs('2027-01-18', TODAY.shops, 60);
+    mount(<TodayShow {...TODAY} />);
+    await vi.advanceTimersByTimeAsync(0);
+    const ask = vi.fn(dayIs('2027-01-18', TODAY.shops, 600));
+    dayOfTheBusiness = ask;
+    getsFocus();
+    await vi.advanceTimersByTimeAsync(599_000);
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it('the page asks when its window gets the focus', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    dayOfTheBusiness = dayIs('2027-01-19');
+    getsFocus();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(mounted, 'day')).toBe('2027-01-19');
 });
 
 it('a page from the history of the browser asks for the day before the first press', async () => {
@@ -573,7 +620,8 @@ it('a new person who closes the shop stays on the card that is loaded', async ()
     await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
     await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { name: 'Carwash' } } });
     const people = [...PEOPLE, { id: '2', name: 'Dado' }];
-    shopsOfTheBusiness = () => new Response(JSON.stringify({ shops: [{ ...CARWASH, who_closes: '2' }], people }));
+    shopsOfTheBusiness = () =>
+        new Response(JSON.stringify({ day_ends_in: DAY, shops: [{ ...CARWASH, who_closes: '2' }], people }));
     await load(mounted, 'Shops');
     expect(valueOf(mounted, 'who_closes')).toBe('2');
 });

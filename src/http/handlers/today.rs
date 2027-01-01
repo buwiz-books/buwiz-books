@@ -10,7 +10,7 @@ use laravel::str::Uuid;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::accounting::date_in_timezone;
+use crate::accounting::{date_in_timezone, seconds_until_next_date};
 use crate::actions::Action;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::tenancy::with_workspace_context;
@@ -35,7 +35,8 @@ struct OfferedShop {
 /// The card "Add a cost". A page that is open already asks for JSON, and gets everything that it shows of the business.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
-    let today = date_in_timezone(laravel::now().timestamp(), &current.workspace.timezone);
+    let now = laravel::now().timestamp();
+    let today = date_in_timezone(now, &current.workspace.timezone);
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         let people: Vec<Named<Uuid>> = db::query!(
@@ -49,7 +50,11 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
     })
     .await?;
     if request.wants_json() {
-        return Ok(Json(json!({ "today": today, "shops": shops, "people": people })).into_response());
+        let day_ends_in = seconds_until_next_date(now, &current.workspace.timezone);
+        return Ok(
+            Json(json!({ "today": today, "day_ends_in": day_ends_in, "shops": shops, "people": people }))
+                .into_response(),
+        );
     }
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia

@@ -1,9 +1,13 @@
 //! The pages with the cards of a shop: who may save, and what is offered.
 
+use std::time::Duration;
+
 use act_page::{blanks_of, names};
+use app::accounting::{date_in_timezone, seconds_until_next_date};
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 use shop::{Business, NOTHING, ONE_COST, person, shop, with};
 use undo::undo_body;
@@ -75,7 +79,7 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
     .await?;
     // At noon in Manila it is still the day before in Pago Pago.
     let mut days = Vec::new();
-    for timezone in ["Asia/Manila", "Pacific/Pago_Pago"] {
+    for (timezone, day_ends_in) in [("Asia/Manila", 12 * 3600), ("Pacific/Pago_Pago", 7 * 3600)] {
         db::query!("UPDATE workspaces SET timezone = {timezone} WHERE id = {ws_id}")
             .update()
             .await?;
@@ -88,7 +92,9 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
         day.assert_status(200);
         assert_eq!(
             day.json(),
-            json!({ "today": page["today"], "shops": page["shops"], "people": page["people"] })
+            json!({
+                "today": page["today"], "day_ends_in": day_ends_in, "shops": page["shops"], "people": page["people"],
+            })
         );
         assert_eq!(names(&day.json()["shops"]), ["The Carinderia"]);
         assert!(!names(&day.json()["shops"][0]["places"]).is_empty());
@@ -108,6 +114,23 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
     Ok(())
 }
 
+#[test]
+fn the_day_ends_at_midnight_in_the_zone_of_the_business() {
+    for (now, timezone, seconds) in [
+        ("2027-01-18T15:59:59Z", "Asia/Manila", 1),
+        ("2027-01-18T15:59:59.5Z", "Asia/Manila", 1),
+        ("2027-01-18T16:00:00Z", "Asia/Manila", 86_400),
+        ("2027-01-18T23:59:30Z", "UTC", 30),
+        // The day on which the clock goes forward has 23 hours.
+        ("2027-03-14T05:00:00Z", "America/New_York", 82_800),
+    ] {
+        let now: Timestamp = now.parse().unwrap();
+        assert_eq!(seconds_until_next_date(now, timezone), seconds, "{now} {timezone}");
+        let day = |later: u64| date_in_timezone(now + Duration::from_secs(later), timezone);
+        assert_eq!(day(seconds), day(0).tomorrow().unwrap(), "{now} {timezone}");
+    }
+}
+
 #[laravel::test]
 async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Application) -> laravel::Result<()> {
     let (jen, _) = Business::with_shop(&app, "carinderia").await?;
@@ -117,7 +140,10 @@ async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Applicatio
     let json = ("Accept", "application/json");
     let now = app.get(url).acting_as(&jen.owner).header(json.0, json.1).await;
     now.assert_status(200);
-    assert_eq!(now.json(), json!({ "shops": page["shops"], "people": page["people"] }));
+    assert_eq!(
+        now.json(),
+        json!({ "day_ends_in": 12 * 3600, "shops": page["shops"], "people": page["people"] })
+    );
     assert!(now.json()["shops"][0]["updated_at"].is_string());
 
     let stranger = person("stranger@example.com").await?;

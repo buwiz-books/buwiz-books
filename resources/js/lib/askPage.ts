@@ -34,16 +34,22 @@ export async function askPage(url: string): Promise<PageAnswer> {
     }
 }
 
+/** The day is over a moment before the page asks. */
+const AFTER_THE_DAY_MS = 1_000;
+
 /** A token of the page that is gone means that its session is gone too. */
 export function isSignedOut({ status, headers }: Response): boolean {
     return status === 401 || (status === 403 && headers.get('X-CSRF-Error') === 'token-mismatch');
 }
 
 /**
- * What a page of cards shows, asked again when it opens and when it is seen again.
+ * What a page of cards shows, asked again when it opens, when it is seen again, and when the day of the business ends.
  *
  * Decided: the page does not trust what the history of the browser gives back, because a save came after it. The price
  * is one more request for each time that it opens, and a failure keeps what is there.
+ *
+ * Decided: the server says in how many seconds the day ends, because the clock and the zone of a phone can be others.
+ * The price is one timer for each page that is open.
  */
 export function useNewest<Values extends object>(
     path: string,
@@ -54,28 +60,41 @@ export function useNewest<Values extends object>(
     const [newest, setNewest] = useState(given);
     const asked = useRef(0);
     const shown = useRef(0);
+    const isOpen = useRef(false);
+    const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
     const ask = async (): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
         const answer = await askPage(workspacePath(workspace?.slug ?? '', path));
         if (answer.kind !== 'values') return answer;
-        if (!isWhole(answer.values as Partial<Values>)) return { kind: 'none' };
-        const values = answer.values as Values;
+        const { day_ends_in: dayEndsIn, ...rest } = answer.values;
+        if (typeof dayEndsIn !== 'number' || !isWhole(rest as Partial<Values>)) return { kind: 'none' };
+        const values = rest as Values;
         // An answer that was overtaken by a later one is older than what the page shows.
         if (mine > shown.current) {
             shown.current = mine;
             setNewest(values);
+            clearTimeout(timer.current);
+            if (isOpen.current) timer.current = setTimeout(() => void ask(), dayEndsIn * 1_000 + AFTER_THE_DAY_MS);
         }
         return { kind: 'values', values };
     };
 
     useEffect(() => {
+        isOpen.current = true;
         void ask();
+        const askOnFocus = () => void ask();
         const askWhenSeen = () => {
             if (document.visibilityState === 'visible') void ask();
         };
         document.addEventListener('visibilitychange', askWhenSeen);
-        return () => document.removeEventListener('visibilitychange', askWhenSeen);
+        window.addEventListener('focus', askOnFocus);
+        return () => {
+            isOpen.current = false;
+            clearTimeout(timer.current);
+            document.removeEventListener('visibilitychange', askWhenSeen);
+            window.removeEventListener('focus', askOnFocus);
+        };
     }, []);
 
     return { newest, ask };
