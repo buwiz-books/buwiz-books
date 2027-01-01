@@ -8,7 +8,7 @@ mod cost_words;
 mod day_close;
 pub mod day_sum;
 pub(crate) mod door;
-mod evening;
+pub(crate) mod evening;
 pub mod kinds;
 pub mod receipts;
 mod shop_save;

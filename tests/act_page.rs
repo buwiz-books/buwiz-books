@@ -8,7 +8,7 @@ use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
-use serde_json::json;
+use serde_json::{Value, json};
 use shop::{Business, NOTHING, ONE_COST, person, shop, with};
 use undo::undo_body;
 
@@ -77,9 +77,9 @@ async fn an_open_page_gets_the_day_the_shops_and_the_people(app: Application) ->
     )
     .insert()
     .await?;
-    // At noon in Manila it is still the day before in Pago Pago.
+    // At noon in Manila it is still the day before in Pago Pago. The day of the shop ends at 04:00.
     let mut days = Vec::new();
-    for (timezone, day_ends_in) in [("Asia/Manila", 12 * 3600), ("Pacific/Pago_Pago", 7 * 3600)] {
+    for (timezone, day_ends_in) in [("Asia/Manila", 16 * 3600), ("Pacific/Pago_Pago", 11 * 3600)] {
         db::query!("UPDATE workspaces SET timezone = {timezone} WHERE id = {ws_id}")
             .update()
             .await?;
@@ -154,6 +154,44 @@ async fn a_card_is_saved_only_by_the_person_it_was_made_for(app: Application) ->
 
     assert_eq!(jen.knock(&jen.owner, save).await.json()["answer"], "done");
     assert_eq!(jen.rows().await?, ONE_COST);
+    Ok(())
+}
+
+#[laravel::test]
+async fn after_midnight_the_card_has_the_day_that_the_door_takes(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let day_at = async |time: &str| -> laravel::Result<Value> {
+        // January 6 in Manila.
+        app.travel_to(format!("2027-01-06T{time}:00+08:00").parse::<Timestamp>()?);
+        let page = jen.card_page(&jen.owner, "today").await?;
+        let asked = app
+            .get("/w/carinderia/today")
+            .acting_as(&jen.owner)
+            .header("X-Books-Person", jen.owner.id.to_string())
+            .header("Accept", "application/json")
+            .await
+            .json();
+        assert_eq!(asked["today"], page["today"]);
+        Ok(json!([asked["today"], asked["day_ends_in"]]))
+    };
+    // Without a shop it is the day of the business.
+    assert_eq!(day_at("01:30").await?, json!(["2027-01-06", 81_000]));
+
+    let carinderia = jen.save_shop("shop-key-1", shop("The Carinderia")).await;
+    assert_eq!(day_at("01:30").await?, json!(["2027-01-05", 9_000]));
+    let ice = with(jen.ice(carinderia).await?, json!({ "day": "2027-01-05" }));
+    jen.cost("ice-key-1", ice).await;
+    assert_eq!(day_at("03:59").await?, json!(["2027-01-05", 60]));
+    assert_eq!(day_at("04:00").await?, json!(["2027-01-06", 86_400]));
+
+    // The earliest day counts, and the page asks again when the day of any shop changes.
+    let night_food = jen.save_shop("shop-key-2", shop("Night Food")).await;
+    db::query!("UPDATE shops SET day_ends_at = '02:00' WHERE id = {night_food}")
+        .update()
+        .await?;
+    assert_eq!(day_at("01:30").await?, json!(["2027-01-05", 1_800]));
+    assert_eq!(day_at("02:30").await?, json!(["2027-01-05", 5_400]));
+    assert_eq!(day_at("04:00").await?, json!(["2027-01-06", 79_200]));
     Ok(())
 }
 

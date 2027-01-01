@@ -7,12 +7,15 @@ use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::inertia::{Inertia, props};
 use laravel::lang;
 use laravel::str::Uuid;
+use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::accounting::{date_in_timezone, seconds_until_next_date};
 use crate::actions::Action;
+use crate::actions::evening::shop_today_and_its_end;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::models::Shop;
 use crate::tenancy::with_workspace_context;
 
 #[derive(Serialize, db::FromRow)]
@@ -34,10 +37,9 @@ struct OfferedShop {
 /// The card "Add a cost". A page that is open already asks for JSON, and gets everything that it shows of the business.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
-    let now = laravel::now().timestamp();
-    let today = date_in_timezone(now, &current.workspace.timezone);
+    let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
-    let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
+    let ((today, day_ends_in), shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         let people: Vec<Named<Uuid>> = db::query!(
             "SELECT id, name FROM parties
              WHERE workspace_id = {ws_id} AND is_active
@@ -45,11 +47,14 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         )
         .select_as()
         .await?;
-        Ok((offered_shops(ws_id).await?, people))
+        Ok((
+            day_of_the_cards(ws_id, &timezone).await?,
+            offered_shops(ws_id).await?,
+            people,
+        ))
     })
     .await?;
     if request.wants_json() {
-        let day_ends_in = seconds_until_next_date(now, &current.workspace.timezone);
         return Ok(
             Json(json!({ "today": today, "day_ends_in": day_ends_in, "shops": shops, "people": people }))
                 .into_response(),
@@ -71,6 +76,24 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         )
         .with_view_data("page_language", lang::locale())
         .into_response())
+}
+
+/// The day that a card fills in, and the seconds until the day of a shop changes.
+///
+/// Decided: it is the earliest "today" of the open shops, by the clock of the door, so that the door takes it for each of
+/// them. The price is that a shop whose day began already starts on the day before while another one is still open.
+async fn day_of_the_cards(workspace_id: Uuid, timezone: &str) -> laravel::Result<(Date, u64)> {
+    let shops: Vec<Shop> = Shop::query()
+        .filter(Shop::workspace_id.eq(workspace_id))
+        .filter(Shop::closed_on.is_null())
+        .get()
+        .await?;
+    let days = shops.iter().map(|shop| shop_today_and_its_end(timezone, shop));
+    let earliest = days.reduce(|(day, end), (other_day, other_end)| (day.min(other_day), end.min(other_end)));
+    Ok(earliest.unwrap_or_else(|| {
+        let now = laravel::now().timestamp();
+        (date_in_timezone(now, timezone), seconds_until_next_date(now, timezone))
+    }))
 }
 
 /// Decided: a place is offered for a shop only when `cost.save` takes it: it is open, holds the currency of the business,
