@@ -13,7 +13,7 @@ use crate::http::handlers::{
     migration_reference_data, migration_remediation, migration_verification, password_confirmations, password_links,
     passwords, periods, proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports,
     rule_feedback, shops, statement_extractions, statement_proof_pages, today, transactions, two_factor,
-    two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
+    two_factor_challenges, two_factor_setups, webhooks, welcome, words, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_person_of_page,
@@ -160,6 +160,9 @@ pub fn routes(route: &mut Router) {
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.post("/act", acts::store);
+            route
+                .post("/words", words::store)
+                .middleware(Timeout::after(1.minute()));
             route.get("/today", today::show);
             route.get("/shop", shops::show);
         });

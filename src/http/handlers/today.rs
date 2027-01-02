@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::accounting::{date_in_timezone, seconds_until_next_date};
+use crate::actions::answers::known_costs;
 use crate::actions::door::{self, Act, Answer, Answers};
 use crate::actions::evening::{shop_today_and_its_end, takes_day};
 use crate::actions::kinds::{Filled, Kind, name_key};
@@ -22,6 +23,8 @@ use crate::actions::{Action, paper_rules};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::models::{PlaceKind, Shop, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
+use crate::words::ask_ai;
+use crate::words::names::{Names, Place, PlaceSort};
 
 #[derive(Serialize, db::FromRow)]
 pub(super) struct Named<Id> {
@@ -44,6 +47,8 @@ struct OfferedPlace {
     /// Whether a closing takes a number for it.
     takes_money: bool,
     is_wallet: bool,
+    #[serde(skip)]
+    kind: PlaceKind,
 }
 
 /// A person whom a card can name.
@@ -90,6 +95,8 @@ struct OfferedShop {
     drawer_id: Option<Uuid>,
     has_drawer: bool,
     has_box: bool,
+    #[serde(skip)]
+    box_id: Option<Uuid>,
     /// The places that may pay a cost of this shop, its drawer first.
     places: Vec<OfferedPlace>,
 }
@@ -122,6 +129,8 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         }))
         .into_response());
     }
+    let can_close = Action::DayClose.listed().who.includes(role);
+    let can_say = can_close && ask_ai::is_on(ws_id).await?;
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
         .render(
@@ -130,7 +139,9 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
                 workspace => workspace,
                 realtime => realtime,
                 canSave => Action::CostSave.listed().who.includes(role),
-                canClose => Action::DayClose.listed().who.includes(role),
+                canClose => can_close,
+                // Without a model that passed the exam there is no box for a sentence, only the boxes for the numbers.
+                canSay => can_say,
                 canSetUpShops => Action::ShopSave.listed().who.includes(role),
                 today => today,
                 shops => shops,
@@ -166,6 +177,34 @@ async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<V
         OfferedPerson { id, name, namesake }
     });
     Ok(offered.collect())
+}
+
+/// Everybody and everything that a sentence about this shop can name: what the cards of the page offer, and the words of
+/// costs that the app knows or was taught.
+pub(super) async fn names_of_shop(workspace_id: Uuid, timezone: &str, shop_id: Uuid) -> laravel::Result<Names<Uuid>> {
+    let people = offered_people(workspace_id, timezone).await?;
+    let shop = offered_shops(workspace_id)
+        .await?
+        .into_iter()
+        .find(|shop| shop.id == shop_id);
+    let shop = shop.ok_or_else(|| laravel::Error::msg("An open shop is offered"))?;
+    let (drawer_id, box_id) = (shop.drawer_id, shop.box_id);
+    let places = shop.places.into_iter().map(|OfferedPlace { id, name, kind, .. }| {
+        let sort = match kind {
+            _ if drawer_id == Some(id) => PlaceSort::Drawer,
+            _ if box_id == Some(id) => PlaceSort::Box,
+            PlaceKind::Ewallet => PlaceSort::Wallet,
+            PlaceKind::Bank => PlaceSort::Bank,
+            PlaceKind::CreditCard => PlaceSort::Card,
+            PlaceKind::Cash | PlaceKind::Other => PlaceSort::Other,
+        };
+        Place { id, name, sort }
+    });
+    Ok(Names {
+        people: people.into_iter().map(|person| (person.id, person.name)).collect(),
+        places: places.collect(),
+        costs: known_costs(workspace_id).await?,
+    })
 }
 
 pub(super) async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>> {
@@ -301,8 +340,8 @@ pub(super) fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
 /// and is shared or the drawer that this shop has now. The price is that the rule stands here and in the door, so a test
 /// asks the door about every place. The same test asks `day.close` which of them take money.
 async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> {
-    let shops: Vec<(Uuid, String, Option<Uuid>, bool)> = db::query!(
-        "SELECT id, name, drawer_place_id, box_place_id IS NOT NULL FROM shops
+    let shops: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>)> = db::query!(
+        "SELECT id, name, drawer_place_id, box_place_id FROM shops
          WHERE workspace_id = {workspace_id} AND closed_on IS NULL
          ORDER BY lower(name), id"
     )
@@ -323,7 +362,8 @@ async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> 
     .await?;
     let mut places_of: BTreeMap<Uuid, Vec<OfferedPlace>> = BTreeMap::new();
     for (shop_id, id, name, kind, is_drawer) in places {
-        let (holds_money, is_wallet) = match kind.parse()? {
+        let kind: PlaceKind = kind.parse()?;
+        let (holds_money, is_wallet) = match kind {
             PlaceKind::Ewallet => (true, true),
             PlaceKind::Bank | PlaceKind::Cash => (true, false),
             PlaceKind::CreditCard | PlaceKind::Other => (false, false),
@@ -333,18 +373,20 @@ async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> 
             name,
             takes_money: holds_money && !is_drawer,
             is_wallet,
+            kind,
         });
     }
     Ok(shops
         .into_iter()
-        .map(|(id, name, drawer_id, has_box)| {
+        .map(|(id, name, drawer_id, box_id)| {
             let places = places_of.remove(&id).unwrap_or_default();
             OfferedShop {
                 id,
                 name,
                 drawer_id: drawer_id.filter(|drawer_id| places.iter().any(|place| place.id == *drawer_id)),
                 has_drawer: drawer_id.is_some(),
-                has_box,
+                has_box: box_id.is_some(),
+                box_id,
                 places,
             }
         })

@@ -62,4 +62,5 @@ pub mod two_factor_challenges;
 pub mod two_factor_setups;
 pub mod webhooks;
 pub mod welcome;
+pub mod words;
 pub mod workspaces;

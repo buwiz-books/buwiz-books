@@ -93,6 +93,20 @@ async fn learned_account(workspace_id: Uuid, what: &str) -> laravel::Result<Opti
     .await
 }
 
+/// Every word for a cost that the app knows or was taught, in small letters.
+pub(crate) async fn known_costs(workspace_id: Uuid) -> laravel::Result<Vec<String>> {
+    let mut costs = cost_words::listed();
+    let learned: Vec<String> = db::query!(
+        "SELECT words_key FROM learned_answers
+         WHERE workspace_id = {workspace_id} AND topic = 'account' AND always AND taken_back_at IS NULL
+         ORDER BY words_key"
+    )
+    .select_as()
+    .await?;
+    costs.extend(learned);
+    Ok(costs)
+}
+
 /// Leaves one question for each of these words. A save calls it after everything else that it writes.
 ///
 /// Decided: the question is about the words and not about a cost, so it stays when that cost is taken back. The price is a

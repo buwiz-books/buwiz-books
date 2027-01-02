@@ -1722,6 +1722,21 @@ Decided: a blank that is wrong counts also when another number still waits, beca
 
 To run it, copy exam/evening/config.example.json, set the keys that it names in the shell, and run `cargo run -- exam:evening <the copy>`.
 
+**What the route answers** (tests/words_route.rs)
+
+| What comes | Answer | What is written |
+|---|---|---|
+| New words | The card, or `is_read: false` for the empty one | One row in questions and one turn, before the AI is asked |
+| The same words with the same turn_id, also at the same moment | The card of the first time | Nothing |
+| The same words while the first time still reads | It waits for that card | Nothing |
+| The same words, and the first time never ended | After 20 seconds the empty card, for good | The empty card |
+| Other words, another day or another shop with the same turn_id | 409 | Nothing |
+| The same turn_id from another person | A card of their own | Their own row and turn |
+| No text, more than 1,000 letters, a closed shop, a day that the shop does not take, or a field for an amount | 422 | Nothing |
+| A person who may not save | 403 | Nothing |
+
+The row in questions has the kind evening_words, the person, the card and a fingerprint of the words. It never has the sentence. Its state is later while the AI reads, and done with the card: nothing in it waits for an answer, so no page lists it. Decided: the row stands before the call, so that the same words cost one call. The price is an empty card when the server stops in between.
+
 **Tests**
 
 - `one_sentence_then_save_gives_3850`: sentence 01, then 02 in Tagalog: the same card, one receipt.

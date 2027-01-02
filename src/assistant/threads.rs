@@ -7,8 +7,10 @@
 use laravel::db;
 use laravel::str::{self, Uuid};
 use laravel::time::Timestamp;
+use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::models::WorkspaceRole;
 use crate::tenancy::{with_admin_context, with_workspace_context};
@@ -336,6 +338,48 @@ pub async fn record_turn(workspace: Uuid, actor: i64, role: WorkspaceRole, turn:
         Ok(())
     })
     .await
+}
+
+/// The title of every thread with the words of an evening. It never has a word of them.
+const EVENING_TITLE: &str = "What you said about an evening";
+
+/// Keeps the words of a person about one evening: one thread for an evening, and one turn for each time. It writes in the
+/// caller's transaction. Like every thread, only its person can read it, and it goes 30 days after its last turn.
+pub(crate) async fn keep_words_of_an_evening(
+    workspace: Uuid,
+    actor: i64,
+    evening: (Uuid, Date),
+    turn_id: Uuid,
+    words: &str,
+) -> laravel::Result<()> {
+    let (shop_id, day) = evening;
+    let thread_id = id_from(&format!("evening {workspace} {actor} {shop_id} {day}"));
+    db::query!(
+        "DELETE FROM assistant_threads
+         WHERE id = {thread_id} AND workspace_id = {workspace} AND actor_id = {actor} AND expires_at <= NOW()"
+    )
+    .delete()
+    .await?;
+    db::query!(
+        "INSERT INTO assistant_threads (id, workspace_id, actor_id, title)
+         VALUES ({thread_id}, {workspace}, {actor}, {EVENING_TITLE})
+         ON CONFLICT (id) DO UPDATE SET updated_at = NOW(), expires_at = NOW() + INTERVAL '30 days'"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO assistant_turns (id, thread_id, workspace_id, actor_id, question)
+         VALUES ({turn_id}, {thread_id}, {workspace}, {actor}, {words})"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+/// An ID that is always the same for the same text, so nothing has to remember it.
+pub(crate) fn id_from(text: &str) -> Uuid {
+    let digest = Sha256::digest(text);
+    Uuid::from_slice(&digest[..16]).expect("a UUID has 16 bytes")
 }
 
 pub async fn sweep_all_expired_threads() -> laravel::Result<u64> {
