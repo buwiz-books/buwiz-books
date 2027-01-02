@@ -19,21 +19,21 @@ type Said = { id: string; words: 'busy' | 'rang' | 'no_answer' | 'not_removed' }
  * Decided: a phone that does not exist any more goes from the list by itself, and a mail asks instead. The price is that
  * the person adds it again when it was theirs.
  */
-export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: string | null }) {
+export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: string }) {
     const { t } = useTexts();
     const userId = usePage<SharedProps>().props.auth.user?.id;
+    const load = () => router.reload({ only: ['phones', 'pushKey'] });
     const [mark, setMark] = useState<string | null>(null);
     const [said, setSaid] = useState<Said | null>(null);
     useEffect(
-        () =>
-            void lookAtThisPhone().then((phone) =>
-                setMark(phone.kind === 'can' ? (phone.address?.mark ?? null) : null),
-            ),
+        () => void lookAtThisPhone().then((phone) => setMark(phone.kind === 'can' ? phone.mark : null)),
         [phones],
     );
 
+    // The history of the browser has the list of before.
+    useEffect(() => load(), []);
+
     const isBusy = said?.words === 'busy';
-    const load = () => router.reload({ only: ['phones'] });
     const press = async (id: string, work: () => Promise<Said['words'] | null>) => {
         if (isBusy) return;
         setSaid({ id, words: 'busy' });
@@ -98,15 +98,13 @@ export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: stri
             <p role="status" className="text-base empty:hidden">
                 {said && words[said.words]}
             </p>
-            {pushKey && (
-                <KnockButton
-                    // A removed phone can be added again.
-                    key={phones.map(({ id }) => id).join()}
-                    pushKey={pushKey}
-                    marks={phones.map((phone) => phone.mark)}
-                    onAdded={load}
-                />
-            )}
+            <KnockButton
+                // A removed phone can be added again.
+                key={phones.map(({ id }) => id).join()}
+                pushKey={pushKey}
+                marks={phones.map((phone) => phone.mark)}
+                onPressed={load}
+            />
         </div>
     );
 }

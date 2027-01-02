@@ -18,7 +18,7 @@ it('has the part for the phone only on a phone or tablet', () => {
     expect(renderToStaticMarkup(<Show phones={[]} pushKey={null} />)).toContain('id="language"');
 });
 
-it('has the part for knocks only when this server knocks, or a phone is on the list', () => {
+it('has the part for knocks only when this server knocks', () => {
     const phone = { id: 'phone-1', name: 'Android', mark: 'a' };
     const show = (phones: (typeof phone)[], pushKey: string | null) =>
         renderToStaticMarkup(<Show phones={phones} pushKey={pushKey} />);
@@ -29,6 +29,4 @@ it('has the part for knocks only when this server knocks, or a phone is on the l
     const ids = [...page.matchAll(/ id="([^"]*)"/g)].map(([, id]) => id);
     expect(ids).toContain('phones');
     expect(new Set(ids).size).toBe(ids.length);
-    // Push was turned off, and the phone can still be removed.
-    expect(show([phone], null)).toContain('Remove: Android');
 });

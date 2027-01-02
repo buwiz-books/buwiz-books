@@ -7,8 +7,8 @@ use laravel::db;
 use laravel::http::client;
 use laravel::testing::prelude::*;
 use phone::{
-    ANDROID, IPHONE, PHONE_PUBLIC, PHONE_SECRET, PUSH_IS_ON, SERVER_PRIVATE, SERVER_PUBLIC, add_phone,
-    assert_everybody_is_asked, bytes, mixed_keys, open, phone, shown,
+    ANDROID, IPHONE, PHONE_PUBLIC, PHONE_SECRET, PUSH_IS_ON, SERVER_PRIVATE, SERVER_PUBLIC, add_phone, bytes,
+    mixed_keys, open, phone, shown,
 };
 use serde_json::Value;
 use shop::{person, with};
@@ -120,7 +120,7 @@ async fn try_it_now_sends_one_signed_and_locked_knock(app: Application) -> larav
         claims,
         json!({ "aud": "https://fcm.googleapis.com", "exp": until, "sub": "mailto:help@example.com" })
     );
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 /// The table "What a phone answers" for a press on "Try it now".
@@ -131,8 +131,8 @@ async fn try_it_now_says_what_the_phone_answers(app: Application) -> laravel::Re
         (201, true, true),
         (404, false, false),
         (410, false, false),
-        (401, false, false),
-        (403, false, false),
+        (401, false, true),
+        (403, false, true),
         (400, false, true),
         (503, false, true),
     ] {
@@ -152,7 +152,7 @@ async fn try_it_now_says_what_the_phone_answers(app: Application) -> laravel::Re
         let listed = account(&app, &jen).await["phones"].as_array().map(Vec::len);
         assert_eq!(listed, Some(usize::from(stays)), "{status}");
     }
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = with_push)]
@@ -198,7 +198,7 @@ async fn other_addresses_are_refused(app: Application) -> laravel::Result<()> {
     }
     assert_eq!(rows().await?.len(), 4);
     http.assert_nothing_sent();
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = with_push)]
@@ -217,7 +217,7 @@ async fn one_phone_two_people(app: Application) -> laravel::Result<()> {
     assert_eq!(account(&app, &jen).await["phones"], json!([]));
     let now = account(&app, &keeper).await["phones"].clone();
     assert_eq!((&now[0]["id"], &now[0]["mark"]), (&first[0]["id"], &first[0]["mark"]));
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 /// A browser that held the address of the person before gives it back, and has a fresh one.
@@ -240,7 +240,118 @@ async fn an_address_that_was_given_back_leaves_every_list(app: Application) -> l
     let refused = with(replaces(IPHONE), json!({ "auth": "" }));
     add_phone(&app, &keeper, refused).await.assert_status(422);
     assert_eq!(rows().await?.len(), 2);
-    assert_everybody_is_asked().await
+    Ok(())
+}
+
+/// A person has at most 10 phones on the list. One that is gone, or that was added with an earlier key, does not count.
+#[laravel::test(app = with_push)]
+async fn the_eleventh_phone_is_refused(app: Application) -> laravel::Result<()> {
+    let jen = person("jen@example.com").await?;
+    for at in 0..10 {
+        add_phone(&app, &jen, phone(&format!("{ANDROID}-{at}")))
+            .await
+            .assert_status(201);
+    }
+    let refused = add_phone(&app, &jen, phone(ANDROID)).await;
+    refused.assert_status(422);
+    assert_eq!(
+        refused.json()["message"],
+        "You have 10 phones already. Remove one in your account first."
+    );
+    assert_eq!(rows().await?.len(), 10);
+    // A phone that is on the list, and one that has a new address, take no new place.
+    add_phone(&app, &jen, phone(&format!("{ANDROID}-1")))
+        .await
+        .assert_status(201);
+    let fresh = with(phone(ANDROID), json!({ "replaces": format!("{ANDROID}-1") }));
+    add_phone(&app, &jen, fresh).await.assert_status(201);
+    assert_eq!(rows().await?.len(), 10);
+    db::query!("UPDATE phones SET gone_at = now() WHERE address = {ANDROID}")
+        .update()
+        .await?;
+    add_phone(&app, &jen, phone(IPHONE)).await.assert_status(201);
+    app.travel(2.minutes());
+    db::query!("UPDATE phones SET server_key = 'an earlier key' WHERE address = {IPHONE}")
+        .update()
+        .await?;
+    add_phone(&app, &jen, phone(ANDROID)).await.assert_status(201);
+    assert_eq!(account(&app, &jen).await["phones"].as_array().map(Vec::len), Some(10));
+    assert_eq!(rows().await?.len(), 10);
+    Ok(())
+}
+
+/// The sign-out takes the phone that it names off the list of its person, and nothing of a phone stops it.
+#[laravel::test(app = with_push)]
+async fn a_phone_that_signs_out_leaves_the_list(app: Application) -> laravel::Result<()> {
+    let (jen, keeper) = (person("jen@example.com").await?, person("keeper@example.com").await?);
+    add_phone(&app, &jen, phone(ANDROID)).await.assert_status(201);
+    add_phone(&app, &jen, phone(&format!("{ANDROID}-2")))
+        .await
+        .assert_status(201);
+    add_phone(&app, &keeper, phone(IPHONE)).await.assert_status(201);
+    for (body, left) in [
+        (json!({}), 3),
+        (json!({ "phone": null }), 3),
+        (json!({ "phone": 7 }), 3),
+        (json!({ "phone": "https://fcm.googleapis.com/fcm/send/unknown" }), 3),
+        // The phone of somebody else.
+        (json!({ "phone": IPHONE }), 3),
+        (json!({ "phone": ANDROID }), 2),
+    ] {
+        let signed_out = app.post("/logout").acting_as(&jen).json(body.clone()).await;
+        signed_out.assert_ok();
+        assert_eq!(rows().await?.len(), left, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_contact_is_an_address_on_a_public_domain() {
+    use app::config::services::is_public_contact;
+    for (contact, is_public) in [
+        ("mailto:help@example.com", true),
+        ("mailto:help@mail.example.com", true),
+        ("https://example.com", true),
+        ("https://example.com/contact", true),
+        ("", false),
+        ("help@example.com", false),
+        ("mailto:", false),
+        ("mailto:help", false),
+        ("mailto:@example.com", false),
+        ("mailto:help@localhost", false),
+        ("mailto:help@books.local", false),
+        ("mailto:help@books.localhost", false),
+        ("mailto:help@books", false),
+        ("mailto:help@127.0.0.1", false),
+        ("mailto:help@8.8.8.8", false),
+        ("mailto:help@[::1]", false),
+        ("mailto:help@example.com/page", false),
+        ("mailto:help me@example.com", false),
+        ("http://example.com", false),
+        ("https://localhost", false),
+        ("https://books", false),
+        ("https://10.0.0.1", false),
+        ("https://8.8.8.8", false),
+        ("https://[2606:4700::1]", false),
+        ("ftp://example.com", false),
+    ] {
+        assert_eq!(is_public_contact(contact), is_public, "{contact}");
+    }
+}
+
+fn with_a_contact_of_nobody() -> Application {
+    app::testing::configure()
+        .with_envs(PUSH_IS_ON)
+        .with_env("WEB_PUSH_CONTACT", "mailto:help@localhost")
+        .create()
+}
+
+#[laravel::test(app = with_a_contact_of_nobody)]
+async fn a_contact_that_nobody_reaches_turns_push_off(app: Application) -> laravel::Result<()> {
+    let jen = person("jen@example.com").await?;
+    add_phone(&app, &jen, phone(ANDROID)).await.assert_status(422);
+    assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
+    Ok(())
 }
 
 #[laravel::test(app = with_mixed_keys)]
@@ -248,7 +359,7 @@ async fn two_keys_that_are_no_pair_offer_no_phone(app: Application) -> laravel::
     let jen = person("jen@example.com").await?;
     add_phone(&app, &jen, phone(ANDROID)).await.assert_status(422);
     assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = with_push)]
@@ -287,7 +398,7 @@ async fn i_see_only_my_phones(app: Application) -> laravel::Result<()> {
         .await
         .assert_status(200);
     assert_eq!(rows().await?, [(jen.id as i64, "Android".into(), true)]);
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = with_push)]
@@ -298,7 +409,7 @@ async fn what_locks_a_text_is_stored_locked(app: Application) -> laravel::Result
     let keys = keys.expect("the keys");
     assert!(!keys.contains(PHONE_SECRET) && !keys.contains(PHONE_PUBLIC));
     assert!(laravel::crypt::decrypt_string(&keys)?.contains(PHONE_SECRET));
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = without_push)]
@@ -312,7 +423,7 @@ async fn without_keys_push_is_off(app: Application) -> laravel::Result<()> {
     assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
     send_messages().await?;
     http.assert_nothing_sent();
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test]
@@ -328,7 +439,7 @@ async fn push_keys_prints_two_keys_that_fit(app: Application) -> laravel::Result
     let private = private.strip_prefix("WEB_PUSH_PRIVATE_KEY=").expect("the private key");
     let pair = agreement::PrivateKey::from_private_key(&ECDH_P256, &bytes(private)).expect("a private key");
     assert!(pair.compute_public_key().expect("a public key").as_ref() == bytes(public));
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[test]

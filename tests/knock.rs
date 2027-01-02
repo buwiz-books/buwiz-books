@@ -1,5 +1,7 @@
 //! The phone asks at closing time, and once more at 8.
 
+use std::collections::BTreeMap;
+
 use app::knock::send::{SendMessageJob, send_messages};
 use app::knock::{Due, Knock, ShopClock, ask_for_the_day, due_knock};
 use app::mail::KnockMailable;
@@ -14,9 +16,9 @@ use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::{Date, Time};
+use outside::{Happens, Knocked, MAIL_OVER_HTTP, Outside, Random, Shared, assert_everybody_is_asked, listen, look};
 use phone::{
-    ANDROID, IPHONE, PUSH_IS_ON, add_phone, assert_everybody_is_asked, assert_the_knocks_fit, mixed_keys, phone, shown,
-    taken,
+    ANDROID, IPHONE, PUSH_IS_ON, SERVER_PUBLIC, add_phone, assert_the_knocks_fit, mixed_keys, phone, shown, taken,
 };
 use serde_json::Value;
 use shop::{Business, with};
@@ -25,6 +27,8 @@ use shop::{Business, with};
 mod evening;
 #[path = "support/external_database.rs"]
 mod external_database;
+#[path = "support/outside.rs"]
+mod outside;
 #[path = "support/phone.rs"]
 mod phone;
 #[path = "support/shop.rs"]
@@ -184,10 +188,19 @@ fn every_moment_of_the_table() {
             expected.map(|(knock, date)| (knock, day(date))),
             "{name}"
         );
-        if let Some(Due { no_use_after, .. }) = due {
+        if let Some(Due {
+            no_use_after,
+            next_knock,
+            ..
+        }) = due
+        {
             assert!(
                 now < no_use_after && no_use_after <= now.checked_add(2.hours()).expect("a moment"),
                 "{name}"
+            );
+            assert!(
+                no_use_after < next_knock && next_knock <= now.checked_add(24.hours()).expect("a moment"),
+                "{name}: a mail has until {next_knock}"
             );
         }
     }
@@ -391,7 +404,6 @@ async fn saved_between_the_question_and_the_sending(app: Application) -> laravel
         "nobody closes",
         "no right",
         "shop closed",
-        "too late",
     ] {
         db::query!("DELETE FROM messages_out WHERE workspace_id = {id}")
             .delete()
@@ -411,9 +423,6 @@ async fn saved_between_the_question_and_the_sending(app: Application) -> laravel
                 db::query!("UPDATE shops SET closed_on = '2027-01-18' WHERE id = {shop_id}")
                     .update()
                     .await?;
-            }
-            "too late" => {
-                app.travel_to(at("2027-01-18T14:30:00Z"));
             }
             _ => unreachable!(),
         }
@@ -567,7 +576,7 @@ async fn a_worker_that_stopped_leaves_its_message(app: Application) -> laravel::
             message("2027-01-18:evening", "mail", "sent"),
         ]
     );
-    assert_everybody_is_asked().await
+    Ok(())
 }
 
 #[laravel::test(app = with_push)]
@@ -701,11 +710,12 @@ async fn two_phones_of_one_person(app: Application) -> laravel::Result<()> {
         (201, 410, "sent", 1, false),
         (201, 503, "sent", 2, false),
         (404, 410, "failed", 0, true),
-        (401, 403, "failed", 0, true),
-        (403, 201, "sent", 1, false),
+        (401, 403, "waiting", 2, false),
+        (403, 201, "sent", 2, false),
         (410, 503, "waiting", 1, false),
-        (403, 503, "waiting", 1, false),
+        (403, 503, "waiting", 2, false),
         (400, 429, "waiting", 2, false),
+        (413, 500, "waiting", 2, false),
         (503, 503, "waiting", 2, false),
     ] {
         db::query!("DELETE FROM messages_out WHERE workspace_id = {id}")
@@ -728,12 +738,12 @@ async fn two_phones_of_one_person(app: Application) -> laravel::Result<()> {
         assert_eq!(phones, Some(left), "{android} {iphone}");
         mailed += usize::from(mail);
         mails.assert_sent_times::<KnockMailable>(mailed);
-        assert_everybody_is_asked().await?;
     }
     Ok(())
 }
 
-/// What is stored of the first phone is of no use, so it is gone, and the second one rings once.
+/// What is stored of the first phone is of no use. The second one rings once, and without it a mail asks after 4 tries.
+/// Nobody said that the address is gone, so the phone stays on the list.
 #[laravel::test(app = with_push)]
 async fn one_phone_never_stops_another(app: Application) -> laravel::Result<()> {
     let (jen, _) = with_phone(&app).await?;
@@ -770,37 +780,80 @@ async fn one_phone_never_stops_another(app: Application) -> laravel::Result<()> 
             let http = client::fake()
                 .with("web.push.apple.com/*", 201)
                 .prevent_stray_requests();
-            for moment in [CLOSING_TIME, "2027-01-18T12:31:00Z", "2027-01-18T12:36:00Z"] {
-                minute_of(&jen, moment, &http).await?;
+            for minute in ["12:30", "12:31", "12:36", "13:06"] {
+                minute_of(&jen, &format!("2027-01-18T{minute}:00Z"), &http).await?;
             }
             http.assert_sent_count(rings);
             assert_eq!(mails.sent::<KnockMailable>().len() - before, mailed, "{name}");
-            let listed: Vec<String> = db::query!("SELECT address FROM phones WHERE gone_at IS NULL")
-                .select_as::<(String,)>()
-                .await?
-                .into_iter()
-                .map(|(address,)| address)
-                .collect();
-            assert_eq!(listed, vec![IPHONE; rings], "{name}");
+            let listed: Option<i64> = db::query!("SELECT COUNT(*) FROM phones WHERE gone_at IS NULL")
+                .scalar()
+                .await?;
+            assert_eq!(listed, Some(i64::try_from(rings)? + 1), "{name}");
         }
     }
     Ok(())
 }
 
-/// The phones were added with other keys than the server has now.
+/// A phone that was added with another key than the server has now counts as no phone, until it is added again.
 #[laravel::test(app = with_push)]
 async fn the_server_has_new_keys(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = with_phone(&app).await?;
+    db::query!("UPDATE phones SET server_key = 'an earlier key'")
+        .update()
+        .await?;
+    let offers = |marks: Value| json!({ "key": SERVER_PUBLIC, "shops": [shop_id], "marks": marks });
+    assert_eq!(offer(&app, &jen.owner).await, offers(json!([])));
     let mails = mail::fake();
-    let http = client::fake().with(PHONES, 403).prevent_stray_requests();
+    let http = client::fake().with(PHONES, 201).prevent_stray_requests();
     minute_of(&jen, CLOSING_TIME, &http).await?;
-    minute_of(&jen, "2027-01-18T12:31:00Z", &http).await?;
-    http.assert_sent_count(1);
+    http.assert_nothing_sent();
     mails.assert_sent_times::<KnockMailable>(1);
-    assert_eq!(
-        offer(&app, &jen.owner).await,
-        json!({ "key": phone::SERVER_PUBLIC, "shops": [shop_id], "marks": [] })
-    );
+    mails.assert_sent_where::<KnockMailable>(|sent| advises_a_phone(sent.text()));
+
+    // An open page still has the key of before.
+    let old = with(phone(ANDROID), json!({ "server_key": "an earlier key" }));
+    add_phone(&app, &jen.owner, old).await.assert_status(422);
+    add_phone(&app, &jen.owner, phone(ANDROID)).await.assert_status(201);
+    assert_eq!(offer(&app, &jen.owner).await["marks"].as_array().map(Vec::len), Some(1));
+    minute_of(&jen, EIGHT, &http).await?;
+    http.assert_sent_count(1);
+    Ok(())
+}
+
+/// The server is down from 7:50 to 9:30, and then no phone answers: the mail goes after the last try of the two hours.
+#[laravel::test(app = with_push)]
+async fn a_try_without_success_ends_in_a_mail_also_late(app: Application) -> laravel::Result<()> {
+    let (jen, _) = with_phone(&app).await?;
+    let mails = mail::fake();
+    let http = client::fake().with(PHONES, 503).prevent_stray_requests();
+    for (minute, mailed) in [("01:30", 0), ("01:31", 0), ("01:36", 1), ("02:06", 1)] {
+        minute_of(&jen, &format!("2027-01-19T{minute}:00Z"), &http).await?;
+        mails.assert_sent_times::<KnockMailable>(mailed);
+    }
+    http.assert_sent_count(3);
+
+    // Down from 8:31 to 11 pm, when the two hours are over.
+    minute_of(&jen, "2027-01-19T12:30:00Z", &http).await?;
+    minute_of(&jen, "2027-01-19T15:00:00Z", &http).await?;
+    http.assert_sent_count(4);
+    mails.assert_sent_times::<KnockMailable>(2);
+    Ok(())
+}
+
+/// 10 phones are more than are called at the same time, and each of them rings once.
+#[laravel::test(app = with_push)]
+async fn a_full_list_of_phones_rings(app: Application) -> laravel::Result<()> {
+    let (jen, _) = with_phone(&app).await?;
+    for at in 1..10 {
+        add_phone(&app, &jen.owner, phone(&format!("{ANDROID}-{at}")))
+            .await
+            .assert_status(201);
+    }
+    let http = client::fake().with(PHONES, 201).prevent_stray_requests();
+    minute(&app, CLOSING_TIME).await?;
+    let called: std::collections::BTreeSet<String> = http.sent().iter().map(|request| request.url().into()).collect();
+    assert_eq!((called.len(), http.sent().len()), (10, 10));
+    assert_eq!(messages(&jen).await?, [message("2027-01-18:evening", "push", "sent")]);
     Ok(())
 }
 
@@ -1056,8 +1109,772 @@ async fn the_page_offers_the_knock_to_who_closes(app: Application) -> laravel::R
     name_closer(shop_id, Some(keeper.id as i64)).await?;
     assert_eq!(offer(&jen.owner).await, Value::Null);
     assert_eq!(offer(&keeper).await["marks"], json!([]));
+    // The newest values of an open page have it too.
+    let newest = app
+        .get("/w/carinderia/today")
+        .acting_as(&keeper)
+        .header("Accept", "application/json")
+        .header("X-Books-Person", keeper.id.to_string())
+        .await;
+    assert_eq!(newest.json()["knock"], offer(&keeper).await);
     // The page holds only what the person may use, and a viewer is never asked.
     set_role(jen.id, keeper.id as i64, "viewer").await?;
     assert_eq!(offer(&keeper).await, Value::Null);
+    Ok(())
+}
+
+/// Where a message is when something happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Is {
+    /// No phone answered yet.
+    PushWaits,
+    /// A phone was called, and it answers with this after the other thing happened.
+    PushIsOut(u16),
+    /// There is no phone, and the mail server took nothing yet.
+    MailWaits,
+    Sent,
+    /// The phone is gone, and the mail server refused 4 times.
+    Failed,
+    /// The day was saved before the message went out, or its person was removed.
+    NotNeeded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// A phone rings, and the mail server takes a mail.
+    Taken,
+    Gone,
+    NoAnswer,
+    NoAnswerAtLast,
+    WindowEnds,
+    /// The server was down until then.
+    NextKnock,
+    Done,
+    DoneAndBack,
+    Removed,
+    RemovedAndNamed,
+    NewKeys,
+    NewPhone,
+}
+
+/// The table "The states of a message" of section 14 in `docs/plans/blueprint/steps/step-1.md`.
+#[laravel::test]
+async fn every_cell_of_the_states_of_a_message(_app: Application) -> laravel::Result<()> {
+    use Is::{Failed, MailWaits, NotNeeded, PushIsOut, PushWaits, Sent};
+    use Then::{
+        Done, DoneAndBack, Gone, NewKeys, NewPhone, NextKnock, NoAnswer, NoAnswerAtLast, Removed, RemovedAndNamed,
+        Taken, WindowEnds,
+    };
+    #[rustfmt::skip]
+    let cells = [
+        (PushWaits, Taken, "push sent"),
+        (PushWaits, Gone, "push failed, mail sent"),
+        (PushWaits, NoAnswer, "push waiting"),
+        (PushWaits, NoAnswerAtLast, "push failed, mail sent"),
+        (PushWaits, WindowEnds, "push failed, mail sent"),
+        (PushWaits, NextKnock, "push failed, morning push sent"),
+        (PushWaits, Done, "push not_needed"),
+        (PushWaits, DoneAndBack, "push sent"),
+        (PushWaits, Removed, "push not_needed"),
+        (PushWaits, RemovedAndNamed, "push sent"),
+        (PushWaits, NewKeys, "push failed, mail sent"),
+        (PushWaits, NewPhone, "push sent"),
+        (PushIsOut(201), Done, "push sent"),
+        (PushIsOut(201), DoneAndBack, "push sent"),
+        (PushIsOut(201), Removed, "push sent"),
+        (PushIsOut(201), RemovedAndNamed, "push sent"),
+        (PushIsOut(201), NewKeys, "push sent"),
+        (PushIsOut(410), Done, "push failed, mail not_needed"),
+        (PushIsOut(410), Removed, "push not_needed"),
+        (PushIsOut(410), DoneAndBack, "push failed, mail sent"),
+        (PushIsOut(410), RemovedAndNamed, "push not_needed, mail sent"),
+        (PushIsOut(503), Done, "push not_needed"),
+        (PushIsOut(503), DoneAndBack, "push sent"),
+        (PushIsOut(503), Removed, "push not_needed"),
+        (PushIsOut(503), RemovedAndNamed, "push sent"),
+        (PushIsOut(503), NewKeys, "push failed, mail sent"),
+        (PushIsOut(201), WindowEnds, "push sent"),
+        (PushIsOut(503), WindowEnds, "push failed, mail sent"),
+        (PushIsOut(201), NextKnock, "push sent, morning push sent"),
+        (PushIsOut(503), NextKnock, "push failed, morning push sent"),
+        (MailWaits, Taken, "mail sent"),
+        (MailWaits, NoAnswer, "mail waiting"),
+        (MailWaits, NoAnswerAtLast, "mail failed"),
+        (MailWaits, WindowEnds, "mail sent"),
+        (MailWaits, NextKnock, "mail failed, morning mail sent"),
+        (MailWaits, Done, "mail not_needed"),
+        (MailWaits, DoneAndBack, "mail sent"),
+        (MailWaits, Removed, "mail not_needed"),
+        (MailWaits, RemovedAndNamed, "mail sent"),
+        (MailWaits, NewKeys, "mail sent"),
+        (MailWaits, NewPhone, "mail sent"),
+        (Sent, Taken, "push sent"),
+        (Sent, Gone, "push sent"),
+        (Sent, NoAnswer, "push sent"),
+        (Sent, WindowEnds, "push sent"),
+        (Sent, NextKnock, "push sent, morning push sent"),
+        (Sent, Done, "push sent"),
+        (Sent, DoneAndBack, "push sent"),
+        (Sent, Removed, "push sent"),
+        (Sent, RemovedAndNamed, "push sent"),
+        (Sent, NewKeys, "push sent"),
+        (Sent, NewPhone, "push sent"),
+        (Failed, Taken, "push failed, mail sent"),
+        (Failed, NoAnswer, "push failed, mail waiting"),
+        (Failed, WindowEnds, "push failed, mail failed"),
+        (Failed, NextKnock, "push failed, mail failed, morning mail sent"),
+        (Failed, Done, "push failed, mail failed"),
+        (Failed, DoneAndBack, "push failed, mail sent"),
+        (Failed, Removed, "push failed, mail failed"),
+        (Failed, RemovedAndNamed, "push failed, mail sent"),
+        (Failed, NewKeys, "push failed, mail sent"),
+        (Failed, NewPhone, "push sent, mail failed"),
+        (NotNeeded, Taken, "push not_needed"),
+        (NotNeeded, WindowEnds, "push not_needed"),
+        (NotNeeded, NextKnock, "push not_needed"),
+        (NotNeeded, DoneAndBack, "push sent"),
+        (NotNeeded, Removed, "push not_needed"),
+        (NotNeeded, RemovedAndNamed, "push sent"),
+        (NotNeeded, NewKeys, "push not_needed"),
+        (NotNeeded, NewPhone, "push not_needed"),
+    ];
+    let settings = [PUSH_IS_ON.as_slice(), &MAIL_OVER_HTTP].concat();
+    let (external_app, database) = external_database::migrated_app_with("states", &settings).await?;
+    let url = external_database::database_url(&database)?;
+    let app = external_app.clone();
+    let outcome = external_app
+        .scope(async move || {
+            let (jen, shop_id) = with_phone(&app).await?;
+            rest(&jen, shop_id, "2027-01-18").await?;
+            let mut table = States {
+                shop_id,
+                user_id: jen.owner.id as i64,
+                jen,
+                outside: Shared::default(),
+                third: PgConnection::connect(&url).await?,
+                url,
+            };
+            for (is, then, expected) in cells {
+                assert_eq!(table.cell(is, then).await?, expected, "{is:?} {then:?}");
+                assert_eq!(look(&table.outside).broken, Vec::<String>::new(), "{is:?} {then:?}");
+            }
+            Ok(())
+        })
+        .await;
+    external_database::drop_database(database).await?;
+    outcome
+}
+
+/// The shop of Jen, and what happens around its message. Everything happens over a connection of its own, so that it can
+/// happen while a phone is called too.
+struct States {
+    jen: Business,
+    shop_id: Uuid,
+    user_id: i64,
+    outside: Shared,
+    third: PgConnection,
+    url: String,
+}
+
+const MONDAY: &str = "2027-01-18";
+
+impl States {
+    /// What is written by the thing itself, and what is true after it.
+    fn happens(&self, then: Then) -> (String, Happens) {
+        let (id, user_id, shop_id) = (self.jen.id, self.user_id, self.shop_id);
+        let day = |state: &str| format!("UPDATE shop_days SET state = '{state}' WHERE workspace_id = '{id}';");
+        let removed = format!(
+            "UPDATE shops SET asks_user_id = NULL WHERE id = '{shop_id}';
+             UPDATE messages_out SET state = 'not_needed' WHERE workspace_id = '{id}' AND state = 'waiting';"
+        );
+        let named = format!("UPDATE shops SET asks_user_id = {user_id} WHERE id = '{shop_id}';");
+        let on_the_list = |outside: &mut Outside| {
+            outside.phones.insert(ANDROID.into(), "carinderia".into());
+        };
+        match then {
+            Then::Done => (day("rest"), Box::new(|outside| _ = outside.done.insert(MONDAY.into()))),
+            Then::DoneAndBack => (day("open"), Box::new(|outside| _ = outside.done.remove(MONDAY))),
+            Then::Removed => (removed, Box::new(|outside| outside.closes = None)),
+            Then::RemovedAndNamed => (removed + &named, Box::new(|outside| outside.closes = Some(JEN.into()))),
+            Then::NewKeys => (
+                "UPDATE phones SET server_key = 'an earlier key';".into(),
+                Box::new(|outside| outside.phones.clear()),
+            ),
+            Then::NewPhone => (
+                format!("UPDATE phones SET server_key = '{SERVER_PUBLIC}', gone_at = NULL;"),
+                Box::new(on_the_list),
+            ),
+            Then::Taken | Then::Gone | Then::NoAnswer | Then::NoAnswerAtLast | Then::WindowEnds | Then::NextKnock => {
+                (String::new(), Box::new(|_| ()))
+            }
+        }
+    }
+
+    async fn now(&mut self, then: Then) -> laravel::Result<()> {
+        let (sql, truth) = self.happens(then);
+        self.third.batch(&sql).await?;
+        truth(&mut look(&self.outside));
+        Ok(())
+    }
+
+    async fn tick(&self, moment: &str) -> laravel::Result<()> {
+        look(&self.outside).now = at(moment);
+        minute(&self.jen.app, moment).await
+    }
+
+    async fn cell(&mut self, is: Is, then: Then) -> laravel::Result<String> {
+        self.third
+            .batch("DELETE FROM messages_out; DELETE FROM questions;")
+            .await?;
+        *look(&self.outside) = Outside {
+            closes: Some("carinderia".into()),
+            ..Outside::default()
+        };
+        for start in [Then::DoneAndBack, Then::RemovedAndNamed, Then::NewPhone] {
+            self.now(start).await?;
+        }
+        let _http = listen(&self.outside);
+        let failing = [503, 503, 503];
+        let mut next = "2027-01-18T12:31:00Z";
+        match is {
+            Is::PushWaits => look(&self.outside).answers = vec![503],
+            Is::PushIsOut(status) => {
+                let ((sql, truth), url) = (self.happens(then), self.url.clone());
+                let (app, later) = (
+                    self.jen.app.clone(),
+                    if then == Then::WindowEnds {
+                        Some("2027-01-18T14:30:00Z")
+                    } else {
+                        (then == Then::NextKnock).then_some(EIGHT)
+                    },
+                );
+                let mut outside = look(&self.outside);
+                outside.answers = vec![status];
+                outside.meanwhile = Some(Box::new(move |outside| {
+                    std::thread::spawn(move || write_from_outside(&url, &sql))
+                        .join()
+                        .expect("the write");
+                    truth(outside);
+                    if let Some(later) = later {
+                        app.travel_to(at(later));
+                    }
+                }));
+            }
+            Is::MailWaits => {
+                self.now(Then::NewKeys).await?;
+                look(&self.outside).refuses_mail = true;
+            }
+            Is::Sent => {}
+            Is::Failed => {
+                look(&self.outside).answers = vec![410];
+                look(&self.outside).refuses_mail = true;
+                for minute in ["12:30", "12:31", "12:36"] {
+                    self.tick(&format!("2027-01-18T{minute}:00Z")).await?;
+                }
+                next = "2027-01-18T13:07:00Z";
+            }
+            Is::NotNeeded => {
+                look(&self.outside).answers = vec![503];
+                self.tick(CLOSING_TIME).await?;
+                let is_named_again = then == Then::RemovedAndNamed;
+                self.now(if is_named_again { Then::Removed } else { Then::Done })
+                    .await?;
+                next = "2027-01-18T12:32:00Z";
+            }
+        }
+        self.tick(match is {
+            Is::Failed => "2027-01-18T13:06:00Z",
+            Is::NotNeeded => "2027-01-18T12:31:00Z",
+            Is::PushWaits | Is::PushIsOut(_) | Is::MailWaits | Is::Sent => CLOSING_TIME,
+        })
+        .await?;
+        if !matches!(is, Is::PushIsOut(_)) {
+            self.now(then).await?;
+        }
+        look(&self.outside).refuses_mail = matches!(then, Then::NoAnswer | Then::NoAnswerAtLast);
+        match then {
+            Then::Gone => look(&self.outside).answers = vec![410],
+            Then::NoAnswer => look(&self.outside).answers = failing[..1].to_vec(),
+            Then::NoAnswerAtLast => {
+                look(&self.outside).answers = failing.to_vec();
+                self.tick(next).await?;
+                self.tick("2027-01-18T12:36:00Z").await?;
+                // The mail after the last push is taken.
+                look(&self.outside).refuses_mail = is == Is::MailWaits;
+                next = "2027-01-18T13:06:00Z";
+            }
+            Then::WindowEnds => next = "2027-01-18T14:30:00Z",
+            Then::NextKnock => next = EIGHT,
+            Then::Taken
+            | Then::Done
+            | Then::DoneAndBack
+            | Then::Removed
+            | Then::RemovedAndNamed
+            | Then::NewKeys
+            | Then::NewPhone => {}
+        }
+        self.tick(next).await?;
+        let left = messages(&self.jen).await?;
+        let words = left.iter().map(|(key, way, state)| {
+            let knock = if key.ends_with("morning") { "morning " } else { "" };
+            format!("{knock}{way} {state}")
+        });
+        Ok(words.collect::<Vec<_>>().join(", "))
+    }
+}
+
+/// Runs in a thread of its own, because a fake answers without waiting for anything.
+fn write_from_outside(url: &str, sql: &str) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut connection = PgConnection::connect(url).await.expect("a connection");
+        connection.batch(sql).await.expect("the write");
+    });
+}
+
+fn with_push_and_mail() -> Application {
+    app::testing::configure()
+        .with_envs(PUSH_IS_ON)
+        .with_envs(MAIL_OVER_HTTP)
+        .create()
+}
+
+/// Everybody who is near the shop, by the name in their address.
+const JEN: &str = "carinderia";
+const KEEPER: &str = "admin";
+
+/// What can happen in a walk over two days of the Carinderia, one thing after the other.
+struct Walk<'a> {
+    jen: &'a Business,
+    keeper: &'a User,
+    shop_id: Uuid,
+    outside: Shared,
+    random: Random,
+    now: Timestamp,
+    monday: Date,
+    /// The days that are done, with the save that can be taken back. A rest day can not.
+    receipts: BTreeMap<String, Option<String>>,
+    is_member: bool,
+    /// Who was due for a knock in a minute that the server was there, and since when.
+    due: BTreeMap<Knocked, Timestamp>,
+    steps: usize,
+    asks_before: usize,
+    /// No knock was near in the step before.
+    is_new: bool,
+    trace: Vec<String>,
+}
+
+/// The longest wait between two tries, and one minute.
+const LAST_TRY_MINUTES: i64 = 31;
+
+impl Walk<'_> {
+    /// The knocks of both days: the day, which one, when it begins, and when the next one of the shop does.
+    fn knocks(&self) -> Vec<(String, &'static str, Timestamp, Timestamp)> {
+        let mut knocks = Vec::new();
+        for days in 0..2 {
+            let day = self.monday.checked_add(days.days()).expect("a day");
+            let next = day.tomorrow().expect("a day");
+            let (evening, morning) = (at(&format!("{day}T12:30:00Z")), at(&format!("{next}T00:00:00Z")));
+            knocks.push((day.to_string(), "evening", evening, morning));
+            knocks.push((day.to_string(), "morning", morning, at(&format!("{next}T12:30:00Z"))));
+        }
+        knocks
+    }
+
+    fn end(&self) -> Timestamp {
+        let wednesday = self.monday.checked_add(2.days()).expect("a day");
+        at(&format!("{wednesday}T03:00:00Z"))
+    }
+
+    /// The server asks and sends, as in each minute that it is there.
+    async fn tick(&mut self, minutes: i64) -> laravel::Result<()> {
+        self.now = self.now.checked_add(minutes.minutes())?;
+        self.jen.app.travel_to(self.now);
+        {
+            let mut outside = look(&self.outside);
+            outside.now = self.now;
+            for (day, name, from, _) in self.knocks() {
+                let is_due = (from..from.checked_add(2.hours())?).contains(&self.now) && !outside.done.contains(&day);
+                if let Some(person) = outside.closes.clone().filter(|_| is_due) {
+                    self.due.entry((day, name, person)).or_insert(self.now);
+                }
+            }
+        }
+        ask_for_the_day().await?;
+        send_messages().await?;
+        self.check()
+    }
+
+    /// The invariants, which know nothing of the rows.
+    fn check(&mut self) -> laravel::Result<()> {
+        let outside = look(&self.outside);
+        if !outside.broken.is_empty() {
+            return Err(laravel::Error::msg(outside.broken.join("\n")));
+        }
+        for (day, name, from, next) in self.knocks() {
+            if self.now < from.checked_add(2.hours())?.checked_add(LAST_TRY_MINUTES.minutes())? {
+                continue;
+            }
+            let ends: BTreeMap<Knocked, Timestamp> = self
+                .due
+                .extract_if(.., |(of, which, _), _| *of == day && *which == name)
+                .collect();
+            // A server that was down until the next knock asks with that one.
+            if self.now < next {
+                assert_everybody_is_asked(&outside.asks, &ends)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The page of each person lists the phones that are not gone, and no others.
+    async fn check_the_lists(&self) -> laravel::Result<()> {
+        for (person, name) in [(&self.jen.owner, JEN), (self.keeper, KEEPER)] {
+            let page = self
+                .jen
+                .app
+                .get("/account")
+                .acting_as(person)
+                .header("X-Inertia", "true");
+            let page = page.header("X-Requested-With", "XMLHttpRequest").await.json();
+            let listed = page["props"]["phones"].as_array().map(Vec::len);
+            let phones = look(&self.outside)
+                .phones
+                .values()
+                .filter(|owner| *owner == name)
+                .count();
+            if listed != Some(phones) {
+                return Err(laravel::Error::msg(format!(
+                    "{name} has {phones} phones, and the page lists {listed:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    async fn save(&self, action: &str, blanks: Value) -> String {
+        // The key of an Undo is its receipt.
+        let key = blanks["receipt"]
+            .as_str()
+            .map_or_else(|| format!("walk-{}-{}", self.monday, self.steps), Into::into);
+        let body = json!({ "action": action, "version": 1, "repeat_key": key, "save": false, "blanks": blanks, "answers": {} });
+        let look = self.jen.knock(&self.jen.owner, body.clone()).await.json();
+        let seen = json!({ "save": true, "seen_hash": look["seen_hash"] });
+        let saved = self.jen.knock(&self.jen.owner, with(body, seen)).await.json();
+        assert_eq!(saved["answer"], "done", "{look} {saved}");
+        saved["receipt"]["id"].as_str().expect("a receipt").to_string()
+    }
+
+    /// The days that are over or begin today, by the clock of the shop.
+    fn day(&mut self) -> String {
+        let tuesday = self.monday.tomorrow().expect("a day");
+        let days = if self.now < at(&format!("{tuesday}T00:00:00Z")) {
+            1
+        } else {
+            2
+        };
+        self.monday
+            .checked_add((self.random.below(days) as i64).days())
+            .expect("a day")
+            .to_string()
+    }
+
+    fn phones_of(&self, name: &str) -> Vec<String> {
+        let outside = look(&self.outside);
+        let phones = outside.phones.iter().filter(|(_, owner)| *owner == name);
+        phones.map(|(address, _)| address.clone()).collect()
+    }
+
+    fn names(&mut self, who: Option<&str>) {
+        let mut outside = look(&self.outside);
+        outside.closes = who.map(Into::into);
+        self.due.retain(|(_, _, person), _| Some(person.as_str()) == who);
+    }
+
+    /// A knock comes near: how the phones and the mail server are, and whether the server is down for its first part.
+    async fn begin(&mut self) -> laravel::Result<()> {
+        let (bad, refuses) = ([0, 50, 100, 100][self.random.below(4)], self.random.below(2) == 0);
+        {
+            let mut outside = look(&self.outside);
+            (outside.bad_answers, outside.refuses_mail) = (bad, refuses);
+        }
+        let down = if self.random.below(2) == 0 {
+            80 + self.random.below(45)
+        } else {
+            1
+        };
+        self.trace.push(format!(
+            "{}: {bad} of 100 knocks have no success, the mail server refuses: {refuses}, down for {down} minutes",
+            self.now
+        ));
+        self.tick(down as i64).await
+    }
+
+    /// Saves a day that is not done, and says which one it was.
+    async fn save_a_day(&mut self, is_rest: bool) -> Option<String> {
+        let day = self.day();
+        if self.receipts.contains_key(&day) {
+            return None;
+        }
+        let receipt = if is_rest {
+            self.save(
+                "day.rest",
+                json!({ "shop": self.shop_id, "day": day, "how_often": "once" }),
+            )
+            .await
+        } else {
+            let numbers = json!({ "drawer_now": "3,270", "stays_for_tomorrow": "2,700" });
+            self.save("day.close", with(json!({ "shop": self.shop_id, "day": day }), numbers))
+                .await
+        };
+        self.receipts.insert(day.clone(), (!is_rest).then_some(receipt));
+        look(&self.outside).done.insert(day.clone());
+        self.due.retain(|(of, _, _), _| *of != day);
+        Some(day)
+    }
+
+    /// Takes the newest save back, and says which day it was.
+    async fn take_back(&mut self) -> Option<String> {
+        let newest = self.receipts.iter().rev();
+        let (day, receipt) = newest
+            .filter_map(|(day, receipt)| Some((day.clone(), receipt.clone()?)))
+            .next()?;
+        self.receipts.remove(&day);
+        self.save("undo", json!({ "receipt": receipt })).await;
+        look(&self.outside).done.remove(&day);
+        Some(day)
+    }
+
+    async fn step(&mut self) -> laravel::Result<()> {
+        self.steps += 1;
+        let is_quiet = self.knocks().iter().all(|(_, _, from, _)| {
+            let busy =
+                from.checked_sub(5.minutes()).expect("a moment")..from.checked_add(160.minutes()).expect("a moment");
+            !busy.contains(&self.now)
+        });
+        if is_quiet {
+            self.is_new = true;
+            self.trace.push(format!("{}: quiet", self.now));
+            let begins = self
+                .knocks()
+                .into_iter()
+                .map(|(_, _, from, _)| from.as_second() - self.now.as_second());
+            let minutes = begins
+                .map(|seconds| seconds / 60 - 5)
+                .filter(|minutes| *minutes > 0)
+                .min();
+            return self.tick(minutes.unwrap_or(20).min(20)).await;
+        }
+        if std::mem::take(&mut self.is_new) {
+            return self.begin().await;
+        }
+        let what = self.random.below(100);
+        let said = match what {
+            0..75 => {
+                let minutes = 1 + self.random.below(12);
+                for _ in 0..minutes {
+                    self.tick(1).await?;
+                }
+                format!("{minutes} minutes")
+            }
+            75..78 => {
+                let minutes = 2 + self.random.below(100);
+                self.tick(minutes as i64).await?;
+                format!("down for {minutes} minutes")
+            }
+            78..80 => {
+                let bad = [0, 50, 100, 100][self.random.below(4)];
+                look(&self.outside).bad_answers = bad;
+                format!("{bad} of 100 knocks have no success")
+            }
+            80..83 => {
+                let mut outside = look(&self.outside);
+                outside.refuses_mail = !outside.refuses_mail;
+                format!("the mail server refuses: {}", outside.refuses_mail)
+            }
+            83..85 => {
+                let is_rest = self.random.below(4) == 0;
+                let Some(day) = self.save_a_day(is_rest).await else {
+                    return Ok(());
+                };
+                format!("{day} is done")
+            }
+            85..87 => {
+                let Some(day) = self.take_back().await else {
+                    return Ok(());
+                };
+                format!("{day} is taken back")
+            }
+            87..92 => {
+                let Some(day) = self.save_a_day(false).await else {
+                    return Ok(());
+                };
+                self.tick(1).await?;
+                self.take_back().await;
+                format!("{day} is done for a minute")
+            }
+            92..94 if self.is_member => {
+                let (id, keeper_id) = (self.jen.id, self.keeper.id as i64);
+                let member: Option<Uuid> =
+                    db::query!("SELECT id FROM workspace_members WHERE workspace_id = {id} AND user_id = {keeper_id}")
+                        .scalar()
+                        .await?;
+                let removed = self
+                    .jen
+                    .app
+                    .delete(format!("/w/carinderia/members/{}", member.expect("a member")));
+                let removed = removed
+                    .acting_as(&self.jen.owner)
+                    .header("X-Books-Person", self.jen.owner.id.to_string());
+                removed.await.assert_status(200);
+                self.is_member = false;
+                if look(&self.outside).closes.as_deref() == Some(KEEPER) {
+                    self.names(None);
+                }
+                "the keeper is removed".into()
+            }
+            92..96 => {
+                if !self.is_member {
+                    add_member(self.jen.id, self.keeper).await?;
+                    self.is_member = true;
+                }
+                let who = [KEEPER, KEEPER, JEN][self.random.below(3)];
+                let user = if who == JEN { &self.jen.owner } else { self.keeper };
+                name_closer(self.shop_id, Some(user.id as i64)).await?;
+                self.names(Some(who));
+                format!("{who} closes")
+            }
+            96..99 => {
+                let (user, name) = [(&self.jen.owner, JEN), (self.keeper, KEEPER)][self.random.below(2)];
+                let phones = self.phones_of(name);
+                if let Some(address) = phones.first().filter(|_| self.random.below(3) == 0) {
+                    let id: Option<Uuid> = db::query!("SELECT id FROM phones WHERE address = {address}")
+                        .scalar()
+                        .await?;
+                    let removed = self.jen.app.delete(format!("/account/phones/{}", id.expect("a phone")));
+                    let removed = removed.acting_as(user).header("X-Books-Person", user.id.to_string());
+                    removed.await.assert_status(200);
+                    look(&self.outside).phones.remove(address);
+                    self.trace.push(format!("{}: {name} removes a phone", self.now));
+                    return self.check_the_lists().await;
+                }
+                if phones.len() > 2 {
+                    return Ok(());
+                }
+                // A phone that is added again has a new address.
+                let address = format!("{ANDROID}-{}-{}", self.monday, self.steps);
+                add_phone(&self.jen.app, user, phone(&address)).await.assert_status(201);
+                look(&self.outside).phones.insert(address, name.into());
+                format!("a phone of {name}")
+            }
+            _ => {
+                db::query!("UPDATE phones SET server_key = 'an earlier key'")
+                    .update()
+                    .await?;
+                look(&self.outside).phones.clear();
+                "the server has new keys".into()
+            }
+        };
+        self.trace.push(format!("{}: {said}", self.now));
+        self.check()?;
+        let asks = look(&self.outside).asks.len();
+        // Only an answer, a phone that is added and new keys change a list.
+        if asks > self.asks_before || what >= 96 {
+            self.asks_before = asks;
+            self.check_the_lists().await?;
+        }
+        Ok(())
+    }
+}
+
+async fn add_member(workspace_id: Uuid, user: &User) -> laravel::Result<()> {
+    let (id, user_id) = (laravel::str::uuid(), user.id as i64);
+    db::query!(
+        "INSERT INTO workspace_members (id, workspace_id, user_id, role)
+         VALUES ({id}, {workspace_id}, {user_id}, 'admin')"
+    )
+    .insert()
+    .await?;
+    Ok(())
+}
+
+/// Seeds that walked into a rule once, with the rule.
+const SEEDS_WITH_A_NAME: [(u64, &str); 4] = [
+    (3, "a knock that is due again asks, whatever became of earlier tries"),
+    (2, "a try without success ends in a mail, also late"),
+    (4, "a phone leaves the list only when its address is gone"),
+    (5, "a phone belongs to the server key it was added with"),
+];
+
+fn number(name: &str, otherwise: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(otherwise)
+}
+
+/// KNOCK_SEEDS and KNOCK_FROM walk other ones.
+#[laravel::test(app = with_push_and_mail)]
+async fn walks_ask_everybody_who_is_due_once(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let keeper = jen.member("admin").await?;
+    let (from, seeds) = (number("KNOCK_FROM", 100), number("KNOCK_SEEDS", 8));
+    let named = SEEDS_WITH_A_NAME.into_iter().filter(|_| from == 100);
+    let walks = named.chain((from..from + seeds).map(|seed| (seed, "a new one")));
+    let mut failures = Vec::new();
+    for (week, (seed, name)) in walks.enumerate() {
+        let monday = day("2027-01-18").checked_add((7 * week as i64).days())?;
+        db::query!("DELETE FROM messages_out").delete().await?;
+        db::query!("DELETE FROM phones").delete().await?;
+        db::query!("DELETE FROM questions").delete().await?;
+        let keeper_id = keeper.id as i64;
+        db::query!("DELETE FROM workspace_members WHERE user_id = {keeper_id}")
+            .delete()
+            .await?;
+        add_member(jen.id, &keeper).await?;
+        name_closer(shop_id, Some(keeper_id)).await?;
+        let mut walk = Walk {
+            jen: &jen,
+            keeper: &keeper,
+            shop_id,
+            outside: Shared::default(),
+            random: Random(seed),
+            now: at(&format!("{monday}T12:20:00Z")),
+            monday,
+            receipts: BTreeMap::new(),
+            is_member: true,
+            due: BTreeMap::new(),
+            steps: 0,
+            asks_before: 0,
+            is_new: true,
+            trace: Vec::new(),
+        };
+        app.travel_to(walk.now);
+        {
+            let mut outside = look(&walk.outside);
+            outside.draws = Some(Random(seed ^ 0x5eed));
+            outside.closes = Some(KEEPER.into());
+        }
+        if walk.random.below(3) > 0 {
+            let address = format!("{ANDROID}-{monday}");
+            add_phone(&app, &keeper, phone(&address)).await.assert_status(201);
+            look(&walk.outside).phones.insert(address, KEEPER.into());
+        }
+        let _http = listen(&walk.outside);
+        while walk.now < walk.end() {
+            if let Err(why) = walk.step().await {
+                eprintln!("seed {seed}: {why}");
+                failures.push(format!("seed {seed}, {name}: {why}\n{}", walk.trace.join("\n")));
+                break;
+            }
+        }
+    }
+    let count = failures.len();
+    failures.sort_by_key(String::len);
+    failures.truncate(3);
+    assert!(failures.is_empty(), "{count} walks failed\n{}", failures.join("\n\n"));
     Ok(())
 }

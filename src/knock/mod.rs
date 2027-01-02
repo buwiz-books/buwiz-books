@@ -14,9 +14,8 @@ use crate::actions::day_rest::missing_days;
 use crate::actions::door::Save;
 use crate::actions::evening::shop_day_at;
 use crate::models::{Shop, WorkspaceRole};
-use crate::push;
 use crate::tenancy::{with_admin_context, with_workspace_context};
-use send::SendMessageJob;
+use send::{SendMessageJob, phones_on_the_list};
 
 const MORNING: Time = Time::constant(8, 0, 0, 0);
 
@@ -73,7 +72,10 @@ impl Knock {
 pub struct Due {
     pub knock: Knock,
     pub day: Date,
+    /// From here on a phone does not ring for it.
     pub no_use_after: Timestamp,
+    /// The first knock of the shop after that. Until then a mail still asks.
+    pub next_knock: Timestamp,
 }
 
 /// Whether a shop asks at this moment, and for which day.
@@ -102,6 +104,7 @@ pub fn due_knock(shop: &ShopClock, now: Timestamp) -> Option<Due> {
             knock,
             day,
             no_use_after,
+            next_knock: shop.next_knock(day, no_use_after)?,
         })
     })
 }
@@ -116,6 +119,17 @@ impl ShopClock {
         };
         let moment = date.to_datetime(time).in_tz(self.timezone.trim()).ok()?;
         Some(moment.timestamp())
+    }
+
+    /// The first moment after `after` at which this shop can ask for a day near `day`.
+    fn next_knock(&self, day: Date, after: Timestamp) -> Option<Timestamp> {
+        let days = [day.yesterday().ok(), Some(day), day.tomorrow().ok()]
+            .into_iter()
+            .flatten();
+        days.flat_map(|day| Knock::ALL.map(|knock| self.moment_of(knock, day)))
+            .flatten()
+            .filter(|moment| *moment > after)
+            .min()
     }
 
     /// The same shop with both of its last days missing. When it does not ask either, no day has to be looked up.
@@ -189,23 +203,20 @@ async fn ask(workspace_id: Uuid, shop_id: Uuid, user_id: i64, timezone: String, 
             return Ok(());
         };
         let question_id = open_question(workspace_id, &shop, user_id, due.day).await?;
-        let has_phone: Option<bool> =
-            db::query!("SELECT EXISTS (SELECT 1 FROM phones WHERE user_id = {user_id} AND gone_at IS NULL)")
-                .scalar()
-                .await?;
+        // Decided: who is named to close a shop gets a mail while no phone of theirs is on the list, because naming them
+        // is the wish to be asked. The price is a mail for a day until a phone is added or nobody is named.
+        let (way, no_use_after) = if phones_on_the_list(user_id).await?.is_empty() {
+            (Way::Mail, due.next_knock)
+        } else {
+            (Way::Push, due.no_use_after)
+        };
         let message = Message {
             workspace_id,
             question_id,
             user_id,
-            // Decided: who is named to close a shop gets a mail while no phone of theirs answers, because naming them
-            // is the wish to be asked. The price is a mail for a day until a phone is added or nobody is named.
-            way: if push::is_on() && has_phone == Some(true) {
-                Way::Push
-            } else {
-                Way::Mail
-            },
+            way,
             subject_key: format!("{}:{}", question_key(shop_id, due.day), due.knock.as_str()),
-            no_use_after: due.no_use_after,
+            no_use_after,
         };
         message.leave(now).await
     })
@@ -317,21 +328,21 @@ struct Message {
 }
 
 impl Message {
-    /// Decided: one person gets one message for each knock, by the way that they have when the knock has its moment. The
-    /// price is that a phone which is added a minute later rings on the next day. A message that was not needed asks again
-    /// when its knock is due again, as after an Undo.
+    /// Decided: a person was asked for a knock when a message of it is sent, and is being asked while one waits. Nothing
+    /// else counts, so a knock that is due asks whatever became of earlier tries. The price is that a mail server which
+    /// takes nothing is asked again until the knock is over.
     async fn leave(self, now: Timestamp) -> laravel::Result<()> {
         let (workspace_id, user_id, subject_key) = (self.workspace_id, self.user_id, &self.subject_key);
-        let is_left: Option<bool> = db::query!(
+        let is_asked: Option<bool> = db::query!(
             "SELECT EXISTS (
                  SELECT 1 FROM messages_out
                  WHERE workspace_id = {workspace_id} AND subject_key = {subject_key} AND to_user_id = {user_id}
-                   AND state <> 'not_needed'
+                   AND state IN ('waiting', 'sent')
              )"
         )
         .scalar()
         .await?;
-        if is_left == Some(true) {
+        if is_asked == Some(true) {
             return Ok(());
         }
         self.write(now).await
@@ -355,7 +366,7 @@ impl Message {
              ON CONFLICT (workspace_id, subject_key, to_user_id, way) DO UPDATE
              SET state = 'waiting', tries = 0, last_error = NULL, next_try_at = EXCLUDED.next_try_at,
                  no_use_after = EXCLUDED.no_use_after, updated_at = now()
-             WHERE messages_out.state = 'not_needed'
+             WHERE messages_out.state IN ('not_needed', 'failed')
              RETURNING id"
         )
         .scalar()

@@ -28,7 +28,8 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
         constructor(readonly url: string) {}
     }
     const knocks: object[] = [];
-    const pages: string[] = [];
+    /** The windows of the app. `url` is the address that a window began with, as a browser gives it. */
+    const pages: Array<{ url: string; shows: string; isMoving: boolean }> = [];
     const opened: string[] = [];
     const self = {
         addEventListener: (name: string, listener: Listener) => (listeners[name] = listener),
@@ -42,7 +43,18 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
         },
         clients: {
             claim: () => Promise.resolve(),
-            matchAll: () => Promise.resolve(pages.map((url) => ({ url, focus: () => opened.push(`focus ${url}`) }))),
+            matchAll: () =>
+                Promise.resolve(
+                    pages.map((page) => ({
+                        url: page.url,
+                        navigate: (url: string) => {
+                            if (!page.isMoving) return Promise.reject(new TypeError('Not controlled'));
+                            page.shows = url;
+                            return Promise.resolve(null);
+                        },
+                        focus: () => opened.push(`focus ${page.shows}`),
+                    })),
+                ),
             openWindow: (url: string) => opened.push(`open ${url}`),
         },
     };
@@ -92,7 +104,7 @@ it('a changed offline page gets a new store, and the earlier one goes', async ()
     expect([...worker.names], 'Put this name in STORE in public/sw.js').toEqual([`books-offline-${content}`]);
 });
 
-it('shows each knock, and a press opens its page or goes to the one that is open', async () => {
+it('shows each knock, and a press shows its page, whatever the open window shows', async () => {
     const worker = startWorker(({ url }) => Promise.resolve(url));
     const url = '/w/carinderia/today?shop=shop-1&day=2027-01-18';
     const tag = 'day.close:shop-1:2027-01-18:evening';
@@ -105,8 +117,17 @@ it('shows each knock, and a press opens its page or goes to the one that is open
         { title: 'Books', body: '', icon: '/icons/icon-192.png', tag: '/today', data: { url: '/today' } },
     ]);
     const press = { notification: { close: () => {}, data: { url } } };
+    const asked = `https://books.test${url}`;
     await worker.hear('notificationclick', press);
-    worker.pages.push('https://books.test/account', `https://books.test${url}`);
+    expect(worker.opened).toEqual([`open ${asked}`]);
+
+    // It began with the day that the knock asks for, and the person went on to another page.
+    worker.pages.push({ url: asked, shows: 'https://books.test/account', isMoving: true });
     await worker.hear('notificationclick', press);
-    expect(worker.opened).toEqual([`open https://books.test${url}`, `focus https://books.test${url}`]);
+    expect(worker.opened.at(-1)).toBe(`focus ${asked}`);
+
+    // The worker may not move a window that it does not control.
+    worker.pages.splice(0, 1, { url: asked, shows: 'https://books.test/account', isMoving: false });
+    await worker.hear('notificationclick', press);
+    expect(worker.opened).toEqual([`open ${asked}`, `focus ${asked}`, `open ${asked}`]);
 });

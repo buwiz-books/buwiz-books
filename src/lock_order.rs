@@ -105,7 +105,8 @@
 //! person, after the member row, and then the messages that wait for them. No other writer takes the `shops` token. The knock
 //! takes the row of a shop `FOR SHARE`, so that a save of the day and a removal are over or wait, then the question of the
 //! day and its message. The sending of a message takes only its row, and after the sending the rows of the phones in the
-//! order in which they were added, and then the message again. Nothing is sent while a row is locked. An Undo takes the
+//! order in which they were added, and then the message again. Nothing is sent while a row is locked. A person who adds a phone takes their own
+//! row of `users` `FOR NO KEY UPDATE` and then the rows of phones, so that their phones are counted one after the other. An Undo takes the
 //! action-key token of its receipt, whose ID is its repeat key. An Undo of a cost takes then the row of the shop day,
 //! as above, the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5 workspace row `FOR
 //! SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes the token of its

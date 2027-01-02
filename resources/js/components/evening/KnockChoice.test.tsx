@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { MyPhones, type MyPhone } from '@/components/MyPhones';
-import { isListed, markOf } from '@/lib/knock';
+import { markOf } from '@/lib/knock';
 import { KnockChoice } from './KnockChoice';
 import { brokenIds } from './testEvening';
 
-const page = vi.hoisted(() => ({ locale: 'en', reloads: 0 }));
+const page = vi.hoisted(() => ({ locale: 'en', reloads: 0, asks: 0 }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -34,6 +34,7 @@ const phone = {
     givesBack: true,
     status: 201,
     rang: true,
+    message: undefined as string | undefined,
     isTouched: true,
     sent: [] as Array<{ method?: string; url: string; body?: Record<string, string> }>,
 };
@@ -77,7 +78,9 @@ function start(features: { push: boolean } = { push: true }) {
         expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
         const body = init.body ? (JSON.parse(init.body as string) as Record<string, string>) : undefined;
         phone.sent.push({ method: init.method, url, body });
-        return Promise.resolve(new Response(JSON.stringify({ rang: phone.rang }), { status: phone.status }));
+        return Promise.resolve(
+            new Response(JSON.stringify({ rang: phone.rang, message: phone.message }), { status: phone.status }),
+        );
     });
 }
 
@@ -91,12 +94,11 @@ async function settle(mounted: Mounted) {
     return mounted;
 }
 const choice = (props: Partial<Parameters<typeof KnockChoice>[0]> = {}) =>
-    settle(mount(<KnockChoice offer={OFFER} shop="shop-1" isSaved {...props} />));
-const list = (phones: MyPhone[], pushKey: string | null = OFFER.key) =>
-    settle(mount(<MyPhones phones={phones} pushKey={pushKey} />));
+    settle(mount(<KnockChoice offer={OFFER} shop="shop-1" isSaved onPressed={() => page.asks++} {...props} />));
+const list = (phones: MyPhone[], pushKey = OFFER.key) => settle(mount(<MyPhones phones={phones} pushKey={pushKey} />));
 
 beforeEach(() => {
-    Object.assign(page, { locale: 'en', reloads: 0 });
+    Object.assign(page, { locale: 'en', reloads: 0, asks: 0 });
     Object.assign(phone, {
         userAgent: 'Android',
         permission: 'granted',
@@ -106,6 +108,7 @@ beforeEach(() => {
         givesBack: true,
         status: 201,
         rang: true,
+        message: undefined,
         isTouched: true,
         sent: [],
     });
@@ -132,16 +135,9 @@ it('is not there on a phone that is on my list, and is there when it is on the l
     expect((await choice()).text()).toBe(KNOCK);
 });
 
-it('is there again when the server has another key than the address', async () => {
-    Object.assign(phone, { address: ADDRESS, key: EARLIER_KEY });
-    const marks = [await markOf(ADDRESS)];
-    expect((await choice({ offer: { ...OFFER, marks } })).text()).toBe(KNOCK);
-    const phones = [{ id: 'phone-1', name: 'Android', mark: marks[0] }];
-    expect((await list(phones)).text()).toBe(`AndroidThis phoneTry it nowRemove${KNOCK}`);
-    // The browser gives the key as bytes.
-    expect(isListed({ mark: 'a', key: KEY }, KEY, ['a'])).toBe(true);
-    expect(isListed({ mark: 'a', key: null }, KEY, ['a'])).toBe(false);
-    expect(isListed(null, KEY, ['a'])).toBe(false);
+it('asks for the newest list when the phones open, because the history of the browser has an older one', async () => {
+    await list([]);
+    expect(page.reloads).toBe(1);
 });
 
 it('is not there on a computer', async () => {
@@ -181,6 +177,13 @@ it.each([
         0,
     ],
     ['the server refuses', { status: 422 }, `${KNOCK}This phone was not added. Try again.`, 1],
+    ['the server fails', { status: 500, message: 'Server Error' }, `${KNOCK}This phone was not added. Try again.`, 1],
+    [
+        'the list is full',
+        { status: 422, message: 'You have 10 phones already. Remove one in your account first.' },
+        `${KNOCK}You have 10 phones already. Remove one in your account first.`,
+        1,
+    ],
 ])('a press: %s', async (_name, state, words, requests) => {
     Object.assign(phone, state);
     const old = phone.address;
@@ -189,6 +192,8 @@ it.each([
     mounted.click('One moment…');
     await settle(mounted);
     expect(mounted.text()).toBe(words);
+    // The page asks for the newest list after every answer.
+    expect(page.asks).toBe(1);
     expect(phone.sent).toHaveLength(requests);
     if (requests)
         expect(phone.sent[0]).toEqual({
@@ -201,6 +206,7 @@ it.each([
                 p256dh: 'key-1',
                 auth: 'secret-1',
                 phone_name: 'Android',
+                server_key: KEY,
             },
         });
 });
@@ -259,7 +265,7 @@ it('lists my phones, tries one and removes this one with its address', async () 
         'DELETE /account/phones/phone-1',
         'DELETE /account/phones/phone-1',
     ]);
-    expect(page.reloads).toBe(4);
+    expect(page.reloads).toBe(5);
 });
 
 it('keeps the address of this phone when another one is removed', async () => {

@@ -129,16 +129,14 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         Some(asked_for) => Some(evening(&current, asked_for).await?),
         None => None,
     };
+    let knock = knock_offer(user_id, asks_me).await?;
     if request.wants_json() {
         return Ok(Json(json!({
             "today": today, "day_ends_in": day_ends_in, "shops": shops, "people": people, "evening": evening,
+            "knock": knock,
         }))
         .into_response());
     }
-    let knock = match Action::DayClose.listed().who.includes(role) {
-        true => knock_offer(user_id, asks_me).await?,
-        false => None,
-    };
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
         .render(

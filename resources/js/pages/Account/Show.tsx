@@ -22,7 +22,7 @@ export default function Show({ phones, pushKey }: { phones: MyPhone[]; pushKey: 
             <Section id="language" title={t('Language')}>
                 <LanguageButtons picked={locale} />
             </Section>
-            {(pushKey || phones.length > 0) && (
+            {pushKey && (
                 <Section id="phones" title={t('My phones')}>
                     <MyPhones phones={phones} pushKey={pushKey} />
                 </Section>

@@ -10,11 +10,11 @@ use laravel::time::civil::Date;
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
-use super::{Knock, Message, Way, shop_that_asks};
+use super::{Knock, Message, ShopClock, Way, shop_that_asks};
 use crate::actions::day_rest::missing_days;
 use crate::mail::KnockMailable;
 use crate::models::WorkspaceRole;
-use crate::push::{self, Heard, Knocking, PhoneKeys};
+use crate::push::{self, Heard, Knocking, MOST_PHONES, PhoneKeys};
 use crate::tenancy::{with_admin_context, with_workspace_context};
 
 /// The minutes after each try until the next one. After the last try there is none.
@@ -23,6 +23,12 @@ const TRIES: i16 = WAITS.len() as i16 + 1;
 
 /// Less than the shortest wait, so that no second worker starts while one still sends.
 const LONGEST_SECONDS: i64 = 40;
+
+/// How many phones are called at the same time.
+const AT_ONCE: usize = 4;
+
+/// The longest wait for one phone, so that the last one on a full list still has its turn in time.
+const SECONDS_FOR_A_PHONE: i64 = LONGEST_SECONDS / MOST_PHONES.div_ceil(AT_ONCE) as i64;
 
 /// Gives every message whose time has come to a worker, also the ones that a stopped worker left. Runs each minute.
 pub async fn send_messages() -> laravel::Result<()> {
@@ -67,25 +73,42 @@ struct Claimed {
     shop_id: Uuid,
     day: Date,
     slug: String,
+    timezone: String,
     /// Empty while the person has not picked a language.
     locale: Option<String>,
     email: String,
 }
 
 #[derive(Clone, db::FromRow)]
-struct Phone {
-    id: Uuid,
-    address: String,
+pub(crate) struct Phone {
+    pub(crate) id: Uuid,
+    pub(crate) phone_name: String,
+    pub(crate) address: String,
     /// Locked with the app key.
     keys: String,
+}
+
+/// The phones of a person that a knock goes to: their address is not gone, and they were added with the key that this
+/// server has now. Without a key there are none.
+pub(crate) async fn phones_on_the_list(user_id: i64) -> laravel::Result<Vec<Phone>> {
+    let server_key = push::public_key();
+    db::query!(
+        "SELECT id, phone_name, address, keys FROM phones
+         WHERE user_id = {user_id} AND gone_at IS NULL AND server_key = {server_key}
+         ORDER BY created_at, id"
+    )
+    .select_as()
+    .await
 }
 
 /// A message that one worker sends now.
 struct Taken {
     claimed: Claimed,
     shop_name: String,
-    /// None when push is off.
     phones: Vec<Phone>,
+    next_try_at: Timestamp,
+    /// Until then a mail asks, when no phone could be reached.
+    next_knock: Timestamp,
 }
 
 /// What became of a message after one try.
@@ -104,8 +127,9 @@ impl SendMessageJob {
     /// server while rows are locked. The price: when the server stops between the sending and the word `sent`, the same
     /// knock goes out again, and the phone shows both as one.
     ///
-    /// Decided: a push that failed for good leaves a mail, whatever the reason was, so that everybody who is due is asked.
-    /// The price is that a phone which rang without an answer of its service and a mail can ask the same.
+    /// Decided: a push that reached no phone by its last try or by the end of its two hours leaves a mail, which has until
+    /// the next knock of the shop. The price is that a mail can ask late in the evening, and that a phone which rang
+    /// without an answer of its service and a mail can ask the same.
     pub async fn handle(self) -> laravel::Result<()> {
         let Some(taken) = self.take().await? else {
             return Ok(());
@@ -125,7 +149,7 @@ impl SendMessageJob {
             let claimed: Option<Claimed> = db::query!(
                 "SELECT m.question_id, m.way, m.subject_key, m.tries, m.no_use_after,
                         (q.blanks->>'shop')::uuid AS shop_id, (q.blanks->>'day')::date AS day,
-                        w.slug, u.locale, u.email
+                        w.slug, w.timezone, u.locale, u.email
                  FROM messages_out m
                  JOIN questions q ON q.workspace_id = m.workspace_id AND q.id = m.question_id
                  JOIN workspaces w ON w.id = m.workspace_id
@@ -141,16 +165,24 @@ impl SendMessageJob {
             };
             let shop = shop_that_asks(workspace_id, claimed.shop_id, user_id).await?;
             let needed = match shop {
-                Some(shop) if now < claimed.no_use_after => {
-                    let missing = missing_days(workspace_id, &shop, claimed.day, claimed.day).await?;
-                    (!missing.is_empty()).then_some(shop.name)
+                Some(shop) => {
+                    let clock = ShopClock {
+                        closes_at: shop.closes_at,
+                        day_ends_at: shop.day_ends_at,
+                        timezone: claimed.timezone.clone(),
+                        missing: missing_days(workspace_id, &shop, claimed.day, claimed.day).await?,
+                    };
+                    let next_knock = clock.next_knock(claimed.day, claimed.no_use_after);
+                    next_knock
+                        .filter(|_| !clock.missing.is_empty())
+                        .map(|next_knock| (shop.name, next_knock))
                 }
-                Some(_) | None => None,
+                None => None,
             };
-            // A try that nobody finished was the last one.
             let ends_as = match needed {
                 None => Some("not_needed"),
-                Some(_) if claimed.tries >= TRIES => Some("failed"),
+                // Also when nobody finished the last try, or nobody was there to begin one.
+                Some(_) if claimed.tries >= TRIES || now >= claimed.no_use_after => Some("failed"),
                 Some(_) => None,
             };
             let next_try_at = now.checked_add(wait_after(claimed.tries + 1).minutes())?;
@@ -163,40 +195,35 @@ impl SendMessageJob {
             )
             .update()
             .await?;
-            if ends_as == Some("failed") {
-                self.ask_by_mail(&claimed, now).await?;
-            }
-            let (Some(shop_name), None) = (needed, ends_as) else {
+            let Some((shop_name, next_knock)) = needed else {
                 return Ok(None);
             };
-            let phones = if push::is_on() {
-                db::query!(
-                    "SELECT id, address, keys FROM phones
-                     WHERE user_id = {user_id} AND gone_at IS NULL ORDER BY created_at, id"
-                )
-                .select_as()
-                .await?
-            } else {
-                Vec::new()
-            };
+            if ends_as.is_some() {
+                self.ask_by_mail(&claimed, next_knock, now).await?;
+                return Ok(None);
+            }
             Ok(Some(Taken {
                 claimed: Claimed {
                     tries: claimed.tries + 1,
                     ..claimed
                 },
                 shop_name,
-                phones,
+                phones: phones_on_the_list(user_id).await?,
+                next_try_at,
+                next_knock,
             }))
         })
         .await
     }
 
-    /// Knocks on all phones of the person at once.
+    /// Knocks on all phones of the person.
     async fn knock(taken: &Taken) -> laravel::Result<(Outcome, Vec<(Phone, Heard)>)> {
         let Taken {
             claimed,
             shop_name,
             phones,
+            next_try_at: _,
+            next_knock: _,
         } = taken;
         if phones.is_empty() {
             return Ok((Outcome::NoPhone, Vec::new()));
@@ -209,7 +236,7 @@ impl SendMessageJob {
             "tag": claimed.subject_key,
         });
         let seconds = claimed.no_use_after.as_second() - laravel::now().timestamp().as_second();
-        let heard: Vec<(Phone, Heard)> = task::map(phones.clone(), phones.len(), async |phone| {
+        let heard: Vec<(Phone, Heard)> = task::map(phones.clone(), AT_ONCE, async |phone| {
             let heard = knock_on(&phone, &shown, &claimed.subject_key, seconds).await;
             Ok::<_, laravel::Error>((phone, heard))
         })
@@ -231,6 +258,8 @@ impl SendMessageJob {
             claimed,
             shop_name,
             phones,
+            next_try_at: _,
+            next_knock: _,
         } = taken;
         let mail = KnockMailable {
             shop_name: shop_name.clone(),
@@ -253,6 +282,7 @@ impl SendMessageJob {
     async fn write(self, taken: Taken, outcome: Outcome, heard: Vec<(Phone, Heard)>) -> laravel::Result<()> {
         let (workspace_id, user_id, id) = (self.workspace_id, self.user_id, self.message_id);
         let claimed = taken.claimed;
+        let is_last = claimed.tries >= TRIES || taken.next_try_at >= claimed.no_use_after;
         let now = laravel::now().timestamp();
         with_workspace_context(workspace_id, Some(user_id), WorkspaceRole::Owner, async move |_| {
             for (phone, heard) in heard {
@@ -261,42 +291,45 @@ impl SendMessageJob {
             let (state, why) = match &outcome {
                 Outcome::Sent => ("sent", None),
                 Outcome::NoPhone => ("failed", Some("No phone answers")),
-                Outcome::NoAnswer(why) if claimed.tries >= TRIES => ("failed", Some(why.as_str())),
+                Outcome::NoAnswer(why) if is_last => ("failed", Some(why.as_str())),
                 Outcome::NoAnswer(why) => ("waiting", Some(why.as_str())),
             };
+            let tries = claimed.tries;
+            // A phone that rang is asked, also when its person was removed meanwhile. Any other end counts only for the
+            // try that it belongs to.
             let written = db::query!(
                 "UPDATE messages_out
                  SET state = {state}, last_error = {why},
                      sent_at = CASE WHEN {state} = 'sent' THEN {now}::timestamptz END, updated_at = now()
-                 WHERE workspace_id = {workspace_id} AND id = {id} AND state = 'waiting'"
+                 WHERE workspace_id = {workspace_id} AND id = {id}
+                   AND ({state} = 'sent' OR (state = 'waiting' AND tries = {tries}))"
             )
             .update()
             .await?;
-            // A person who was removed meanwhile gets no mail.
             if state == "failed" && written > 0 {
-                self.ask_by_mail(&claimed, now).await?;
+                self.ask_by_mail(&claimed, taken.next_knock, now).await?;
             }
             Ok(())
         })
         .await
     }
 
-    /// The other way for a message that failed for good. After a mail there is none.
-    async fn ask_by_mail(&self, failed: &Claimed, now: Timestamp) -> laravel::Result<()> {
+    /// The other way for a message that failed for good. After a mail there is none, and from the next knock on that one asks.
+    async fn ask_by_mail(&self, failed: &Claimed, next_knock: Timestamp, now: Timestamp) -> laravel::Result<()> {
         match Way::find(&failed.way)? {
-            Way::Push => {
+            Way::Push if now < next_knock => {
                 Message {
                     workspace_id: self.workspace_id,
                     question_id: failed.question_id,
                     user_id: self.user_id,
                     way: Way::Mail,
                     subject_key: failed.subject_key.clone(),
-                    no_use_after: failed.no_use_after,
+                    no_use_after: next_knock,
                 }
                 .write(now)
                 .await
             }
-            Way::Mail => Ok(()),
+            Way::Push | Way::Mail => Ok(()),
         }
     }
 }
@@ -320,12 +353,12 @@ fn wait_after(tries: i16) -> i64 {
     WAITS[at]
 }
 
-/// What one phone answers. A phone whose stored keys can not be read must be added again, so it counts as gone.
+/// What one phone answers. Keys that can not be read are an error of this server and say nothing of the phone.
 async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> Heard {
     let keys = laravel::crypt::decrypt_string(&phone.keys).ok();
     let Some(keys) = keys.and_then(|keys| serde_json::from_str::<PhoneKeys>(&keys).ok()) else {
         tracing::warn!(phone_id = %phone.id, "the stored keys of a phone cannot be read, check APP_KEY");
-        return Heard::Gone;
+        return Heard::Nothing("The stored keys cannot be read".into());
     };
     let sending = push::send(Knocking {
         address: &phone.address,
@@ -334,7 +367,7 @@ async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> Hear
         tag,
         seconds,
     });
-    match task::timeout(LONGEST_SECONDS.seconds(), sending).await {
+    match task::timeout(SECONDS_FOR_A_PHONE.seconds(), sending).await {
         Ok(heard) => heard,
         Err(_) => Heard::Nothing("The push service did not answer".into()),
     }
@@ -360,16 +393,8 @@ async fn remember(phone: &Phone, heard: &Heard, now: Timestamp) -> laravel::Resu
 
 /// Knocks once on a phone of this person, to try it. Nothing when they have no such phone.
 pub(crate) async fn try_phone(user_id: i64, phone_id: Uuid) -> laravel::Result<Option<Heard>> {
-    let phone: Option<Phone> = with_admin_context(async move || {
-        db::query!(
-            "SELECT id, address, keys FROM phones
-             WHERE id = {phone_id} AND user_id = {user_id} AND gone_at IS NULL"
-        )
-        .select_one_as()
-        .await
-    })
-    .await?;
-    let Some(phone) = phone else {
+    let phones = with_admin_context(async move || phones_on_the_list(user_id).await).await?;
+    let Some(phone) = phones.into_iter().find(|phone| phone.id == phone_id) else {
         return Ok(None);
     };
     // Each press rings, also while the knock of the press before is still on the phone.

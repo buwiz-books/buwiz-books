@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
-import type { PhoneAddress } from '@/lib/knock';
 import { storageOf } from '@/lib/testStorage';
 import TodayShop, { type LoadedShop, type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow from '@/pages/Today/Show';
@@ -24,8 +23,10 @@ const page = vi.hoisted(() => ({
     url: '',
     /** How often the person wanted knocks on this phone. */
     knocks: 0,
-    /** The address that the phone holds. */
-    address: null as PhoneAddress | null,
+    /** The address that the phone holds. It is another one each time that the phone is added. */
+    mark: null as string | null,
+    /** The phones of the person, by the server. */
+    marks: [] as string[],
     visit: (() => {}) as (url: string, options: VisitOptions) => void,
 }));
 
@@ -51,8 +52,13 @@ vi.mock('@inertiajs/react', () => ({
 }));
 vi.mock('@/lib/knock', async (original) => ({
     ...(await original<object>()),
-    lookAtThisPhone: () => Promise.resolve({ kind: 'can', address: page.address }),
-    addThisPhone: () => Promise.resolve({ kind: page.knocks++ % 3 === 0 ? 'failed' : 'added' }),
+    lookAtThisPhone: () => Promise.resolve({ kind: 'can', mark: page.mark }),
+    addThisPhone: () => {
+        page.mark = `address-${page.knocks}`;
+        if (page.knocks++ % 3 === 0) return Promise.resolve({ kind: 'failed' });
+        page.marks = [...page.marks, page.mark];
+        return Promise.resolve({ kind: 'added' });
+    },
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
@@ -451,13 +457,14 @@ const textsIn = (value: unknown): string[] =>
           : [];
 
 const KNOCK = 'Knock on this phone at closing time.';
-const OFFER = { key: 'key', shops: ['shop-1'], marks: ['listed'] };
-/** What a phone can hold, and whether it still has to be added. */
-const ADDRESSES: [PhoneAddress | null, boolean][] = [
-    [null, true],
-    [{ mark: 'not listed', key: 'key' }, true],
-    [{ mark: 'listed', key: 'an earlier key' }, true],
-    [{ mark: 'listed', key: 'key' }, false],
+const KNOCKS = 'This phone knocks at closing time.';
+const offer = () => ({ key: 'key', shops: ['shop-1'], marks: page.marks });
+/** What a phone can hold, and what the server lists. */
+const PHONES: [string | null, string[]][] = [
+    [null, []],
+    [null, ['another phone']],
+    ['not listed', ['another phone']],
+    ['listed', ['listed']],
 ];
 
 /** One person with one phone, two tabs, and everything that can happen around them. */
@@ -469,8 +476,8 @@ class Walk {
     private readonly changing: ReturnType<typeof randomOf>;
     /** Whether the person presses "Knock on this phone". It has numbers of its own too. */
     private readonly knocking: ReturnType<typeof randomOf>;
-    /** Whether this phone still has to be added. */
-    private readonly isPhoneMissing: boolean;
+    /** The phones by the newest answer of the page. */
+    private marks: string[] = [];
     /** The evening by the newest answer of the page. */
     private evenings: Evening | null = null;
     private tabs = [new Map<string, string>(), new Map<string, string>()];
@@ -543,7 +550,7 @@ class Walk {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
         this.knocking = randomOf(seed + 0.5e9);
-        [page.address, this.isPhoneMissing] = this.knocking.pick(ADDRESSES);
+        [page.mark, page.marks] = this.knocking.pick(PHONES);
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -647,6 +654,7 @@ class Walk {
         });
         this.newestPage = -1;
         this.evenings = evening;
+        this.marks = page.marks;
         // A kept card looks again for its own day, before the page says which day is shown.
         const ofAddress = `:shop-1${asked ? `@${asked}` : ''}:card-`;
         const lockedHere = [...this.phone].flatMap(([key, card]) =>
@@ -660,7 +668,13 @@ class Walk {
         for (const { day } of pins) this.shownDays.add(day as string);
         this.isOpening = true;
         this.mounted = mount(
-            <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} knock={OFFER} />,
+            <TodayShow
+                {...PAGE}
+                shops={[this.world.shop]}
+                today={this.world.today}
+                evening={evening}
+                knock={offer()}
+            />,
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         this.isOpening = false;
@@ -798,7 +812,14 @@ class Walk {
         const { today, shop } = this.world;
         request.said = request.knock
             ? this.world.door(request.knock)
-            : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.eveningOfPage(asked) };
+            : {
+                  ...PAGE,
+                  shops: [shop],
+                  day_ends_in: 86_400,
+                  today,
+                  evening: this.eveningOfPage(asked),
+                  knock: offer(),
+              };
     }
 
     private lose(request: Pending) {
@@ -837,7 +858,10 @@ class Walk {
             request.isLate = order < this.newestPage;
             this.newestPage = Math.max(order, this.newestPage);
             const { evening } = request.said as { evening: Evening | null };
-            if (!request.isLate) this.evenings = evening;
+            if (!request.isLate) {
+                this.evenings = evening;
+                this.marks = (request.said as { knock: { marks: string[] } }).knock.marks;
+            }
             this.todays.add((request.said as { today: string }).today);
             if (evening)
                 this.tell(evening.day, { order, state: evening.state, receipt: evening.receipt_id, isSure: true });
@@ -1295,13 +1319,19 @@ class Walk {
         this.isPressing = isPress;
         await go();
         await this.settle();
-        if (this.mounted.text().includes(KNOCK) && this.knocking.chance(0.2)) {
+        // Somebody removes the phones, or the server gets another key. The page hears of it with its next answer.
+        if (this.fixes && this.knocking.chance(0.02)) page.marks = [];
+        if (this.fixes && this.mounted.text().includes(KNOCK) && this.knocking.chance(0.2)) {
             this.trace.push(`  "${KNOCK}"`);
             this.typing = null;
+            // A press is its own beginning.
+            this.cause = undefined;
             const before = this.order;
             this.mounted.click(KNOCK);
             await this.settle();
-            if (this.order !== before) this.broken.push('I18: the knock asked the page or the door');
+            const asked = this.pending.filter(({ order }) => order >= before);
+            if (asked.length !== 1 || asked[0].knock)
+                this.broken.push(`I18: the knock asked ${asked.map(({ url, knock }) => knock?.action ?? url).join()}`);
         }
         this.isPressing = false;
         this.check(isPress);
@@ -1404,11 +1434,11 @@ class Walk {
         if (this.focused.length > 0 && !isPress && !this.isFocusOwed) fail(`I6: the focus went to ${this.focused[0]}`);
 
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
-        // The knock is offered beside a saved evening to a phone that is not listed, and its answer stays there.
-        const isOffered = [KNOCK, 'This phone knocks at closing time.'].some((words) =>
-            this.mounted.text().includes(words),
-        );
-        if (isOffered !== (this.evenings?.state === 'saved' && this.isPhoneMissing))
+        // The knock is offered beside a saved evening to a phone that is not listed. After a press its answer stands there.
+        const [isOffered, isSaid] = [KNOCK, KNOCKS].map((words) => this.mounted.text().includes(words));
+        const isSavedNow = this.evenings?.state === 'saved';
+        const isMissing = page.mark === null || !this.marks.includes(page.mark);
+        if (isOffered !== (isSavedNow && isMissing && !isSaid) || (isSaid && !isSavedNow))
             fail(`I18: the knock is ${isOffered ? '' : 'not '}there, and the page says ${this.evenings?.state}`);
         if (this.typing) {
             const { id, value } = this.typing;

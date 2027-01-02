@@ -23,6 +23,9 @@ use crate::http::outbound::{send_for_status, validate_outbound_url, verify_outbo
 const HOSTS: [&str; 2] = ["fcm.googleapis.com", "updates.push.services.mozilla.com"];
 const HOST_ENDINGS: [&str; 2] = [".push.apple.com", ".notify.windows.com"];
 
+/// How many phones one person can have on the list.
+pub const MOST_PHONES: usize = 10;
+
 const RECORD_SIZE: u32 = 4096;
 
 /// Whether an address belongs to one of the known push services.
@@ -60,10 +63,9 @@ impl PhoneKeys {
 pub enum Heard {
     /// It takes the knock to the phone.
     Rang,
-    /// It will never ring again as it was added: the phone does not exist there any more, it was added with another key
-    /// of this server, or what is stored of it is of no use. It must be added again.
+    /// The address is gone. The phone must be added again.
     Gone,
-    /// Nobody knows. The words are for the log and have no address.
+    /// Anything else, so nobody knows. The words are for the log and have no address.
     Nothing(String),
 }
 
@@ -94,8 +96,8 @@ pub fn is_on() -> bool {
 /// Decided: everything that goes wrong is the answer of this one phone and never an error, so that no phone stops
 /// another. The price is that the reason is only in the log of the message.
 ///
-/// Decided: 401 and 403 mean that the phone was added with another key of this server. The price is that a server whose
-/// clock is wrong loses its phones, and a mail asks until they are added again.
+/// Decided: only 404 and 410 say that an address is gone, because every other answer can be about this server. The price
+/// is that a phone which is refused for good is called 4 times for each knock before a mail asks.
 pub async fn send(knocking: Knocking<'_>) -> Heard {
     let config = laravel::config();
     let Some(server) = config.section::<WebPush>().server() else {
@@ -109,7 +111,7 @@ pub async fn send(knocking: Knocking<'_>) -> Heard {
         seconds,
     } = knocking;
     if !is_push_address(address) || !keys.are_usable() {
-        return Heard::Gone;
+        return Heard::Nothing("What is stored of the phone is of no use".into());
     }
     let Ok(target) = verify_outbound_target(address, false).await else {
         return Heard::Nothing("The push service was not found".into());
@@ -131,7 +133,7 @@ pub async fn send(knocking: Knocking<'_>) -> Heard {
         .body(body, "application/octet-stream");
     match send_for_status(request, &target).await {
         Ok(status) if status.is_success() => Heard::Rang,
-        Ok(StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => Heard::Gone,
+        Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => Heard::Gone,
         Ok(status) => Heard::Nothing(format!("The push service said {}", status.as_u16())),
         Err(_) => Heard::Nothing("The push service did not answer".into()),
     }

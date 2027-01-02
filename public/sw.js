@@ -44,9 +44,10 @@ self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     const url = new URL(event.notification.data.url, self.location.origin).href;
     event.waitUntil(
-        self.clients.matchAll({ type: 'window' }).then((pages) => {
-            const page = pages.find((one) => one.url === url);
-            return page ? page.focus() : self.clients.openWindow(url);
+        self.clients.matchAll({ type: 'window' }).then(([page]) => {
+            const open = () => self.clients.openWindow(url);
+            // The address of a window is the one that it began with, so nobody knows here which page it shows.
+            return page ? page.navigate(url).then((moved) => (moved ?? page).focus(), open) : open();
         }),
     );
 });

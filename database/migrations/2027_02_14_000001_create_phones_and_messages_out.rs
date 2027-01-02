@@ -10,6 +10,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
              user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
              address TEXT NOT NULL UNIQUE CHECK (length(address) <= 2048),
              keys TEXT NOT NULL,
+             server_key TEXT NOT NULL,
              phone_name TEXT NOT NULL CHECK (length(phone_name) BETWEEN 1 AND 100),
              last_ok_at TIMESTAMPTZ,
              gone_at TIMESTAMPTZ,

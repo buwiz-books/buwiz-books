@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { QUIET_BUTTON } from '@/components/act/QuestionCard';
-import { addThisPhone, isListed, lookAtThisPhone, type Added, type ThisPhone } from '@/lib/knock';
+import { addThisPhone, lookAtThisPhone, type Added, type ThisPhone } from '@/lib/knock';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
 
@@ -16,7 +16,8 @@ export interface KnockOffer {
 interface KnockButtonProps {
     pushKey: string;
     marks: string[];
-    onAdded?: () => void;
+    /** Asks the server for the newest marks. */
+    onPressed: () => void;
 }
 
 /**
@@ -25,20 +26,30 @@ interface KnockButtonProps {
  * Decided: it is there until this phone is on the list of the person, and nothing remembers a "no", because one line does
  * not stand in the way. The price is that it comes back with each saved day.
  *
- * Decided: an address for an earlier key of the server counts as not listed, because it does not ring any more. The price
- * is that the person presses once more after the server got new keys.
+ * Decided: only the newest marks of the server say whether this phone is on the list, so the page asks again after every
+ * press. The price is one more request.
  */
-export function KnockChoice({ offer, shop, isSaved }: { offer?: KnockOffer | null; shop?: string; isSaved: boolean }) {
+export function KnockChoice({
+    offer,
+    shop,
+    isSaved,
+    onPressed,
+}: {
+    offer?: KnockOffer | null;
+    shop?: string;
+    isSaved: boolean;
+    onPressed: () => void;
+}) {
     if (!offer || !isSaved || !shop || !offer.shops.includes(shop)) return null;
     return (
         <div className="max-w-xl">
-            <KnockButton pushKey={offer.key} marks={offer.marks} />
+            <KnockButton pushKey={offer.key} marks={offer.marks} onPressed={onPressed} />
         </div>
     );
 }
 
 /** Nothing on a phone that is on the list, and in a browser that gets no knock. */
-export function KnockButton({ pushKey, marks, onAdded }: KnockButtonProps) {
+export function KnockButton({ pushKey, marks, onPressed }: KnockButtonProps) {
     const { t } = useTexts();
     const userId = usePage<SharedProps>().props.auth.user?.id;
     const [phone, setPhone] = useState<ThisPhone | null>(null);
@@ -46,15 +57,15 @@ export function KnockButton({ pushKey, marks, onAdded }: KnockButtonProps) {
     const [busy, setBusy] = useState(false);
     useEffect(() => void lookAtThisPhone().then(setPhone), []);
 
-    const add = () => {
+    const add = async () => {
         if (busy) return;
         setBusy(true);
         setAdded(null);
-        void addThisPhone(pushKey, marks, userId).then((answer) => {
-            setBusy(false);
-            setAdded(answer);
-            if (answer.kind === 'added') onAdded?.();
-        });
+        const answer = await addThisPhone(pushKey, userId);
+        setPhone(await lookAtThisPhone());
+        setBusy(false);
+        setAdded(answer);
+        onPressed();
     };
     if (!phone || phone.kind === 'can_not') return null;
     if (phone.kind === 'home_screen_first')
@@ -65,16 +76,16 @@ export function KnockButton({ pushKey, marks, onAdded }: KnockButtonProps) {
                 {t('This phone knocks at closing time.')}
             </p>
         );
-    if (isListed(phone.address, pushKey, marks)) return null;
+    if (phone.mark !== null && marks.includes(phone.mark)) return null;
     return (
         <>
-            <button type="button" onClick={add} aria-disabled={busy} className={QUIET_BUTTON}>
+            <button type="button" onClick={() => void add()} aria-disabled={busy} className={QUIET_BUTTON}>
                 {busy ? t('One moment…') : t('Knock on this phone at closing time.')}
             </button>
             <p role="status" className="mt-2 text-base empty:mt-0">
                 {added?.kind === 'not_allowed' &&
                     t('This phone does not let Books knock. Allow notifications in its settings.')}
-                {added?.kind === 'failed' && t('This phone was not added. Try again.')}
+                {added?.kind === 'failed' && (added.why ?? t('This phone was not added. Try again.'))}
             </p>
         </>
     );

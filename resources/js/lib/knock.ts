@@ -1,28 +1,16 @@
 import { WAIT_MS } from '@/lib/askPage';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 
-/** What this browser can do with a knock. */
+/** What this browser can do with a knock. `mark` is how the server names the address that the browser holds. */
 export type ThisPhone =
     /** It can get one. */
-    | { kind: 'can'; address: PhoneAddress | null }
+    | { kind: 'can'; mark: string | null }
     /** An iPhone gets knocks only for an app on its Home Screen. */
     | { kind: 'home_screen_first' }
     | { kind: 'can_not' };
 
-/** The address that the browser holds: how the server names it, and the key of the server that it was made for. */
-export interface PhoneAddress {
-    mark: string;
-    key: string | null;
-}
-
-/**
- * Whether a knock of this server reaches the address and asks this person. The server takes an address off the list when
- * it does not ring any more.
- */
-export const isListed = (address: PhoneAddress | null, pushKey: string, marks: string[]) =>
-    address !== null && address.key === pushKey && marks.includes(address.mark);
-
-export type Added = { kind: 'added' } | { kind: 'not_allowed' } | { kind: 'failed' };
+/** `why`: what the server said, in the language of the person. */
+export type Added = { kind: 'added' } | { kind: 'not_allowed' } | { kind: 'failed'; why?: string };
 
 /** An iPad says that it is a Mac. */
 export const isApplePhone = () =>
@@ -36,7 +24,7 @@ export async function lookAtThisPhone(): Promise<ThisPhone> {
         return { kind: isApplePhone() ? 'home_screen_first' : 'can_not' };
     try {
         const held = await subscriptionOfThisPhone();
-        return { kind: 'can', address: held && (await addressOf(held)) };
+        return { kind: 'can', mark: held && (await markOf(held.endpoint)) };
     } catch {
         return { kind: 'can_not' };
     }
@@ -45,11 +33,6 @@ export async function lookAtThisPhone(): Promise<ThisPhone> {
 async function subscriptionOfThisPhone() {
     const worker = await navigator.serviceWorker.ready;
     return await worker.pushManager.getSubscription();
-}
-
-async function addressOf({ endpoint, options }: PushSubscription): Promise<PhoneAddress> {
-    const key = options.applicationServerKey;
-    return { mark: await markOf(endpoint), key: key && textOf(new Uint8Array(key)) };
 }
 
 /** The mark that the server gives to this address: its SHA-256. */
@@ -63,25 +46,19 @@ function bytesOf(key: string) {
     return Uint8Array.from(text, (letter) => letter.charCodeAt(0));
 }
 
-const textOf = (bytes: Uint8Array) =>
-    btoa(String.fromCharCode(...bytes))
-        .replaceAll('+', '-')
-        .replaceAll('/', '_')
-        .replace(/=+$/, '');
-
 /**
- * Asks the person, then the service of the phone maker, and then the server. Only a press may call it.
+ * Asks the person, then the service of the phone maker, and then the server. Only a press may call it, on a phone that is
+ * not on the list.
  *
- * Decided: an address that is not on the list of this person is given back first, because nobody knows whether it still
- * rings. The price is a new address after an answer of the server that got lost.
+ * Decided: the address that the browser held is given back first, because nobody knows whether it still rings. The price
+ * is a new address after an answer of the server that got lost.
  */
-export async function addThisPhone(pushKey: string, marks: string[], userId: string | undefined): Promise<Added> {
+export async function addThisPhone(pushKey: string, userId: string | undefined): Promise<Added> {
     try {
         if ((await Notification.requestPermission()) !== 'granted') return { kind: 'not_allowed' };
         const { pushManager } = await navigator.serviceWorker.ready;
         const held = await pushManager.getSubscription();
-        const isOld = held !== null && !isListed(await addressOf(held), pushKey, marks);
-        if (isOld && !(await held.unsubscribe())) return { kind: 'failed' };
+        if (held && !(await held.unsubscribe())) return { kind: 'failed' };
         const made = await pushManager.subscribe({
             userVisibleOnly: true,
             applicationServerKey: bytesOf(pushKey),
@@ -92,10 +69,12 @@ export async function addThisPhone(pushKey: string, marks: string[], userId: str
             p256dh: keys?.p256dh,
             auth: keys?.auth,
             phone_name: nameOfThisPhone(),
-            replaces: isOld ? held.endpoint : undefined,
+            server_key: pushKey,
+            replaces: held?.endpoint,
         });
-        if (response.status !== 201) return { kind: 'failed' };
-        return { kind: 'added' };
+        if (response.status === 201) return { kind: 'added' };
+        const { message } = (await response.json()) as { message?: string };
+        return { kind: 'failed', why: response.status === 422 ? message : undefined };
     } catch {
         return { kind: 'failed' };
     }
@@ -112,6 +91,24 @@ export async function removePhone(id: string, isThisPhone: boolean, userId: stri
     } catch {
         return false;
     }
+}
+
+/** How long a sign-out waits for the phone. */
+const SIGN_OUT_WAIT_MS = 3_000;
+
+/** Gives the address of this phone back, and says which one it was, so that the server takes it off the list. */
+export async function leaveThisPhone(): Promise<string | undefined> {
+    const leave = async () => {
+        // Without a worker there is no address, and `ready` would wait for one.
+        const worker = await navigator.serviceWorker.getRegistration();
+        const held = await worker?.pushManager.getSubscription();
+        if (held) address = held.endpoint;
+        await held?.unsubscribe();
+    };
+    let address: string | undefined;
+    const late = new Promise((end) => setTimeout(end, SIGN_OUT_WAIT_MS));
+    await Promise.race([leave().catch(() => {}), late]);
+    return address;
 }
 
 /** Whether the service of the phone maker took a knock for this phone. */
