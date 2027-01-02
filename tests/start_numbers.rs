@@ -12,6 +12,8 @@ use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use shop::{Business, shop, with};
 
+#[path = "support/act_page.rs"]
+mod act_page;
 #[path = "support/evening.rs"]
 mod evening;
 #[path = "support/shop.rs"]
@@ -338,6 +340,83 @@ async fn every_row_of_the_table_of_the_first_numbers(app: Application) -> larave
             assert_eq!(written, [("2026-12-20".to_string(), None), today.clone(), today]);
         }
     }
+    Ok(())
+}
+
+/// The table in docs/plans/blueprint/steps/step-1.md, "The card of the first numbers": the page and the door name the
+/// same save, and the numbers on the page are the ones that stand.
+#[laravel::test]
+async fn the_page_and_the_door_name_the_first_numbers_that_stand(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    let more = with(
+        start.clone(),
+        json!({ "deposits": [{ "person": "Lorna", "amount": "1,000" }] }),
+    );
+    let mut standing = None;
+    for (step, blanks) in [
+        ("nothing saved", None),
+        ("a first save", Some(&start)),
+        ("a change", Some(&more)),
+        ("its Undo", None),
+        ("a save after the Undo", Some(&start)),
+    ] {
+        standing = match (blanks, standing) {
+            (Some(blanks), _) => {
+                let key = format!("key of {step}").replace(' ', "-");
+                Some(jen.done("start.numbers", &key, blanks.clone(), json!({})).await?)
+            }
+            (None, Some(receipt)) => {
+                assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done", "{step}");
+                None
+            }
+            (None, None) => None,
+        };
+        let page = jen.card_page(&jen.owner, "shop").await?;
+        let on_page = &page["first"]["starts"][0];
+        assert_eq!(
+            (&on_page["shop"], &on_page["shop_today"]),
+            (&json!(shop_id), &json!("2027-01-20"))
+        );
+        assert_eq!(on_page["receipt"], json!(standing), "{step}");
+        assert_eq!(on_page["blanks"].is_null(), standing.is_none(), "{step}");
+
+        let blanks = if standing.is_some() { &on_page["blanks"] } else { &start };
+        let look = json!({
+            "action": "start.numbers", "version": 1, "repeat_key": "look-key-1", "save": false, "blanks": blanks,
+        });
+        let look = jen.knock(&jen.owner, look).await.json();
+        let start_now = standing.as_ref().map(|receipt| json!({ "receipt": receipt }));
+        assert_eq!(look["start_now"], json!(start_now), "{step}: {look}");
+        // The numbers of the page, as they are, change nothing.
+        assert_eq!(look["lines"] == json!([]), standing.is_some(), "{step}: {look}");
+    }
+    Ok(())
+}
+
+/// Somebody else saves after this person looked: the answer names their save.
+#[laravel::test]
+async fn first_numbers_that_changed_after_the_look_are_shown_again(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let start = jen.start_of_the_carinderia(shop_id).await?;
+    let body = |save: bool, hash: Value| {
+        json!({
+            "action": "start.numbers", "version": 1, "repeat_key": "a-start-key", "save": save, "seen_hash": hash,
+            "blanks": start,
+        })
+    };
+    let look = jen.knock(&jen.owner, body(false, json!(null))).await.json();
+    let other = jen
+        .done("start.numbers", "other-key-1", start.clone(), json!({}))
+        .await?;
+    let before = jen.everything().await?;
+    let answer = jen
+        .knock(&jen.owner, body(true, look["seen_hash"].clone()))
+        .await
+        .json();
+    assert_eq!(answer["question"], "look_again", "{answer}");
+    assert_eq!(answer["start_now"]["receipt"], other);
+    assert_eq!(jen.everything().await?, before);
     Ok(())
 }
 

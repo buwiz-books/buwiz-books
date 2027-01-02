@@ -6,7 +6,7 @@ import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey } from '@/lib/randomKey';
-import type { ActView, Answer, Answers, Blanks, Heard, Outcome, Saved, Says, Shown } from '@/types/act';
+import type { ActView, Answer, Answers, Blanks, DayShown, Heard, Outcome, Saved, Says, Shown } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long a person stops typing before the card looks. */
@@ -25,8 +25,13 @@ const ANSWERS: Record<Answer['answer'], true> = {
 
 export interface Filling {
     blanks: Blanks;
-    /** The `updated_at` of the shop that the blanks come from. Empty for a new shop and for every other card. */
+    /**
+     * The `updated_at` of the shop, or the receipt of the first numbers, that the blanks come from. Empty for new ones and
+     * for every other card.
+     */
     filledFrom: string;
+    /** The saved day under a fix. */
+    under?: DayShown;
 }
 
 interface Kept extends Filling {
@@ -79,6 +84,8 @@ export class Act {
     private isBegun = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
+    /** Nobody sees this card any more, and another one can hold what is kept of it. */
+    private isGone = false;
     private boxes = new Set<string>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private show: (view: ActView) => void = () => {};
@@ -106,9 +113,9 @@ export class Act {
         return this.boxes.has(name);
     }
 
-    /** The closing of a day and "We were closed" are the two cards of an evening. */
+    /** The closing of a day, its fix and "We were closed" are the cards of an evening. */
     private get isOfTheEvening(): boolean {
-        return this.options.action === 'day.close' || this.options.action === 'day.rest';
+        return ['day.close', 'day.fix', 'day.rest'].includes(this.options.action);
     }
 
     /** Whether the last answer of the door for exactly this content was "done", and nobody took that save back. */
@@ -133,6 +140,7 @@ export class Act {
 
     open(show: (view: ActView) => void) {
         this.show = show;
+        this.isGone = false;
         const kept = this.firstKept();
         if (kept) this.bringBack(kept);
         else if (this.options.onlyShows) void this.press();
@@ -141,6 +149,7 @@ export class Act {
 
     /** An answer that nobody sees does not count, so the card asks again when it is opened. */
     close() {
+        this.isGone = true;
         clearTimeout(this.timer);
         this.newest++;
         this.show = () => {};
@@ -150,9 +159,10 @@ export class Act {
      * Decided: a choice that is not offered any more stays on the card until the person takes another one, and the door
      * says what is wrong with it, because an empty choice would say that the person named nobody. The price is a refusal.
      */
-    change(blanks: Blanks) {
+    change(blanks: Partial<Blanks>) {
         if (this.view.busy || this.view.isLocked) return;
-        const all = { ...this.view.blanks, ...blanks };
+        const isThere = (entry: [string, unknown]): entry is [string, Blanks[string]] => entry[1] !== undefined;
+        const all = Object.fromEntries(Object.entries({ ...this.view.blanks, ...blanks }).filter(isThere));
         if (this.view.says?.kind === 'changed') this.replace({ blanks: all, says: this.view.says });
         else this.refill({ blanks: all });
         this.isTouched = true;
@@ -179,10 +189,10 @@ export class Act {
     }
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
-    load({ blanks, filledFrom }: Filling) {
-        if (this.view.busy || this.view.isLocked) return;
+    load({ blanks, filledFrom, under }: Filling) {
+        if (this.isGone || this.view.busy || this.view.isLocked) return;
         this.forget();
-        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom });
+        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under });
     }
 
     /**
@@ -262,7 +272,7 @@ export class Act {
         if (says?.kind !== 'question') return;
         switch (says.question.question) {
             case 'another_one':
-                if (this.options.action === 'day.close') {
+                if (this.isOfTheEvening) {
                     this.set({ says: null });
                     return;
                 }
@@ -288,7 +298,7 @@ export class Act {
      */
     next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
         const says = this.view.says;
-        if (says?.kind !== 'saved') return;
+        if (this.isGone || says?.kind !== 'saved') return;
         if (this.isSaved) return this.start(empty);
         this.forget();
         const typed = { ...this.view.blanks, ...saved.blanks };
@@ -308,11 +318,14 @@ export class Act {
     /**
      * Decided: an evening beside a receipt that is not its save stays kept, with a new key, because its numbers are saved
      * nowhere. The price is that a reload shows the boxes again and not the receipt.
+     *
+     * Decided: a fix ends with every receipt, because the day then shows what stands. The price is that changes that were
+     * taken back are typed again.
      */
     private keepBesideTheReceipt() {
         const { blanks } = this.view;
         const isEmpty = this.options.isEmpty?.(blanks) ?? true;
-        if (!this.isOfTheEvening || this.isSaved || isEmpty) return;
+        if (!this.isOfTheEvening || this.options.action === 'day.fix' || this.isSaved || isEmpty) return;
         this.forget();
         this.key = `card-${randomKey()}`;
         this.answers = {};
@@ -350,7 +363,8 @@ export class Act {
         this.filledFrom = card.filledFrom ?? this.filledFrom;
         this.isTouched = false;
         const { blanks, isLocked = false, shown = null, says = null } = card;
-        this.set({ blanks, isLocked, canLeave: false, shown, says });
+        const under = card.key === undefined ? this.view.under : card.under;
+        this.set({ blanks, isLocked, canLeave: false, shown, says, under });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -377,7 +391,7 @@ export class Act {
         if (mine !== this.newest) return;
         // The answer can open the card, and what it says depends on the card that asked.
         const wasLocked = this.view.isLocked;
-        const receipt = standing(outcome);
+        const receipt = standing(outcome, this.options.action);
         const state = outcome.answer === 'shown' ? outcome.state : undefined;
         if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, state, receipt, turn } });
         if (seenHash !== undefined || wasLocked) this.lock(outcome, seenHash !== undefined);
@@ -397,7 +411,7 @@ export class Act {
         switch (outcome.answer) {
             case 'refused':
                 if (outcome.receipt || (!says && !isTelling)) return false;
-                this.set({ shown: null, says: { kind: 'refused', why: outcome.why } });
+                this.set({ shown: null, says: refusedBy(outcome) });
                 return true;
             case 'needs_blank':
                 if (says?.kind === 'needs_blank' && isSame(says.blanks, outcome.blanks)) return true;
@@ -457,7 +471,7 @@ export class Act {
                     const { receipt, why } = outcome;
                     this.saved({ kind: 'saved', how: 'other_values', receipt, why, isPressed });
                 } else if (isPressed) {
-                    this.set({ busy: false, shown: null, says: { kind: 'refused', why: outcome.why } });
+                    this.set({ busy: false, shown: null, says: refusedBy(outcome) });
                 }
                 return;
             case 'needs_blank':
@@ -491,8 +505,8 @@ export class Act {
      * Decided: a shop that was saved after this card was filled is not saved over, because the old values on the card
      * would undo that save. The price is that the person types again, also when the other save changed nothing.
      */
-    private isChanged({ shop_now: now }: Shown): boolean {
-        return (now?.updated_at ?? '') !== this.filledFrom;
+    private isChanged({ shop_now: shop, start_now: start }: Shown): boolean {
+        return (shop?.updated_at ?? start?.receipt ?? '') !== this.filledFrom;
     }
 
     private changed() {
@@ -538,10 +552,11 @@ export class Act {
     private keepInTab(isLocked = false): Kept {
         const { keepAs } = this.options;
         const { key, answers, filledFrom } = this;
-        const { blanks, shown } = this.view;
+        const { blanks, shown, under } = this.view;
         const card: Kept = {
             key,
             blanks,
+            under,
             answers,
             filledFrom,
             isLocked,
@@ -587,6 +602,12 @@ export class Act {
     }
 }
 
+const refusedBy = ({ why, fix_day: fixDay }: Extract<Outcome, { answer: 'refused' }>): Says => ({
+    kind: 'refused',
+    why,
+    fixDay,
+});
+
 const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 /** The names of the blanks that hold something, also those in the lines of a list. */
@@ -621,8 +642,11 @@ function isAfterTheReceipt(outcome: Outcome, isSave: boolean): boolean {
     }
 }
 
-/** The save that stands for what the card is about, or null for none. Nothing when the answer does not say it. */
-function standing(outcome: Outcome): Heard['receipt'] | undefined {
+/**
+ * The save that stands for what the card is about, or null for none. Nothing when the answer does not say it: under a fix
+ * there is always a saved day, and the answer does not name its save.
+ */
+function standing(outcome: Outcome, action: string): Heard['receipt'] | undefined {
     switch (outcome.answer) {
         case 'done':
         case 'already_done':
@@ -630,7 +654,7 @@ function standing(outcome: Outcome): Heard['receipt'] | undefined {
         case 'already_taken_back':
         case 'ready':
         case 'question':
-            return null;
+            return action === 'day.fix' ? undefined : null;
         case 'refused':
             return outcome.receipt;
         case 'shown':

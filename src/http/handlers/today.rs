@@ -53,7 +53,7 @@ struct OfferedPlace {
 
 /// A person whom a card can name.
 #[derive(Serialize)]
-struct OfferedPerson {
+pub(super) struct OfferedPerson {
     id: Uuid,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,7 +88,7 @@ struct Evening {
 }
 
 #[derive(Serialize)]
-struct OfferedShop {
+pub(super) struct OfferedShop {
     id: Uuid,
     name: String,
     /// Its drawer, when that is one of the places.
@@ -107,16 +107,22 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let current = current_workspace(&request)?;
     let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
+    let (can_save, can_close) = [Action::CostSave, Action::DayClose]
+        .map(|action| action.listed().who.includes(role))
+        .into();
     let ((today, day_ends_in), asked_for, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
+            // Before the evening, so that a day that ends meanwhile is asked for again at once.
+            let day = day_of_the_cards(&open_shops, &timezone);
             let asked_for = evening_of_the_address(ws_id, &timezone, &open_shops, &asked).await?;
-            Ok((
-                day_of_the_cards(&open_shops, &timezone),
-                asked_for,
-                offered_shops(ws_id).await?,
-                offered_people(ws_id, &timezone).await?,
-            ))
+            // Only the cards offer people, so a role without a card gets none.
+            let people = if can_save || can_close {
+                offered_people(ws_id, &timezone).await?
+            } else {
+                Vec::new()
+            };
+            Ok((day, asked_for, offered_shops(ws_id).await?, people))
         })
         .await?;
     let evening = match asked_for {
@@ -129,7 +135,6 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         }))
         .into_response());
     }
-    let can_close = Action::DayClose.listed().who.includes(role);
     let can_say = can_close && ask_ai::is_on(ws_id).await?;
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
@@ -138,7 +143,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             props! {
                 workspace => workspace,
                 realtime => realtime,
-                canSave => Action::CostSave.listed().who.includes(role),
+                canSave => can_save,
                 canClose => can_close,
                 // Without a model that passed the exam there is no box for a sentence, only the boxes for the numbers.
                 canSay => can_say,
@@ -155,7 +160,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
 
 /// Decided: only people with the same name come with what tells them apart, because a phone in the shop needs no contact of
 /// the others. The price is one more look at the names here.
-async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<Vec<OfferedPerson>> {
+pub(super) async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<Vec<OfferedPerson>> {
     let people: Vec<(Uuid, String, String, Option<String>, Timestamp)> = db::query!(
         "SELECT id, name, party_type, NULLIF(concat_ws(' · ', NULLIF(email, ''), NULLIF(phone, '')), ''), created_at
          FROM parties
@@ -327,6 +332,9 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
 ///
 /// Decided: it is the earliest "today" of the open shops, by the clock of the door, so that the door takes it for each of
 /// them. The price is that a shop whose day began already starts on the day before while another one is still open.
+///
+/// Decided: every page with the day of a shop takes its seconds from here, because its cards would else stay on a day that
+/// is over. The price is that a page with more shops asks at the end of each of their days.
 pub(super) fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
     let days = shops.iter().map(|shop| shop_today_and_its_end(timezone, shop));
     let earliest = days.reduce(|(day, end), (other_day, other_end)| (day.min(other_day), end.min(other_end)));
@@ -339,7 +347,7 @@ pub(super) fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
 /// Decided: a place is offered for a shop only when `cost.save` takes it: it is open, holds the currency of the business,
 /// and is shared or the drawer that this shop has now. The price is that the rule stands here and in the door, so a test
 /// asks the door about every place. The same test asks `day.close` which of them take money.
-async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> {
+pub(super) async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> {
     let shops: Vec<(Uuid, String, Option<Uuid>, Option<Uuid>)> = db::query!(
         "SELECT id, name, drawer_place_id, box_place_id FROM shops
          WHERE workspace_id = {workspace_id} AND closed_on IS NULL

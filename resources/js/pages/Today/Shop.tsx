@@ -1,11 +1,12 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import { CHIP, CHIP_INPUT, Group, PickBlank, TextBlank, whyOf, YesNoChip, GoneChip } from '@/components/act/Blank';
 import { SaveCard, type Loaded } from '@/components/act/SaveCard';
 import { SavedCard } from '@/components/act/SavedCard';
+import { FirstNumbers, type FirstValues } from '@/components/evening/FirstNumbers';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useCard, type Card, type Filling } from '@/lib/act';
-import { useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
+import { PAGE_WAIT_MS, useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type SharedProps } from '@/types/books';
@@ -21,14 +22,16 @@ export type LoadedShop = ShopBlanks & { updated_at: string };
 interface ShopValues {
     shops: LoadedShop[];
     people: Array<{ id: string; name: string }>;
+    first: FirstValues;
 }
 
 export interface TodayShopProps extends ShopValues {
     canSave: boolean;
+    canStart: boolean;
 }
 
-function isWhole({ shops, people }: Partial<ShopValues>): boolean {
-    return Array.isArray(shops) && Array.isArray(people);
+function isWhole({ shops, people, first }: Partial<ShopValues>): boolean {
+    return Array.isArray(shops) && Array.isArray(people) && Array.isArray(first?.starts);
 }
 
 const NEW_SHOP: LoadedShop = {
@@ -49,13 +52,18 @@ function fillingOf({ updated_at: filledFrom, ...blanks }: LoadedShop): Filling {
     return { blanks, filledFrom };
 }
 
-export default function TodayShop({ canSave, ...given }: TodayShopProps) {
+type Ask = (waitMs: number) => Promise<PageAnswer<ShopValues>>;
+
+export default function TodayShop({ canSave, canStart, ...given }: TodayShopProps) {
     const { newest, ask } = useNewest<ShopValues>('/shop', given, isWhole);
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
+    /** The shop on the card of the shop, which the card of the first numbers is about too. */
+    const [shopId, setShopId] = useState(given.shops[0]?.shop ?? '');
     return (
         <SimpleLayout title={t('Shops')}>
-            {canSave ? <EditShop {...newest} ask={ask} /> : <ShopList shops={newest.shops} />}
+            {canSave ? <EditShop {...newest} ask={ask} onShop={setShopId} /> : <ShopList shops={newest.shops} />}
+            {canStart && <Starts {...newest.first} shopIds={canSave ? [shopId] : undefined} ask={ask} />}
             <Link
                 href={workspacePath(workspace?.slug ?? '', '/today')}
                 className="inline-flex min-h-11 items-center text-base font-semibold text-slate-700 underline underline-offset-4 dark:text-slate-300"
@@ -78,12 +86,37 @@ function useNewestShop({ act }: Card, shops: LoadedShop[]) {
     }, [shops]);
 }
 
-function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) => Promise<PageAnswer<ShopValues>> }) {
+/** The first numbers of these shops, or of every shop for a person who does not choose one. */
+function Starts({ starts, shops, people, shopIds, ask }: FirstValues & { shopIds?: string[]; ask: Ask }) {
+    return starts
+        .filter(({ shop }) => !shopIds || shopIds.includes(shop))
+        .map((start) => {
+            const shop = shops.find(({ id }) => id === start.shop);
+            return shop && <FirstNumbers key={shop.id} start={start} shop={shop} people={people} ask={ask} />;
+        });
+}
+
+function EditShop({
+    shops,
+    people,
+    ask,
+    onShop,
+}: ShopValues & {
+    ask: Ask;
+    onShop: (id: string) => void;
+}) {
     const { workspace } = usePage<SharedProps>().props;
     const { t } = useTexts();
     const card = useCard('shop.save', fillingOf(shops[0] ?? NEW_SHOP));
     useNewestShop(card, shops);
     const { blanks, says } = card.view;
+    const saved = says?.kind === 'saved' ? says : undefined;
+    const shopId = saved ? saved.receipt.records[0].id : (blanks.shop as string);
+    useEffect(() => onShop(shopId), [shopId]);
+    // The first numbers stand in the places that the save made.
+    useEffect(() => {
+        if (saved) void ask(saved.isPressed ? WAIT_MS : PAGE_WAIT_MS);
+    }, [saved?.receipt]);
 
     const loadAgain = async (shopId: unknown, onLoaded: (filling: Filling) => void): Promise<Loaded> => {
         const answer = await ask(WAIT_MS);
@@ -126,7 +159,7 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) =
             onLoadAgain={() => loadAgain(blanks.shop, (now) => card.act.load(now))}
         >
             {(shops.length > 0 || blanks.shop !== '') && (
-                <Group name="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
+                <Group id="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
                     <GoneChip card={card} name="shop" options={shops.map(({ shop, name }) => ({ id: shop, name }))} />
                     {[...shops, NEW_SHOP].map((shop) => (
                         <label key={shop.shop} className={`${CHIP} border-slate-300 dark:border-slate-700`}>
@@ -134,7 +167,11 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) =
                                 type="radio"
                                 name="shop"
                                 checked={blanks.shop === shop.shop}
-                                onChange={() => card.act.load(fillingOf(shop))}
+                                onChange={() => {
+                                    card.act.load(fillingOf(shop));
+                                    // A save or an Undo can have got its answer while its card was not there.
+                                    void ask(PAGE_WAIT_MS);
+                                }}
                                 className={CHIP_INPUT}
                             />
                             {shop.shop ? shop.name : t('New shop')}
@@ -146,7 +183,7 @@ function EditShop({ shops, people, ask }: ShopValues & { ask: (waitMs: number) =
             <Colours card={card} />
             <TextBlank card={card} name="closes_at" label={t('Closes at')} kind="time" />
             <OpenDays card={card} />
-            <Group name="places" label={t('Where is the money?')}>
+            <Group id="places" label={t('Where is the money?')}>
                 <YesNoChip card={card} name="drawer" label={t('Drawer')} alsoOff={{ stays_in_drawer: '' }} />
                 <YesNoChip card={card} name="box_at_home" label={t('Box at home')} />
                 <YesNoChip card={card} name="gcash" label="GCash" />
@@ -181,7 +218,7 @@ function Colours({ card }: { card: Card }) {
         { id: 'teal', name: t('Teal'), dot: 'bg-teal-600' },
     ];
     return (
-        <Group name="colour" label={t('Colour')} why={whyOf(card, 'colour')}>
+        <Group id="colour" label={t('Colour')} why={whyOf(card, 'colour')}>
             {colours.map(({ id, name, dot }) => (
                 <label
                     key={id}
@@ -216,7 +253,7 @@ function OpenDays({ card }: { card: Card }) {
     const days = useDays();
     const open = card.view.blanks.open_days as string;
     return (
-        <Group name="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
+        <Group id="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
             {days.map(({ id, name }) => (
                 <label key={id} className={`${CHIP} min-w-14 border-slate-300 px-2 dark:border-slate-700`}>
                     <input

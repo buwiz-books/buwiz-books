@@ -43,6 +43,8 @@ export function SavedDay({
     onNotSaved,
     onOpen,
     onChanged,
+    isFixAsked,
+    onFix,
     focus,
 }: {
     shop: string;
@@ -69,6 +71,10 @@ export function SavedDay({
     onOpen: (heard?: Heard) => void;
     /** The day is not saved any more, and not by an Undo on this card. */
     onChanged: (state: DayShown['state'], heard?: Heard) => void;
+    /** The address asks for the fix, so it opens as soon as the day is here. */
+    isFixAsked: boolean;
+    /** Opens the boxes with the numbers of this day. */
+    onFix: (saved: DayShown) => void;
     /** To what the page shows after a press. */
     focus: FocusAfterPress;
 }) {
@@ -126,6 +132,10 @@ export function SavedDay({
         const isNews = hasChanged || (now?.state === 'rest' && !before);
         if (isNews && now && now.state !== 'saved') onChanged(now.state, card.view.heard);
     }, [hasChanged, now]);
+
+    useEffect(() => {
+        if (saved && canUndo && isFixAsked) onFix(saved);
+    }, [saved, isFixAsked]);
 
     const money = (amount = '') => formatMoney(amount, shown?.currency, { everyDigit: true, hideZeroCentavos: true });
     const at = (time: string) =>
@@ -200,6 +210,18 @@ export function SavedDay({
             {(failure || says) && (
                 <button type="button" onClick={readAgain} className={QUIET_BUTTON}>
                     {t('Load again')}
+                </button>
+            )}
+            {saved && canUndo && !isUndoing && (
+                <button
+                    type="button"
+                    onClick={() => {
+                        focus.pressed();
+                        onFix(saved);
+                    }}
+                    className={QUIET_BUTTON}
+                >
+                    {t('Fix the day')}
                 </button>
             )}
             {saved && canUndo && receipt && (
