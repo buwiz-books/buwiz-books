@@ -1,6 +1,6 @@
 // Keeps one page only: "No internet". A page of the books can hold amounts, so none is ever stored.
 // The name ends with the start of the SHA-256 of offline.html, so a phone fetches a changed page again.
-const STORE = 'books-offline-18bc20b04a87';
+const STORE = 'books-offline-5b06b661fe4f';
 const OFFLINE_PAGE = '/offline.html';
 
 self.addEventListener('install', (event) => {

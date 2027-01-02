@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+    CARINDERIA,
     CARD_OF_WORDS,
+    OPEN,
     DONE,
     look,
     open,
@@ -19,6 +21,7 @@ import {
     type Mounted,
     type Reply,
 } from './testEvening';
+import { emptyEvening } from './Boxes';
 import type { Line } from '@/types/act';
 
 const page = vi.hoisted(() => ({ userId: '1', locale: 'en' }));
@@ -168,6 +171,70 @@ it('the boxes and the box for the words take each other’s place with a press',
     // Nothing that fills the card is offered over a typed number.
     expect(mounted.text()).not.toContain('Say it');
     await look(READY);
+});
+
+it('after_midnight_it_is_still_monday', async () => {
+    vi.setSystemTime('2027-01-18T12:30:00Z');
+    const mounted = await openToSay();
+    await say(mounted, SENTENCE, 'lost');
+    for (const line of ['Not saved yet.', 'No answer yet. Press again.', 'Your words stay on this phone.'])
+        expect(mounted.text()).toContain(line);
+
+    // The app was closed, and it is January 19 at 00:20 in the shop.
+    vi.setSystemTime('2027-01-18T16:20:00Z');
+    server.tab.clear();
+    const tuesday = { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' };
+    server.page = { ...PAGE, canSay: true, today: '2027-01-19', evening: tuesday };
+    const later = await openToSay({ today: '2027-01-19', evening: tuesday });
+    expect(later.text()).toContain('Monday, January 18, 2027');
+    expect(valueOf(later, 'say')).toBe(SENTENCE);
+    expect(server.said).toHaveLength(1);
+
+    server.cards.push(CARD_OF_WORDS);
+    await save(later);
+    expect(server.said[1]).toEqual(server.said[0]);
+    expect(server.said[1].day).toBe('2027-01-18');
+    expect(server.phone.size).toBe(0);
+    await look(READY);
+    await save(later, DONE);
+    expect(saves()[0].blanks.day).toBe('2027-01-18');
+    expect(server.tab.size).toBe(0);
+});
+
+it('another_person_on_the_same_phone', async () => {
+    const mounted = await openToSay();
+    mounted.change('say', SENTENCE);
+    expect(server.phone.size).toBe(1);
+    server.tab.clear();
+    page.userId = '2';
+    const other = await openToSay();
+    expect(other.text()).not.toContain('Not saved yet.');
+    expect(valueOf(other, 'say')).toBe('');
+    // The first person comes back to their words.
+    page.userId = '1';
+    expect(valueOf(await openToSay(), 'say')).toBe(SENTENCE);
+});
+
+it('a tab with a card of its own keeps it, and the words of another tab wait', async () => {
+    const words = await openToSay();
+    words.change('say', SENTENCE);
+    server.tab.clear();
+    server.tab.set(
+        'books.act.1:1:carinderia:day.close:shop-1',
+        JSON.stringify({ key: 'card-1', blanks: { ...emptyEvening(OPEN, CARINDERIA).blanks, drawer_now: '1' } }),
+    );
+    server.replies.push(READY);
+    const boxes = await openToSay();
+    expect(valueOf(boxes, 'drawer_now')).toBe('1');
+    expect(server.phone.size).toBe(1);
+});
+
+it('words that are deleted are not kept', async () => {
+    const mounted = await openToSay();
+    mounted.change('say', SENTENCE);
+    mounted.change('say', '');
+    expect([server.phone.size, server.tab.size]).toEqual([0, 0]);
+    expect(mounted.text()).not.toContain('Not saved yet.');
 });
 
 it('the same words go with the same turn, and other words with another one', async () => {

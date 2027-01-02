@@ -50,7 +50,7 @@ export interface Filling {
     words?: Words;
 }
 
-interface Kept extends Filling {
+export interface Kept extends Filling {
     key: string;
     answers: Answers;
     /** Of a save without an answer: the card comes back locked, with what the same request needs. */
@@ -613,14 +613,21 @@ export class Act {
         this.show(this.view);
     }
 
-    /** In the tab as it is, and on the phone only while it is locked. */
+    /**
+     * In the tab as it is, and on the phone only while it is locked or has words without a card.
+     *
+     * Decided: words are on the phone from the first letter, because a phone closes the page of an app without asking. The
+     * price is that a second tab of the same person shows them too, when it has no card of its own.
+     */
     private keep(isLocked: boolean) {
         const card = this.keepInTab(isLocked);
         const { keepAs, userId } = this.options;
         if (!keepAs) return;
         const name = `${keepAs}:${this.key}`;
-        if (!isLocked) phoneStorage.remove(name);
-        else if (!phoneStorage.get(name) && mayKeep(userId, shownAt(userId))) phoneStorage.set(name, card);
+        const isUnsent = isWaitingForItsCard(card.words);
+        if (!isLocked && !isUnsent) phoneStorage.remove(name);
+        else if ((isUnsent || !phoneStorage.get(name)) && mayKeep(userId, shownAt(userId)))
+            phoneStorage.set(name, card);
     }
 
     private keepInTab(isLocked = false): Kept {
@@ -658,9 +665,10 @@ export class Act {
         if (this.inTab()?.key === this.key) tabStorage.remove(keepAs);
     }
 
-    /** A save without an answer comes before the card of this tab, because it may be saved already. */
+    /** A save without an answer comes before the card of this tab, because it may be saved already. Words come after it. */
     private firstKept(): Kept | null {
-        return this.onPhone().at(0) ?? this.inTab();
+        const onPhone = this.onPhone();
+        return onPhone.find(({ isLocked }) => isLocked) ?? this.inTab() ?? onPhone.at(0) ?? null;
     }
 
     private inTab(): Kept | null {
@@ -668,7 +676,7 @@ export class Act {
         return keepAs ? tabStorage.get<Kept>(keepAs) : null;
     }
 
-    /** The locked cards of this kind, the oldest first. */
+    /** The locked cards of this kind and those with words, the oldest first. */
     private onPhone(): Kept[] {
         const { keepAs } = this.options;
         if (!keepAs) return [];
@@ -682,6 +690,9 @@ const refusedBy = ({ why, fix_day: fixDay }: Extract<Outcome, { answer: 'refused
     why,
     fixDay,
 });
+
+/** Said or typed, and not on a card yet. */
+const isWaitingForItsCard = (words: Words | undefined) => words !== undefined && !words.read;
 
 const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 

@@ -661,8 +661,9 @@ class Walk {
         this.waiting = ['day.close', 'day.fix'].flatMap((action) => {
             const name = `${action}:shop-1${asked ? `@${asked}` : ''}:`;
             const mine = this.keptHere(action)?.key;
-            const isLockedElsewhere = [...this.phone.keys()].some(
-                (key) => key.includes(name) && !key.endsWith(mine ?? '-'),
+            const isLockedElsewhere = [...this.phone].some(
+                ([key, card]) =>
+                    key.includes(name) && !key.endsWith(mine ?? '-') && (JSON.parse(card) as KeptCard).isLocked,
             );
             return isLockedElsewhere && mine ? [mine] : [];
         });
@@ -764,7 +765,9 @@ class Walk {
     /** Words go only with a press, for the day on the card, and one turn is one text. */
     private checkWords({ text, day, shop, turn_id: turn }: Sentence) {
         if (this.cause || !this.isPressing) this.broken.push('I18: words were sent without a press');
-        if (day !== this.keptHere('day.close')?.blanks.day || shop !== 'shop-1')
+        // A tab shows the words of another one from the phone.
+        const ofTurn = [...this.tabs[0].values(), ...this.phone.values()].find((card) => card.includes(turn));
+        if (day !== (JSON.parse(ofTurn ?? '{}') as Partial<KeptCard>).blanks?.day || shop !== 'shop-1')
             this.broken.push(`I18: words for ${day} on another card`);
         const what = `${text} ${day}`;
         if ((this.turns.get(turn) ?? what) !== what) this.broken.push('I18: one turn has two texts');
@@ -1266,6 +1269,22 @@ class Walk {
             [1, '31 seconds', () => vi.advanceTimersByTimeAsync(31_000)],
             [1, '61 seconds', () => vi.advanceTimersByTimeAsync(61_000)],
             [2, 'reload', () => this.open(page.url)],
+            [
+                this.says ? 2 : 0,
+                'the app is closed and opened',
+                () => {
+                    this.tabs[0].clear();
+                    // Typed numbers end with their tab, and words without a card stay.
+                    for (const text of this.unsaved)
+                        if (
+                            ![...this.tabs, this.phone].some((kept) =>
+                                [...kept.values()].some((card) => card.includes(`"${text}"`)),
+                            )
+                        )
+                            this.unsaved.delete(text);
+                    return this.open(page.url);
+                },
+            ],
             [
                 1,
                 'the other tab',

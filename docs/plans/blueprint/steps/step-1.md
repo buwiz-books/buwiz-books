@@ -1867,6 +1867,18 @@ The row in questions has the kind evening_words, the person, the card and a fing
 | No answer, signed out, or the server takes nothing | What happened | In the box. The next press sends the same turn |
 | "Say it again" | The box with the words. It asks first when a number would go | A new turn |
 
+**Words without a card** (`SayBox.test`, `unsent.test`, `SimpleMenu.test`)
+
+| When | What happens |
+|---|---|
+| The first letter | The words are on this phone, for this person, this business, this shop and this day. "Not saved yet." |
+| No internet | They stay. A press sends them again with the same turn, and nothing goes by itself |
+| The app is closed and opened, also after midnight | The box has the words and the day on which they were said |
+| The same person in a tab with a card of its own | That card. The words wait behind it |
+| Another person on the same phone | Nothing of the words, and not that they are there |
+| The card comes | The phone forgets the words. They are on the card in this tab |
+| Sign out from the menu, and a day of an evening is not saved: words, numbers or a save without an answer | "A day is not saved yet. It goes from this phone. Sign out?" Then it goes, as every card does |
+
 Decided: the words are a part of the card in `act.ts`, because then they keep its day, its reload and its end. The price is that a card with only words counts as a card with something on it. Decided: the box and the boxes are never there together, because what fills the card would land on typed numbers. The price is one tap for a person who types the numbers.
 
 **Tests**

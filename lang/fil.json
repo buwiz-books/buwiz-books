@@ -292,5 +292,10 @@
     "The cost": "Ang gastos",
     "Say first where “:number” goes.": "Sabihin muna kung saan ang “:number”.",
     "Save the cost below first. Then press again.": "I-save muna ang gastos sa ibaba. Tapos pindutin ulit.",
-    "Choose an open shop.": "Pumili ng bukas na shop."
+    "Choose an open shop.": "Pumili ng bukas na shop.",
+    "Not saved yet.": "Hindi pa na-save.",
+    "No answer yet. Press again.": "Wala pang sagot. Pindutin ulit.",
+    "Your words stay on this phone.": "Nasa phone na ito ang sinabi mo.",
+    "Reload the page and try again.": "I-reload ang page at subukan ulit.",
+    "A day is not saved yet. It goes from this phone. Sign out?": "May araw na hindi pa na-save. Mawawala ito sa phone na ito. Mag-sign out?"
 }
