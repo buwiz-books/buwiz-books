@@ -66,6 +66,11 @@ export const testHooks = {
             own.cleanup = effect();
         });
     },
+    useSyncExternalStore(subscribe: (tell: () => void) => () => void, read: () => unknown) {
+        const [value, set] = testHooks.useState(read) as [unknown, (next: unknown) => void];
+        testHooks.useEffect(() => subscribe(() => set(read())), []);
+        return value;
+    },
 };
 
 /** What an element with a `ref` can do here. */

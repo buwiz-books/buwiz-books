@@ -1,4 +1,5 @@
 mod benchmark;
+mod push_keys;
 mod two_factor;
 
 use laravel::schedule::{self, Schedule};
@@ -27,6 +28,8 @@ fn schedule(schedule: &mut Schedule) {
         .call(crate::jobs::recover_stale_assistant_runs_task)
         .every_minute();
     schedule.call(crate::jobs::queue_waiting_deliveries_task).every_minute();
+    schedule.call(crate::knock::ask_for_the_day).every_minute();
+    schedule.call(crate::knock::send::send_messages).every_minute();
     // The scheduler counts in UTC, so this is 3 am in Manila.
     schedule
         .call(crate::actions::receipts::check_receipts)

@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 
 use crate::account_limit::{AccountAction, AccountLimit};
 use crate::http::handlers::email_verification_codes;
+use crate::http::handlers::phones::leave_phone;
 use crate::http::json::{is_inertia, saved};
 use crate::mail::EmailOtpMailable;
 use crate::models::{EmailOtpCode, User};
@@ -371,8 +372,22 @@ pub(crate) async fn signed_in(user: &User, request: &Request, redirect: Option<&
     .into_response())
 }
 
+#[laravel::input]
+struct SignOut {
+    /// The address that the browser of this phone held for knocks.
+    phone: Option<String>,
+}
+
+/// Decided: nothing about the phone stops a sign-out, because the person wants to leave. The price is that a phone which
+/// was not taken off the list stays there until its service says that the address is gone.
 pub async fn logout(auth: Auth<User>, request: Request) -> laravel::Result<Response> {
     let is_inertia = request.headers().contains_key("x-inertia");
+    if let Ok(SignOut { phone: Some(address) }) = request.parse()
+        && let Some(user) = auth.user().await?
+        && let Err(error) = leave_phone(user.id as i64, address).await
+    {
+        laravel::report(error);
+    }
     auth.logout().await?;
     inertia::clear_history()?;
     if is_inertia {

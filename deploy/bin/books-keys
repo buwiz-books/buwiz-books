@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Takes the keys of a backup into the settings of this server: books-keys check BACKUP_ENV looks whether they can be taken,
+# and books-keys carry BACKUP_ENV SETTINGS does it. It never prints a value.
+# Only APP_KEY opens the encrypted columns, and phones ring only for the WEB_PUSH_* that they were added with.
+set -euo pipefail
+backup=${2:?usage: books-keys check BACKUP_ENV, or books-keys carry BACKUP_ENV SETTINGS}
+names='APP_(KEY|PREVIOUS_KEYS)'
+# The keys for phones are a pair, so they come together. A backup without them leaves those of this server.
+if grep -Eq "^WEB_PUSH_PUBLIC_KEY=[\"']?[^\"'[:space:]]" "$backup"; then
+    names="($names|WEB_PUSH_(PUBLIC_KEY|PRIVATE_KEY|CONTACT))"
+fi
+
+case $1 in
+    check)
+        grep -Eq "^APP_KEY=[\"']?[^\"'[:space:]]" "$backup" || {
+            echo "$backup has no APP_KEY, so nobody could read the encrypted columns of this backup." >&2
+            exit 1
+        }
+        # The scripts read these lines with the shell once they are in the settings of the server.
+        key='[A-Za-z0-9+/=:,_.@-]*'
+        [[ -z $(grep -E "^$names=" "$backup" | grep -Ev "^[A-Z_]+=($key|\"$key\"|'$key')$" || true) ]] || {
+            echo "$backup holds something else than keys and an address in APP_KEY, APP_PREVIOUS_KEYS or WEB_PUSH_*." >&2
+            exit 1
+        }
+        ;;
+    carry)
+        settings=${3:?usage: books-keys carry BACKUP_ENV SETTINGS}
+        kept=$(grep -Ev "^$names=" "$settings" || true)
+        carried=$(grep -E "^$names=" "$backup")
+        printf '%s\n%s\n' "$kept" "$carried" > "$settings"
+        ;;
+    *)
+        echo "books-keys does not know $1." >&2
+        exit 1
+        ;;
+esac

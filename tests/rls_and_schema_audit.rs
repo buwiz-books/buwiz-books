@@ -269,6 +269,8 @@ const TABLES_THAT_KEEP_THEIR_ROWS: &[&str] = &["activity_logs"];
 
 const OF_THE_WORKSPACE: &str = "(workspace_id=current_workspace_id())";
 const OF_THE_WORKSPACE_AND_PERSON: &str = "((workspace_id=current_workspace_id())AND(actor_id=(NULLIF(current_setting('app.current_user_id'::text,true),''::text))::bigint))";
+/// A phone belongs to a person, whatever business they look at.
+const OF_THE_PERSON: &str = "(user_id=(NULLIF(current_setting('app.current_user_id'::text,true),''::text))::bigint)";
 const POSTED_IN_THE_WORKSPACE: &str = "((workspace_id=current_workspace_id())AND(status='posted'::text))";
 const THE_WORKSPACE_ITSELF: &str = "(id=current_workspace_id())";
 
@@ -296,6 +298,8 @@ impl PolicyRow {
             (["app_runtime"], "ALL") => {
                 let expected = if table == "workspaces" {
                     THE_WORKSPACE_ITSELF
+                } else if table == "phones" {
+                    OF_THE_PERSON
                 } else if table.starts_with("assistant_") {
                     OF_THE_WORKSPACE_AND_PERSON
                 } else {

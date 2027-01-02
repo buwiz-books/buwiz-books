@@ -3,7 +3,11 @@ use app::models::User;
 use laravel::mail::{self, MailFake};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use phone::{ANDROID, PUSH_IS_ON, phone};
 use serde_json::{Value, json};
+
+#[path = "support/phone.rs"]
+mod phone;
 
 const NEW_PASSWORD: &str = "a-new-password";
 
@@ -337,6 +341,42 @@ async fn a_link_signs_out_somebody_else_who_was_signed_in_here(app: Application)
     assert_eq!(next.json()["clearHistory"], true);
     let me = app.get("/auth/me").with_cookies_from(&saved).await;
     assert_eq!(me.json()["user"]["email"], people[1].email);
+    Ok(())
+}
+
+fn with_push() -> Application {
+    app::testing::configure().with_envs(PUSH_IS_ON).create()
+}
+
+/// The next page of the browser asks whose phone it is, whatever ended the session before.
+#[laravel::test(app = with_push)]
+async fn a_phone_follows_who_is_signed_in(app: Application) -> laravel::Result<()> {
+    let mail = mail::fake();
+    let people = User::factory().count(2).create().await?;
+    for way in ["a password link", "a session that ended"] {
+        let before = sign_in(&app, None, &people[0].email, "password").await;
+        let ask = async |browser: &TestResponse, person: &User, path: &str, body: Value| {
+            app.post(path)
+                .with_cookies_from(browser)
+                .header("X-Books-Person", person.id.to_string())
+                .json(body)
+                .await
+        };
+        ask(&before, &people[0], "/account/phones", phone(ANDROID))
+            .await
+            .assert_status(201);
+        let now = if way == "a password link" {
+            let link = ask_for_link(&app, &mail, &people[1].email).await;
+            save_password(&app, Some(&before), &link, [NEW_PASSWORD; 2]).await
+        } else {
+            sign_in(&app, None, &people[1].email, NEW_PASSWORD).await
+        };
+        let opened = ask(&now, &people[1], "/account/phones/this", json!({ "address": ANDROID })).await;
+        opened.assert_status(200);
+        assert_eq!(opened.json(), json!({ "is_mine": false }), "{way}");
+        let listed: Option<i64> = laravel::db::query!("SELECT COUNT(*) FROM phones").scalar().await?;
+        assert_eq!(listed, Some(0), "{way}");
+    }
     Ok(())
 }
 

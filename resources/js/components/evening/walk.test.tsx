@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
 import { storageOf } from '@/lib/testStorage';
+import { checkThisPhone } from '@/lib/thisPhone';
 import TodayShop, { type LoadedShop, type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow from '@/pages/Today/Show';
 import type { Blanks, DayNumbers, DayShown, Line, Receipt } from '@/types/act';
@@ -21,6 +22,14 @@ import {
 
 const page = vi.hoisted(() => ({
     url: '',
+    /** How often the person wanted knocks on this phone. */
+    knocks: 0,
+    /** The address that the phone holds. It is another one each time that the phone is added. */
+    mark: null as string | null,
+    /** The phones of the person, by the server. */
+    marks: [] as string[],
+    /** The phones of another person who can use this phone. */
+    others: [] as string[],
     visit: (() => {}) as (url: string, options: VisitOptions) => void,
 }));
 
@@ -43,6 +52,10 @@ vi.mock('@inertiajs/react', () => ({
             workspace: { slug: 'carinderia', functional_currency: 'PHP', timezone: 'Asia/Manila' },
         },
     }),
+}));
+vi.mock('@/lib/knock', async (original) => ({
+    ...(await original<object>()),
+    lookAtThisPhone: () => Promise.resolve({ kind: 'can', mark: page.mark }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
@@ -440,6 +453,17 @@ const textsIn = (value: unknown): string[] =>
           ? Object.values(value).flatMap(textsIn)
           : [];
 
+const KNOCK = 'Knock on this phone at closing time.';
+const KNOCKS = 'This phone knocks at closing time.';
+const offer = () => ({ key: 'key', shops: ['shop-1'], marks: page.marks });
+/** What a phone can hold, and what the server lists. */
+const PHONES: [string | null, string[]][] = [
+    [null, []],
+    [null, ['another phone']],
+    ['not listed', ['another phone']],
+    ['listed', ['listed']],
+];
+
 /** One person with one phone, two tabs, and everything that can happen around them. */
 class Walk {
     readonly trace: string[] = [];
@@ -447,6 +471,15 @@ class Walk {
     private readonly world: World;
     /** Whether somebody is changing a day just when it is read. It has numbers of its own, so the steps stay the same. */
     private readonly changing: ReturnType<typeof randomOf>;
+    /** Whether the person presses "Knock on this phone". It has numbers of its own too. */
+    private readonly knocking: ReturnType<typeof randomOf>;
+    /** Whether another tab opens while a phone is being added. It has numbers of its own too. */
+    private readonly opening: ReturnType<typeof randomOf>;
+    private opensMeanwhile = false;
+    /** The phones by the newest answer of the page. */
+    private marks: string[] = [];
+    /** The evening by the newest answer of the page. */
+    private evenings: Evening | null = null;
     private tabs = [new Map<string, string>(), new Map<string, string>()];
     private phone = new Map<string, string>();
     private listeners = new Map<string, Set<() => void>>();
@@ -516,6 +549,11 @@ class Walk {
     ) {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
+        this.knocking = randomOf(seed + 0.5e9);
+        this.opening = randomOf(seed + 0.7e9);
+        [page.mark, page.marks] = this.knocking.pick(PHONES);
+        page.others = [];
+        page.knocks = 0;
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -565,6 +603,32 @@ class Walk {
             },
         };
         vi.stubGlobal('window', { ...listens, location });
+        const held = () =>
+            page.mark && {
+                endpoint: page.mark,
+                unsubscribe: () => {
+                    page.mark = null;
+                    return Promise.resolve(true);
+                },
+            };
+        const pushManager = {
+            getSubscription: () => Promise.resolve(held()),
+            subscribe: () => {
+                page.mark = `address-${page.knocks}`;
+                if (this.opensMeanwhile) {
+                    this.trace.push('  another tab opens while the phone is being added');
+                    void checkThisPhone('1');
+                }
+                const { mark } = page;
+                return Promise.resolve({ toJSON: () => ({ endpoint: mark, keys: {} }) });
+            },
+        };
+        const worker = Promise.resolve({ pushManager });
+        vi.stubGlobal('Notification', { requestPermission: () => Promise.resolve('granted') });
+        vi.stubGlobal('navigator', {
+            userAgent: 'Android',
+            serviceWorker: { ready: worker, getRegistration: () => worker },
+        });
         vi.stubGlobal('fetch', (url: string, init: RequestInit) => this.fetch(url, init));
         page.visit = (url, visit) => {
             this.pending.push({
@@ -618,6 +682,8 @@ class Walk {
             return isLockedElsewhere && mine ? [mine] : [];
         });
         this.newestPage = -1;
+        this.evenings = evening;
+        this.marks = page.marks;
         // A kept card looks again for its own day, before the page says which day is shown.
         const ofAddress = `:shop-1${asked ? `@${asked}` : ''}:card-`;
         const lockedHere = [...this.phone].flatMap(([key, card]) =>
@@ -631,11 +697,20 @@ class Walk {
         for (const { day } of pins) this.shownDays.add(day as string);
         this.isOpening = true;
         this.mounted = mount(
-            <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} />,
+            <TodayShow
+                {...PAGE}
+                shops={[this.world.shop]}
+                today={this.world.today}
+                evening={evening}
+                knock={offer()}
+            />,
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         this.isOpening = false;
+        // Every page that opens checks the phone.
+        void checkThisPhone('1');
         await this.settle();
+        this.checkThePhone('1');
         const first = this.shownDay();
         const expected = pins.length > 0 ? pins.map(({ day }) => day as string) : [evening?.day ?? ''];
         if (!expected.includes(first)) this.broken.push(`I11: it begins on ${first}, and not on ${expected.join()}`);
@@ -651,12 +726,52 @@ class Walk {
         }
     }
 
+    /** What the server says of the address that this phone holds. */
+    private whoseIs(init: RequestInit): Promise<Response> {
+        const { address } = JSON.parse(init.body as string) as { address: string };
+        const isOfFirst = (init.headers as Record<string, string>)['X-Books-Person'] === '1';
+        const isMine = (isOfFirst ? page.marks : page.others).includes(address);
+        const without = (marks: string[]) => marks.filter((mark) => mark !== address);
+        if (!isMine) [page.marks, page.others] = [without(page.marks), without(page.others)];
+        return Promise.resolve(new Response(JSON.stringify({ is_mine: isMine })));
+    }
+
+    /** The server adds the address some time after the phone got it, and fails now and then. */
+    private async addPhone(init: RequestInit): Promise<Response> {
+        const { address } = JSON.parse(init.body as string) as { address: string };
+        await new Promise((end) => setTimeout(end, 0));
+        if (page.knocks++ % 3 === 0) return new Response('{}', { status: 500 });
+        page.marks = [...page.marks, address];
+        return new Response('{}', { status: 201 });
+    }
+
+    private checkThePhone(userId: '1' | '2') {
+        const [mine, others] = userId === '1' ? [page.marks, page.others] : [page.others, page.marks];
+        if (page.mark !== null && (!mine.includes(page.mark) || others.includes(page.mark)))
+            this.broken.push(`I19: ${page.mark} knocks on the phone of ${userId}, and it is not theirs`);
+    }
+
+    /** Another person is signed in on this phone without a sign-out, and can add it. Then the first one is back. */
+    private async otherPerson() {
+        const before = page.mark;
+        await checkThisPhone('2');
+        this.checkThePhone('2');
+        if (before !== null && page.marks.includes(before)) this.broken.push(`I19: ${before} still rings for 1`);
+        if (this.knocking.chance(0.5)) {
+            page.mark = `address-of-2-${page.knocks++}`;
+            page.others = [page.mark];
+        }
+        await this.open(page.url);
+    }
+
     private tell(day: string, heard: Heard) {
         if (heard.state === 'saved') this.toldSaved.add(day);
         this.heard.set(day, [...(this.heard.get(day) ?? []), heard]);
     }
 
     private fetch(url: string, init: RequestInit): Promise<Response> {
+        if (url === '/account/phones/this') return this.whoseIs(init);
+        if (url === '/account/phones') return this.addPhone(init);
         const knock = url.endsWith('/act') ? (JSON.parse(init.body as string) as Knock) : undefined;
         if (
             knock?.save &&
@@ -769,7 +884,14 @@ class Walk {
         const { today, shop } = this.world;
         request.said = request.knock
             ? this.world.door(request.knock)
-            : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.eveningOfPage(asked) };
+            : {
+                  ...PAGE,
+                  shops: [shop],
+                  day_ends_in: 86_400,
+                  today,
+                  evening: this.eveningOfPage(asked),
+                  knock: offer(),
+              };
     }
 
     private lose(request: Pending) {
@@ -808,6 +930,10 @@ class Walk {
             request.isLate = order < this.newestPage;
             this.newestPage = Math.max(order, this.newestPage);
             const { evening } = request.said as { evening: Evening | null };
+            if (!request.isLate) {
+                this.evenings = evening;
+                this.marks = (request.said as { knock: { marks: string[] } }).knock.marks;
+            }
             this.todays.add((request.said as { today: string }).today);
             if (evening)
                 this.tell(evening.day, { order, state: evening.state, receipt: evening.receipt_id, isSure: true });
@@ -839,7 +965,7 @@ class Walk {
         // A fix ends with every receipt.
         if (action === 'day.fix' && said.receipt && isSure) this.isFixOver = true;
         const isEnded = action === 'day.fix' && said.answer === 'already_taken_back';
-        if (isEnded && isSure) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
+        if (isEnded && (isSure || isOfTheCard)) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
         if (isDone) textsIn(blanks).forEach((text) => this.settled.add(text));
         if (isDone && (save || isSure)) {
             const texts = textsIn(blanks).filter((text) => this.unsaved.delete(text));
@@ -915,7 +1041,9 @@ class Walk {
             return typeof node === 'string' ? node : '';
         };
         const isFree = (props: Record<string, unknown>) => 'onClick' in props && !props['aria-disabled'];
-        const labels = this.tags(isFree).map(({ children }) => wordsOf(children).trim());
+        const labels = this.tags(isFree)
+            .map(({ children }) => wordsOf(children).trim())
+            .filter((label) => label !== KNOCK);
         // The saved cost holds its Undo back in a fieldset while the next card is on its way.
         const isHeldBack = this.tags(({ disabled, children }) => disabled === true && Boolean(children)).length > 0;
         return labels
@@ -959,12 +1087,13 @@ class Walk {
 
     private type(id: string, value: string) {
         const was = this.inputs().find((props) => props.id === id)?.value as string;
+        const sentBefore = [...this.pending];
         this.mounted.enter(id);
         this.mounted.change(id, value);
         const now = this.inputs().find((props) => props.id === id)?.value as string;
-        for (const request of this.pending) request.isOvertaken = true;
-        // Without its last number the card goes, when the day is closed on another phone.
+        // Without its last number the card goes, when the day is closed on another phone. A locked card takes no number.
         if ((now ?? '') !== value || was === value) return;
+        for (const request of sentBefore) request.isOvertaken = true;
         this.changes(id === 'amount' ? 'cost.save' : this.hasFix() ? 'day.fix' : 'day.close');
         // Without its last number the card can go.
         this.typing = value ? { id, value } : null;
@@ -1263,6 +1392,30 @@ class Walk {
         this.isPressing = isPress;
         await go();
         await this.settle();
+        // Somebody removes the phones, or the server gets another key. The page hears of it with its next answer.
+        if (this.fixes && this.knocking.chance(0.02)) page.marks = [];
+        if (this.fixes && this.knocking.chance(0.04)) {
+            this.trace.push('another person is signed in on this phone');
+            await this.otherPerson();
+        }
+        if (this.fixes && this.mounted.text().includes(KNOCK) && this.knocking.chance(0.2)) {
+            this.trace.push(`  "${KNOCK}"`);
+            this.typing = null;
+            // A press is its own beginning.
+            this.cause = undefined;
+            const before = this.order;
+            this.opensMeanwhile = this.opening.chance(0.5);
+            this.mounted.click(KNOCK);
+            await this.settle();
+            if (this.mounted.text().includes(KNOCKS)) {
+                if (page.mark === null)
+                    this.broken.push('I19: the page says that the phone knocks, and it has no address');
+                this.checkThePhone('1');
+            }
+            const asked = this.pending.filter(({ order }) => order >= before);
+            if (asked.length !== 1 || asked[0].knock)
+                this.broken.push(`I18: the knock asked ${asked.map(({ url, knock }) => knock?.action ?? url).join()}`);
+        }
         this.isPressing = false;
         this.check(isPress);
         if (this.pending.length === 0) this.isFocusOwed = false;
@@ -1364,6 +1517,12 @@ class Walk {
         if (this.focused.length > 0 && !isPress && !this.isFocusOwed) fail(`I6: the focus went to ${this.focused[0]}`);
 
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
+        // The knock is offered beside a saved evening to a phone that is not listed. After a press its answer stands there.
+        const [isOffered, isSaid] = [KNOCK, KNOCKS].map((words) => this.mounted.text().includes(words));
+        const isSavedNow = this.evenings?.state === 'saved';
+        const isMissing = page.mark === null || !this.marks.includes(page.mark);
+        if (isOffered !== (isSavedNow && isMissing && !isSaid) || (isSaid && !isSavedNow))
+            fail(`I18: the knock is ${isOffered ? '' : 'not '}there, and the page says ${this.evenings?.state}`);
         if (this.typing) {
             const { id, value } = this.typing;
             const field = this.inputs().find((props) => props.id === id);
@@ -1489,6 +1648,9 @@ it.each([
     ['a press has no answer, and the next look is ready', 119],
     ['numbers on a day whose state the page does not know', 347],
 ])('%s, while somebody changes the day (seed %i)', async (_name, seed) => walk(seed, STEPS));
+
+it('the answer about a fix that was taken back comes after a press on another card (seed 201014)', () =>
+    walk(201_014, STEPS, true, true));
 
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {
     const failures: string[] = [];

@@ -11,6 +11,7 @@ name = "app"
 
 [dependencies]
 laravel-rust = { version = "0.7", features = ["database-postgres", "reverb", "ses"] }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys"] }
 base64 = "0.22"
 calamine = { version = "0.40", features = ["dates"] }
 caseless = "0.2.2"

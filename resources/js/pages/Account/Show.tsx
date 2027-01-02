@@ -2,12 +2,14 @@ import type { ReactNode } from 'react';
 import { usePage } from '@inertiajs/react';
 import { AddToHomeScreen } from '@/components/AddToHomeScreen';
 import { LanguageButtons } from '@/components/LanguageButtons';
+import type { KnockOffer } from '@/components/evening/KnockChoice';
+import { MyPhones, type MyPhone } from '@/components/MyPhones';
 import { useIsTouch } from '@/hooks/useBreakpoint';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
 
-export default function Show() {
+export default function Show({ phones, knock }: { phones: MyPhone[]; knock: KnockOffer | null }) {
     const { user } = usePage<SharedProps>().props.auth;
     const { t, locale } = useTexts();
     const isPhone = useIsTouch();
@@ -21,6 +23,11 @@ export default function Show() {
             <Section id="language" title={t('Language')}>
                 <LanguageButtons picked={locale} />
             </Section>
+            {(knock || phones.length > 0) && (
+                <Section id="phones" title={t('My phones')}>
+                    <MyPhones phones={phones} offer={knock} />
+                </Section>
+            )}
             {isPhone && (
                 <Section id="phone" title={t('This phone')}>
                     <AddToHomeScreen />

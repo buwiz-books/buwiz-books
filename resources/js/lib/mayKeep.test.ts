@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { markSignOut, mayKeep, shownAt, watchWhoIsShown } from './mayKeep';
+import { markSignOut, markSignOutEnd, mayKeep, shownAt, watchWhoIsShown } from './mayKeep';
 
 type Listener = (event: { detail: object }) => void;
 const listeners = vi.hoisted(() => new Map<string, (event: { detail: object }) => void>());
@@ -67,6 +67,13 @@ it('a tab keeps cards again only after the server showed it the person after the
     vi.advanceTimersByTime(1);
     before.arrive('1');
     expect(may()).toBe(false);
+    // A visit that is asked for and answered while the sign-out is on its way.
+    visit().arrive('1');
+    expect(may()).toBe(false);
+    vi.advanceTimersByTime(1);
+    markSignOutEnd('1');
+    expect(may()).toBe(false);
+    vi.advanceTimersByTime(1);
     visit().arrive(null);
     expect(may()).toBe(false);
     visit({ only: ['shops'] }).arrive('1');
@@ -80,7 +87,7 @@ it('a tab keeps cards again only after the server showed it the person after the
 
 it('a Sign out in the future, from before the clock was set back, is ignored', () => {
     open();
-    markSignOut('1');
+    markSignOutEnd('1');
     expect(may()).toBe(false);
     vi.setSystemTime(Date.now() - 1);
     expect(may()).toBe(true);
@@ -89,8 +96,9 @@ it('a Sign out in the future, from before the clock was set back, is ignored', (
 it('the Sign out of one person is not the one of another', () => {
     open();
     markSignOut('1');
-    expect(may('1')).toBe(false);
-    expect(may('2')).toBe(true);
+    expect([may('1'), may('2')]).toEqual([false, true]);
+    markSignOutEnd('1');
+    expect([may('1'), may('2')]).toEqual([false, true]);
 });
 
 it.each([

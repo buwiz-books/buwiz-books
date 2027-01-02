@@ -22,7 +22,8 @@ const page = vi.hoisted(() => {
 });
 
 const signOut = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/signOut', () => ({ signOut }));
+const signingOut = vi.hoisted(() => ({ is: false }));
+vi.mock('@/lib/signOut', () => ({ signOut, useIsSigningOut: () => signingOut.is }));
 
 const device = vi.hoisted(() => ({ isTouch: true }));
 
@@ -116,6 +117,9 @@ it('has the line of all businesses with two or more, or with something to answer
 it('signs out the person of the page', () => {
     mount(<SimpleMenu atHand={NOTHING} />).click('Sign out');
     expect(signOut).toHaveBeenCalledWith('7');
+    signingOut.is = true;
+    expect(menu()).toMatch(/aria-disabled="true"[^>]*>.*One moment…/);
+    signingOut.is = false;
 });
 
 it('speaks the language of the person', () => {

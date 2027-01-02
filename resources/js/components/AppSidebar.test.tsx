@@ -14,8 +14,9 @@ const page = vi.hoisted(() => ({
 }));
 
 const signOut = vi.hoisted(() => vi.fn());
+const signingOut = vi.hoisted(() => ({ is: false }));
 
-vi.mock('@/lib/signOut', () => ({ signOut }));
+vi.mock('@/lib/signOut', () => ({ signOut, useIsSigningOut: () => signingOut.is }));
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
     ...(await import('@/components/reconciliations/testMount')).testHooks,
@@ -38,6 +39,10 @@ it('signs out the person of the page', () => {
     const button = mount(<AppSidebar />).find((props) => props['aria-label'] === 'Sign out' && !!props.onClick);
     (button.onClick as () => void)();
     expect(signOut).toHaveBeenCalledWith('7');
+    signingOut.is = true;
+    const busy = mount(<AppSidebar />).find((props) => props['aria-label'] === 'One moment…');
+    expect(busy['aria-disabled']).toBe(true);
+    signingOut.is = false;
 });
 
 it('lists the migration page only for a workspace that can open it', () => {

@@ -27,12 +27,38 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
     class Request {
         constructor(readonly url: string) {}
     }
+    const knocks: object[] = [];
+    /** The windows of the app. `url` is the address that a window began with, as a browser gives it. */
+    const pages: Array<{ url: string; shows: string; isMoving: boolean }> = [];
+    const opened: string[] = [];
     const self = {
         addEventListener: (name: string, listener: Listener) => (listeners[name] = listener),
         skipWaiting: () => Promise.resolve(),
-        clients: { claim: () => Promise.resolve() },
+        location: { origin: 'https://books.test' },
+        registration: {
+            showNotification: (title: string, options: object) => {
+                knocks.push({ title, ...options });
+                return Promise.resolve();
+            },
+        },
+        clients: {
+            claim: () => Promise.resolve(),
+            matchAll: () =>
+                Promise.resolve(
+                    pages.map((page) => ({
+                        url: page.url,
+                        navigate: (url: string) => {
+                            if (!page.isMoving) return Promise.reject(new TypeError('Not controlled'));
+                            page.shows = url;
+                            return Promise.resolve(null);
+                        },
+                        focus: () => opened.push(`focus ${page.shows}`),
+                    })),
+                ),
+            openWindow: (url: string) => opened.push(`open ${url}`),
+        },
     };
-    runInNewContext(readFileSync('public/sw.js', 'utf8'), { self, caches, fetch, Request });
+    runInNewContext(readFileSync('public/sw.js', 'utf8'), { self, caches, fetch, Request, URL });
 
     const start = async (name: string) => {
         let work: unknown;
@@ -44,7 +70,12 @@ function startWorker(fetch: (request: { url: string }) => Promise<string>) {
         listeners.fetch({ request: { url, mode }, respondWith: (promise: unknown) => (answer = promise) });
         return await answer;
     };
-    return { stored, names, start, open };
+    const hear = async (name: string, event: object) => {
+        let work: unknown;
+        listeners[name]({ ...event, waitUntil: (promise: unknown) => (work = promise) });
+        await work;
+    };
+    return { stored, names, start, open, hear, knocks, pages, opened };
 }
 
 it('the_service_worker_keeps_one_page_only', async () => {
@@ -71,4 +102,32 @@ it('a changed offline page gets a new store, and the earlier one goes', async ()
     await worker.start('install');
     await worker.start('activate');
     expect([...worker.names], 'Put this name in STORE in public/sw.js').toEqual([`books-offline-${content}`]);
+});
+
+it('shows each knock, and a press shows its page, whatever the open window shows', async () => {
+    const worker = startWorker(({ url }) => Promise.resolve(url));
+    const url = '/w/carinderia/today?shop=shop-1&day=2027-01-18';
+    const tag = 'day.close:shop-1:2027-01-18:evening';
+    const knock = { title: 'The Carinderia', body: 'How was the day?', url, tag };
+    await worker.hear('push', { data: { json: () => knock } });
+    // A knock without a text still shows something.
+    await worker.hear('push', { data: null });
+    expect(worker.knocks).toEqual([
+        { title: knock.title, body: knock.body, icon: '/icons/icon-192.png', tag, data: { url } },
+        { title: 'Books', body: '', icon: '/icons/icon-192.png', tag: '/today', data: { url: '/today' } },
+    ]);
+    const press = { notification: { close: () => {}, data: { url } } };
+    const asked = `https://books.test${url}`;
+    await worker.hear('notificationclick', press);
+    expect(worker.opened).toEqual([`open ${asked}`]);
+
+    // It began with the day that the knock asks for, and the person went on to another page.
+    worker.pages.push({ url: asked, shows: 'https://books.test/account', isMoving: true });
+    await worker.hear('notificationclick', press);
+    expect(worker.opened.at(-1)).toBe(`focus ${asked}`);
+
+    // The worker may not move a window that it does not control.
+    worker.pages.splice(0, 1, { url: asked, shows: 'https://books.test/account', isMoving: false });
+    await worker.hear('notificationclick', press);
+    expect(worker.opened).toEqual([`open ${asked}`, `focus ${asked}`, `open ${asked}`]);
 });

@@ -2,22 +2,14 @@
 # Puts a backup back on the live copy: restore.sh FOLDER, with its database.dump, files.tar.gz and live.env.
 # It keeps the replaced database and files under a name with the time of the restore.
 set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
 backup=$(cd "${1:?usage: restore.sh FOLDER}" && pwd)
 [[ $EUID == 0 ]] || { echo "Run this as root." >&2; exit 1; }
 [[ -L /srv/books/live/current ]] || { echo "Wait until the live copy is installed." >&2; exit 1; }
 for file in database.dump files.tar.gz live.env; do
     [[ -f $backup/$file ]] || { echo "$backup/$file is missing." >&2; exit 1; }
 done
-grep -Eq "^APP_KEY=[\"']?[^\"'[:space:]]" "$backup/live.env" || {
-    echo "$backup/live.env has no APP_KEY, so nobody could read the encrypted columns of this backup." >&2
-    exit 1
-}
-# The scripts read these lines with the shell once they are in the settings of the server.
-key='[A-Za-z0-9+/=:,_-]*'
-[[ -z $(grep -E '^APP_(KEY|PREVIOUS_KEYS)=' "$backup/live.env" | grep -Ev "^[A-Z_]+=($key|\"$key\"|'$key')$" || true) ]] || {
-    echo "$backup/live.env holds something else than keys in APP_KEY or APP_PREVIOUS_KEYS." >&2
-    exit 1
-}
+"$here/bin/books-keys" check "$backup/live.env"
 sql() { runuser -u postgres -- psql -v ON_ERROR_STOP=1 -q "$@"; }
 now=$(date -u +%Y%m%d%H%M%S)
 files=/var/lib/books/live
@@ -60,10 +52,9 @@ mv "$files/app" "$files/app-before-$now"
 mv "$files/restoring/app" "$files/app"
 rmdir "$files/restoring"
 
-# Only these keys open the encrypted columns. The database passwords stay those of this server.
+# These keys open the encrypted columns and reach the phones of the backup. The database passwords stay those of this server.
 cp -p /etc/books/live.env "/etc/books/live.env-before-$now"
-sed -i '/^APP_KEY=/d; /^APP_PREVIOUS_KEYS=/d' /etc/books/live.env
-grep -E '^APP_(KEY|PREVIOUS_KEYS)=' "$backup/live.env" >> /etc/books/live.env
+"$here/bin/books-keys" carry "$backup/live.env" /etc/books/live.env
 
 echo "Restored $backup. The replaced data is in the database books_live_before_$now, in $files/app-before-$now"
 echo "and, with the keys that open it, in /etc/books/live.env-before-$now."

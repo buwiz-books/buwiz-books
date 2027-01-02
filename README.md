@@ -221,6 +221,7 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |
 | `BOOKS_ASSISTANT_DRAFT_WRITES` | `true` lets the chat save drafts and matches after an approval | Off |
 | `BOOKS_ACTIVITY_PILOT` | `true` tries unreleased chat activities. It only works on a local machine | Off |
+| `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_CONTACT` | The app knocks on the phone of the person who closes a shop, at closing time and once more at 8 in the morning. See [how to make the keys](#knocks-on-phones). Push is off until all three are set, the two keys belong together and the contact is on a public domain | Off: the person who closes gets a mail |
 | `BOOKS_QUICKBOOKS_MIGRATION` | `true` offers the move from QuickBooks | Hidden, until the move is finished |
 
 A workspace can also turn off each AI job for itself in the AI settings. The AI only calls models with both token prices, so add the prices from the provider's price page there. The limits count with the prices that admins type: a model whose two prices are 0 counts as free for every money limit.
@@ -239,6 +240,18 @@ How the limits for the AI work:
   | configuration | text | text | text | text when the decision job is not set up or not supported, else decision |
 
 - Decided: a job's own models (its task override) are the admin's choice of where its data goes. When that override has models that could be used but all of them lack a price, the job answers `no_price` and no model of the default chain is asked. Inside one chain, a model without a price is skipped for the next model of the same chain, which the admin put there as its fallback. The default chain is used only when the job has no override, or its override names no usable model for a reason other than the price.
+
+#### Knocks on phones
+
+Make the two keys once for each server, and put both lines where the server reads its environment variables:
+
+```bash
+./target/release/books push:keys
+```
+
+The command shows the keys and saves them nowhere. Keep the private key like a password. Set `WEB_PUSH_CONTACT` to an address where the makers of phones can reach you, such as `mailto:help@example.com`: a `mailto:` or `https:` address with a public domain. The server does not start with a key that is not whole.
+
+Keep the same keys for good: a phone takes knocks only from the key it was added with. After a change no phone of before is on the list, a mail asks instead, and every person adds their phone again. Two keys of different runs of `push:keys`, or a contact that nobody can reach, turn push off, and the log says so.
 
 #### When a statement read stops at a limit
 
@@ -281,7 +294,7 @@ Run the scheduler every minute from cron, on one server only:
 * * * * * cd /path/to/books && ./target/release/books schedule:run >> /dev/null 2>&1
 ```
 
-It retries work that a stopped worker left behind, queues webhook deliveries that have no job, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
+It asks at closing time how the day was, sends the messages that wait, retries work that a stopped worker left behind, queues webhook deliveries that have no job, and removes expired statement files and assistant threads. Start all three queue workers before you add it.
 
 If someone with two-factor sign-in lost both their phone and their recovery codes, check that the request comes from them, and then turn it off. If somebody else turned it on, the owner must set a new password first, or that person can do it again:
 

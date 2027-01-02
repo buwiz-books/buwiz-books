@@ -502,7 +502,7 @@ What a card does when something around it changes. Each row has its test in `act
 | An Undo gets no answer, or the person is signed out | Says "No answer yet. Press Undo again.", or only "You are signed out." with Sign in. | nothing is kept for an Undo |
 | An Undo is done, or was done before | "Taken back" stands in place of the button, also when the page does not load again after it. | nothing is kept for an Undo |
 | The person signs out | Pressing Sign out takes this person's cards off the phone and the card of this tab, at once, and they are never put back. A second tap while a sign-out is running does nothing. Decided: the press itself takes the cards, whether or not the server then signs the person out. Reason: on a shared phone nothing may bring them back. Price: after a sign-out that fails, the person is still signed in without the kept cards; a locked one too; a cost that is typed again meets the door's "another one?" question. A session that ends by itself keeps both. | dropped. The cards of other people stay. |
-| A card is pressed after a Sign out on this phone | A tab writes cards to the phone only if the server showed it this person after the last Sign out on this phone. Sign out writes the time of the press for this person, with no amount and no word. Each tab remembers, in memory only, when it asked for the last page on which the server showed this person as signed in. A page from the history of the browser and a part of a page do not count. A Sign out in the future, because the clock of the phone was set back, is ignored. `mayKeep` decides it, for the phone only. The card works as always, and its lock is in its tab. | in the tab. On the phone again after the server showed the person. |
+| A card is pressed after a Sign out on this phone | A tab writes cards to the phone only if the server showed it this person after the last Sign out on this phone. Sign out writes the time of the press for this person and then of its end, with no amount and no word, and in between this tab writes no card. Each tab remembers, in memory only, when it asked for the last page on which the server showed this person as signed in. A page from the history of the browser and a part of a page do not count. A Sign out in the future, because the clock of the phone was set back, is ignored. `mayKeep` decides it, for the phone only. The card works as always, and its lock is in its tab. | in the tab. On the phone again after the server showed the person. |
 | Somebody else is signed in by now, in another tab of the browser | A card is saved only by the person it was made for. Every request of a card (look, save, Undo) and every plain request for the newest values carries the ID of the person that the page was made for, in the header `X-Books-Person`. The server compares it with the person who is signed in before anything else, also before the business is looked up. Another person, or no header, gets 401: nothing is read and nothing is written. The card says "You are signed out." with Sign in, which opens the page of the person who is signed in. `require_person_of_page` decides it for the door and for the JSON of Today and Shops. Opening a page needs no header. | as for every 401. The cards of the other person stay theirs. |
 | The person opens the menu | Has the line "Today" of the business of the page. On a page without a business it is the one that the line for the bookkeeper opens, and without a business there is no line. On Today it is marked as the current page. | as they were |
 | The person picks a language on the page | Is there again after it. The form sends the path of the page, and the server opens only a path of this app, else /account. | as they were |
@@ -1220,6 +1220,8 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 15 | Every choice of a place on a fix says what is sent for it |
 | 16 | A fix that was saved or left never opens again by itself, and the address has no `#fix` once an evening is shown |
 | 17 | An ID stands once on the page, and every label, list and description names one that is there |
+| 18 | The knock of 14 is offered exactly while the newest answer of the page says that the shown day is saved and does not list this phone, until a press says that it was added. In the walk a phone has another address each time that it is added. A press on it asks the page once and never the door |
+| 19 | Once a page is open, or says that the phone was added, the address that the phone holds is on the list of the person who is signed in, and on nobody else's. In the walk another person is now and then signed in on this phone without a sign-out, and another tab opens while the phone is being added |
 
 A reload in this walk opens the address that the router has, as Back does, so rule 16 holds for both.
 
@@ -1558,22 +1560,204 @@ Decided: a person with two or more businesses opens /today, also when one is onl
 | src/console/push_keys.rs, src/console/mod.rs | new, exists | Command push:keys. Two calls more, each minute. |
 | src/config/services.rs | exists | WEB_PUSH_PUBLIC_KEY, WEB_PUSH_PRIVATE_KEY, WEB_PUSH_CONTACT. Empty means push is off. |
 | src/http/handlers/phones.rs | new | Add this phone, list, remove, "Try it now". |
+| src/http/handlers/language.rs | exists | The account has the phones of the person and the same offer of a knock as Today. |
 | src/http/handlers/mod.rs, src/routes/web.rs, src/lib.rs | exists | Modules and routes. |
 | src/actions/day_close.rs, src/actions/day_rest.rs | made in 8 and 9 | Both close the question of that day in the same save. |
 | src/http/handlers/workspaces.rs | exists | A person who is removed: the waiting messages become not_needed, in the same save. |
 | src/mail.rs | exists | One mail more, for a person without a phone that answers. No amount. |
 | resources/js/components/evening/KnockChoice.tsx, KnockChoice.test.tsx | new | "Knock on this phone at closing time." It shows after the first saved day. |
 | resources/js/pages/Account/Show.tsx, public/sw.js, lang/fil.json | made in 2 | My phones. Show the message, open its page. Texts. |
+| resources/js/lib/signOut.ts, resources/js/lib/mayKeep.ts, src/http/handlers/auth.rs | exists | Sign out takes this phone off the list, and keeps nothing while it is on its way. |
+| resources/js/lib/knock.ts | new | What a browser does with its address: adds, looks, removes and gives back, one after the other in all tabs. |
+| resources/js/lib/thisPhone.ts, resources/js/app.tsx | new, exists | The first page of a person asks whose phone it is. |
+| deploy/bin/books-keys, deploy/restore.sh, deploy/README.md | new, exists | A restore takes the keys of its phones from the backup. |
 | Cargo.toml, README.md | exists | aws-lc-rs as a direct dependency (it is in the build already). How to make the keys. |
-| tests/phones.rs, tests/knock.rs | new | The tests below. |
+| tests/phones.rs, tests/knock.rs, tests/support/outside.rs | new | The tests below. What a test sees of phones and mails from the outside. |
 
 **Migration**
 
-- `phones` belongs to a person, not to a business. id, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE. address TEXT NOT NULL UNIQUE, up to 2,048 letters. keys TEXT NOT NULL, locked with the app key. phone_name TEXT NOT NULL, up to 100. last_ok_at, gone_at TIMESTAMPTZ. created_at, updated_at. Index (user_id) WHERE gone_at IS NULL. Row rules on, forced. The policy is on the person: `user_id = NULLIF(current_setting('app.current_user_id', true), '')::bigint`. The routes /account/phones have no business, so they run in with_admin_context, like the list of businesses. Every query there has WHERE user_id = the signed-in person. The row rule stays as a second wall for the app login. One phone belongs to the person who added it last: INSERT ... ON CONFLICT (address) DO UPDATE sets user_id, keys and phone_name and empties gone_at.
+- `phones` belongs to a person, not to a business. id, user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE. address TEXT NOT NULL UNIQUE, up to 2,048 letters. keys TEXT NOT NULL, locked with the app key. server_key TEXT NOT NULL: the public key of this server that the phone was added with. phone_name TEXT NOT NULL, up to 100. last_ok_at, gone_at TIMESTAMPTZ. created_at, updated_at. Index (user_id) WHERE gone_at IS NULL. Row rules on, forced. The policy is on the person: `user_id = NULLIF(current_setting('app.current_user_id', true), '')::bigint`. The routes /account/phones have no business, so they run in with_admin_context, like the list of businesses. Every query there has WHERE user_id = the signed-in person. The row rule stays as a second wall for the app login. One phone belongs to the person who added it last: INSERT ... ON CONFLICT (address) DO UPDATE sets user_id, keys, server_key and phone_name and empties gone_at.
 - `messages_out`: question_id and receipt_id UUID, double keys. to_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE. way TEXT NOT NULL CHECK (IN 'push','mail'). subject_key TEXT NOT NULL. state TEXT NOT NULL DEFAULT 'waiting' CHECK (IN 'waiting','sent','not_needed','failed'). tries SMALLINT NOT NULL DEFAULT 0. next_try_at TIMESTAMPTZ NOT NULL DEFAULT now(). no_use_after TIMESTAMPTZ NOT NULL. last_error TEXT. sent_at TIMESTAMPTZ. updated_at. UNIQUE (workspace_id, subject_key, to_user_id, way). Index (next_try_at) WHERE state = 'waiting'.
 - Keys: the question has day.close:{shop}:{day}. The messages have the same with :evening or :morning.
 
-**Routes.** POST /account/phones. DELETE /account/phones/{id}. POST /account/phones/{id}/try.
+**Routes.** POST /account/phones. POST /account/phones/this. DELETE /account/phones/{id}. POST /account/phones/{id}/try.
+
+**When a shop asks.** `due_knock` is one pure function of the shop and the moment. `knock::every_moment_of_the_table` walks each row, and the first row that fits counts. A day is missing when `missing_days` says so: the shop is open on that weekday, its first day has come, and nobody saved the day or wrote that it was closed.
+
+| The moment, by the clock of the shop | The day is missing | It asks |
+|---|---|---|
+| From closing time until 2 hours later. A shop that closes at or before `day_ends_at` closes after midnight, on the next date | the day of the shop that closes then | "How was the day?" for that day |
+| From 8:00 until 10:00, at the first 8:00 when the day is over | the day before | "Yesterday: closed, or shall we type the total?" for the day before |
+| One of these moments | no | nothing |
+| Any other | – | nothing |
+| The time zone is not known | – | nothing |
+
+The day of the shop comes from `shop_day_at`, which is the day of every card too. In the app `day_ends_at` is always 04:00, because no card offers another hour; the rule holds for every hour that the column can have. An hour that the clock leaves out counts as the one after it, and an hour that comes twice counts the first time.
+
+Decided: a knock is of use for two hours. Reason: a server that was down for half an hour still asks, and one that was down all evening does not ring at night. Price: after a longer stop only the morning asks.
+
+A mail for a knock can still go after the two hours, until the next knock of the shop: the first moment after them that the table has for any day, missing or not.
+
+Decided: the next knock is found by going forward day by day until there is one. Reason: a shop can close at any hour, also in the morning, and its day can end at any hour. Price: a search of two weeks, and a day as the answer for a shop that has no knock in them. `knock::the_next_knock_is_the_earliest_one_after` compares every half hour of closing and of the end of the day with a written list of 12 days. A message is not needed only because its day is done or the shop does not ask the person any more, never because of a clock.
+
+Decided: a shop that closes in the morning asks about today before it asks about yesterday, when both have their moment. Reason: one knock at a time. Price: the morning knock of such a shop comes only before its closing time.
+
+Decided: a shop without first numbers and without a saved day does not ask. Reason: nobody knows yet on which day it starts. Price: the first evening is without a knock.
+
+**Who is asked, and how.** The same rule counts when the app asks, when it sends, and when the page offers the knock: `shops_that_ask`. Every other row is silent.
+
+| The shop | The person that it names | They have | It goes by |
+|---|---|---|---|
+| open, in a real business | may close a day | a phone on the list | push, to every phone on the list |
+| open, in a real business | may close a day | no phone on the list | mail |
+| open, in a real business | may not close a day, or is not in the business | – | nothing |
+| names nobody, is closed for good, is in a practice business, or has a time zone that is not known | – | – | nothing |
+
+Decided: every place that offers a knock uses the one offer, and the server gives it exactly when push is on and the sender would ask the person. Today has the shops of its business in it, and the account the shops of every business of the person. Reason: nobody waits for a knock that never comes. Price: one more look at the member and the business for each page. `knock::the_page_offers_a_knock_to_who_gets_one` walks every combination of role, name, practice, closed shop and time zone on both pages, with push on and off, and `KnockChoice.test` checks that the button is drawn only from the offer.
+
+**A phone is on the list** while its address is not gone and it was added with the public key that this server has now. `phones_on_the_list` is the one question for it: the knock, its sending, "Try it now", the page Today and My phones all ask it. While push is off there is no key, so nobody has a phone.
+
+Decided: each phone stores the key of the server that it was added with. Reason: a phone takes knocks only from that key, so nobody has to guess what an answer means. Price: after new keys every person adds their phone again, and a mail asks until then.
+
+Decided: a person has at most 10 phones on the list, and a knock calls 4 at a time (`a_full_list_is_called_four_at_a_time`) and waits 13 seconds for each. Reason: a try ends before the next one begins, with a full list too. Price: the 11th is refused with "You have 10 phones already. Remove one in your account first."
+
+Decided: a person without a phone gets a mail. Reason: who is named under "Who closes?" is the one who wants to be asked. Price: one or two mails for a day that nobody closes, until a phone is added or nobody is named.
+
+Decided: one person gets one message for each knock, by the way that they have at that moment. Another person who is named later gets one of their own. Reason: the key is the question, the knock and the person. Price: a phone that is added a minute later rings on the next day.
+
+**Everybody who is due is asked by some way.** A person was asked for a knock when a message of it is sent: one phone took it, or the mail server took a mail. They are being asked while one waits or is on its way. Nothing else counts, and nothing else is remembered. The one limit is a mail server that takes no mail.
+
+| What a phone answers | What happens to that phone | What happens to the knock |
+|---|---|---|
+| its service takes the knock | stays on the list, and keeps when | sent, whatever the other phones answer |
+| 404 or 410: the address is gone | leaves the list | the other phones decide. When none is left, a mail goes at once |
+| any other answer or none, also when this server can not read or use what it stored | stays on the list | when no other phone took it: again after 1, 5 and 30 minutes. After the 4th try, or the last one within the two hours, a mail goes |
+
+Decided: only 404 and 410 take a phone off the list. Reason: every other answer can be about this server, and then it would empty every list. Price: a phone that is refused for good is called 4 times for each knock before the mail.
+
+Decided: one phone never stops another, because each answer is about one phone only. Price: when one phone rings, nobody tries the silent one again for that knock.
+
+**The states of a message.** `knock::every_cell_of_the_states_of_a_message` walks every cell. A cell says what the message becomes in the next minute and what is left for the person. "Out" is a try whose answer is not there yet.
+
+| What happens | A push waits | A push is out | A mail waits | Sent | Failed, both ways | Not needed |
+|---|---|---|---|---|---|---|
+| a phone rings, or the mail is taken | sent | sent | sent | stays | within the two hours the mail is tried again: sent | stays |
+| the address is gone, and no phone is left | failed, and the mail goes | the same | – | stays | – | – |
+| any other answer, or the mail server refuses | waits for the next try | the same | waits for the next try | stays | within the two hours it is tried again | – |
+| the same at the last try | failed, and the mail goes | the same | failed. Within the two hours it is tried again | stays | – | – |
+| the two hours end | failed, and the mail goes | its answer counts | the mail still goes | stays | stays | stays |
+| the next knock of the shop comes | failed, and that one asks | its answer counts | failed, and that one asks | stays, and that one asks | stays, and that one asks | stays. That one asks when its day is missing |
+| the day is saved or a rest day, or the shop asks nobody or somebody else | not needed | sent if it rang, else not needed | not needed | stays | stays | stays |
+| the save is taken back | sent | sent, and not asked again if it rang | sent | stays, and nobody is asked again | within the two hours it is tried again | within the two hours the person is asked again |
+| the person is removed | not needed, in the same save | sent if it rang, else not needed | not needed, in the same save | stays | stays | stays |
+| the person is removed and named again | sent | sent, and not asked again if it rang | sent | stays, and nobody is asked again | within the two hours it is tried again | within the two hours the person is asked again |
+| the keys of the server change | failed, and the mail goes | its answer counts, and the next try finds no phone: the mail goes | the mail goes | stays | the mail is tried again | stays |
+| a phone is added | it rings too at the next try | – | the mail goes | stays | within the two hours the phone rings | stays |
+| the server stops after it was taken, and before "sent" is written | – | it goes once more: two knocks are harmless, and none is not. The phone shows both as one | the mail goes once more | – | – | – |
+
+The last row is walked by `a_server_that_stops_before_it_writes_sent_asks_again`.
+
+Decided: a try without success ends in a mail, also after the two hours, and the mail has until the next knock of the shop. Reason: a phone that rings late disturbs, and a mail does not. Price: a mail can come late in the evening, and a knock whose answer got lost and a mail can ask the same.
+
+Decided: a knock that is due asks whatever rows of earlier tries exist, when none of them is sent or waits. Reason: nobody was asked yet. Price: while a mail server takes nothing, the 4 tries begin again until the two hours are over.
+
+**The walk.** `knock::walks_ask_everybody_who_is_due_once` takes random steps with a seed, over two days: minutes, a server that is down, answers of phones and of the mail server, a save, a rest day, an Undo, a closer who is removed or named, phones that are added or removed, somebody else who is signed in on a phone, and new keys of the server. The closing time and the end of the day are drawn from the 48 half hours, and days around a missing one are saved or rest days. The walks with a name from before keep the hours of the Carinderia. It looks only at the requests that leave the app and at the page, never at a row, and checks after every step:
+
+| No. | What always holds |
+|---|---|
+| 1 | Everybody who was due for a knock and whose day is still missing was reached on a phone or by mail, or the mail server refused a mail for them since then: `assert_everybody_is_asked`. It is checked once the last wait after the two hours is over, or at once when the next knock comes before that. A server that was down until the next knock asks with that one |
+| 2 | Nobody is asked twice for one knock. All phones of a person ring at the same moment |
+| 3 | Nobody is asked for a day that is saved or a rest day, and nobody who does not close the shop |
+| 4 | The page lists exactly the phones that were added with the key of now and whose address is not gone, and that nobody else was signed in on since |
+| 5 | The page of the day and the account offer the knock exactly to the person who closes the shop |
+
+**Push is on only with settings that the makers of phones take.** The public and the private key are of one run of `push:keys`, and WEB_PUSH_CONTACT is a mailto: or https: address with a public domain: a dot in the host, no localhost and no IP address. Otherwise push is off: no page offers a phone, and a mail asks. Price: only the log says why.
+
+**What the mail advises.** Only what the app offers: "Add your phone in your account, and it knocks instead." is in it when push is on and no phone of the person is on the list, also when their phones were added with an earlier key. In every other mail there is only the question and its page.
+
+**What the question of a day does.** Its key is `day.close:{shop}:{day}`.
+
+| The row is | The shop asks for the day | `day.close` or `day.rest` is done | The save is taken back |
+|---|---|---|---|
+| not there | open | not there | not there |
+| open | stays open, for the person who is named now | done, with the receipt | – |
+| done | open | stays as it is | stays done until the shop asks again |
+
+Decided: a try is counted and saved before anything is sent, and the end of it after that. Reason: no push and no mail happens inside a transaction, and a worker that stops loses nothing. Price: **when the server stops between sending and writing "sent", the same knock goes out twice.** That is harmless and better than none.
+
+Decided: a try ends after 40 seconds, and the next one begins after a minute at the earliest. Reason: two workers never send the same message at the same time. Price: a very slow service counts as no answer.
+
+**When the page offers the knock.** `KnockChoice.test` walks each row. Nothing remembers a "no".
+
+| The shown day | The person | This phone | The page shows |
+|---|---|---|---|
+| saved | is asked by the shop, and push is on | can get a knock, and is not on their list | "Knock on this phone at closing time." |
+| saved | the same | is an iPhone without Books on its Home Screen | "Put Books on your Home Screen first. Then it can knock." |
+| saved | the same | is on their list, its browser gets no knock, or it is a computer (no touch) | nothing |
+| saved | gets no knock by "Who is asked, and how", or push is off | – | nothing |
+| any other | – | – | nothing |
+
+The account shows the list of the person, and under it the button by the same rows, without a day. A person whom no shop asks sees no button there, and their phones, if any, with "Try it now" and "Remove". Without a phone too, the part is not there.
+
+**Adding a phone always ends with an address that works for this person.** The browser gives back the address that it held, gets a fresh one with the key of the server, and sends both and that key. The server takes the old one off the list of whoever had it, and refuses a key that is not its key of now. Price: a new address also after an answer of the server that got lost.
+
+**The page asks for the newest values after every press that adds or removes a phone**, and when it opens, as after Back. The marks come with the other newest values of Today. So a phone that was just added is not offered again after an Undo and the next save. Price: one more request for each press.
+
+**A phone knocks only for the person who is signed in on it. Sign out leaves with the tap.** The request is sent in the same moment as the tap, and the server takes the phone that it names off the list of that person before it signs them out. `signOut.test` walks each row.
+
+| The phone | The request names | After the tap |
+|---|---|---|
+| holds an address that this tab saw, by its first page, by adding, or when it was looked at again | that address | the browser gives it back, and nobody waits for it |
+| has no internet or does not answer | that address | the next page that opens gives it back |
+| holds none, or one that this tab did not see | nothing | the browser gives back what it holds, and its service then says that it is gone |
+
+Decided: nothing is awaited before the request. Reason: the page can be closed right after the tap. Price: an address that the request did not name stays on the list until its service says that it is gone. No browser shows its knock any more.
+
+Decided: until the sign-out is done, the button says "One moment…", no card of the person is written to the phone, and no other page begins to open in this tab. Reason: the server can still show the person in that time, and another visit would cancel the request. Price: links wait, and a page that is loaded again by the browser in that very moment can keep a locked card, which only the same person sees.
+
+**Adding, checking and leaving this phone never run together.** Removing it is one of them. They run one after the other in all tabs, and a check gives an address back only when the server said so for the one that the browser holds at that moment. `thisPhone.test` walks each row of "Two tabs at the same moment", and the page walk now and then opens another tab while a phone is being added.
+
+| First | Meanwhile in another tab | Then |
+|---|---|---|
+| a tab adds the phone | a page opens | the phone stays listed and rings |
+| a page opens | a press adds the phone | the same |
+| a tab adds the phone | Sign out | the browser holds no address |
+| Sign out | the phone is added again | the phone stays listed and rings |
+| a tab removes the phone | a page opens | it is off the list, and the browser holds no address |
+
+Decided: the browser keeps the order with one lock for all tabs (`navigator.locks`), and a browser without it keeps the order in each tab. Reason: each of them reads the address, asks the server and then changes the address. Price: a press waits for the check of another tab, at most 45 seconds when a browser never answers, and two tabs of a browser without locks can still meet. Every iPhone that gets knocks has them.
+
+**A restored server knocks on the restored phones.** `books-keys` takes the lines from the backup, never prints a value, and refuses a line that is no key or address before anything changes. `backup_restore::a_restored_server_has_the_keys_of_its_phones` walks each row of "What a restore takes from the settings of a backup".
+
+| The backup has | The settings after the restore |
+|---|---|
+| APP_KEY, APP_PREVIOUS_KEYS | those of the backup |
+| a WEB_PUSH_PUBLIC_KEY | the three WEB_PUSH_* lines of the backup, and none of the server |
+| no WEB_PUSH_PUBLIC_KEY, or an empty one | the WEB_PUSH_* lines of the server |
+| everything else | that of the server |
+
+Decided: a phone rings only for the keys that it was added with, so new push keys mean that every phone is added again. Price: a phone that was added after the backup is offered the button again when its person opens a page.
+
+**Every page that opens checks whose phone it is.** A session also ends by a password link, by time or by another sign-in. So the first page that a tab shows a person asks the server about the address that this browser holds. When it is on the list of that person, nothing happens. Otherwise it leaves the list of whoever had it, and the browser gives it back. From then on the person before is asked on another phone or by mail.
+
+Decided: the check is at the opening of a page and not at the end of a session. Reason: a session ends in many ways, and every next person opens a page. Price: one request for each tab on a phone that holds an address, and the person before adds the phone again. Until somebody else opens a page, a phone whose session ran out still knocks for the person who was on it.
+
+| The address that the browser holds | The list | The browser |
+|---|---|---|
+| is on the list of the person | stays | keeps it |
+| is on the list of somebody else, is gone, was added with an earlier key, or is not known | leaves every list | gives it back |
+| any, and the page is of somebody who is not signed in any more, or there is no answer | stays | keeps it, and the next page asks again |
+| any of this person, while push is off | stays | keeps it |
+
+**A tap on a knock shows the page that it asks for.** The worker takes an open window of Books, moves it to the address of the knock and brings it to the front. It opens a new window when there is none, or when the browser does not let it move this one. It never asks which page a window shows, because a browser only tells where the window began. Price: the open page is left, and its card is kept as on a reload.
+
+**What a press leads to.** The phone asks first, and then the server adds it. "This phone knocks at closing time." – "This phone does not let Books knock. Allow notifications in its settings." – "This phone was not added. Try again." When the server says why, that sentence stands there.
+
+**My phones.** GET /account gives the list of the person: a name, and a mark (the SHA-256 of the address) by which a browser finds itself. The address and the keys never leave the server. A press on "Try it now" says "It knocks now." when the service of the phone maker took the knock, and "This phone does not answer." for everything else.
+
+**What is checked of an address.** https, port 443, no name and password, and one of fcm.googleapis.com, updates.push.services.mozilla.com, *.push.apple.com and *.notify.windows.com. It is checked when the phone is added and again before each knock, where the check of every outgoing address follows. The keys must be a point on P-256 and 16 bytes.
+
+**What the rows always say.** `assert_the_knocks_fit` in tests/support/phone.rs runs after every minute of the other tests: one message that waits or is sent for each knock and person; nothing waits for a person who is not in the business; no open question for a day that is saved or a rest day; as many sent pushes as the phone got.
 
 **Tests**
 
@@ -1582,11 +1766,12 @@ Decided: a person with two or more businesses opens /today, also when one is onl
 - `already_saved_no_knock`, `saved_between_the_question_and_the_sending`, `we_were_closed_today`, `a_closed_sunday` (January 17): 0.
 - `once_more_at_eight`: January 19, 00:00 UTC: 1 morning message. On January 20: 0.
 - `the_server_was_down`: down from 8 to 11 pm: 0 at 11 pm, 1 at 8 am. Down from 8:25 to 9 pm: 1 at 9 pm.
-- `the_closing_hour_was_changed`: no second knock. `a_shop_that_closes_after_midnight`: a knock at 1:00 on January 19 asks for January 18.
+- `the_closing_hour_was_changed`: no second knock. `a_shop_that_closes_after_midnight`: a knock at 1:00 on January 19 asks for January 18. `a_shop_that_closes_in_the_morning`: closing at 9:00 and no phone: the mail of 8:00 goes, also when the day after is a rest day.
 - `the_hour_changes_in_new_york`: March 14 and November 7, 2027: exactly 1. `one_bad_time_zone_stops_nobody`.
-- `the_phone_does_not_answer`: 410: the phone is off the list and one mail goes. 503: tries after 1, 5 and 30 minutes, then it stops.
+- `the_phone_does_not_answer`: 410: the phone is off the list and one mail goes. 503: tries after 1, 5 and 30 minutes, then one mail goes. `a_try_without_success_ends_in_a_mail_also_late`: down from 7:50 to 9:30, then 503 at 9:30, 9:31 and 9:36: the mail goes. `one_phone_never_stops_another`, `the_server_has_new_keys`, `needed_again`, `a_full_list_of_phones_rings`, `a_mail_advises_only_what_the_app_offers`, `two_keys_that_are_no_pair_turn_push_off`.
 - `a_removed_person_gets_nothing`. `the_words_have_no_amount`: no amount and no name of a customer. `another_business_sees_nothing`.
-- `the_example_of_rfc_8291_comes_out_the_same`. `other_addresses_are_refused`: 422, 0 rows. `one_phone_two_people`: Jen adds the phone, then the keeper adds the same phone: 1 row, it belongs to the keeper, and the list of Jen is empty. `i_see_only_my_phones`. `without_keys_push_is_off`.
+- `the_example_of_rfc_8291_comes_out_the_same`. `other_addresses_are_refused`: 422, 0 rows. `one_phone_two_people`: Jen adds the phone, then the keeper adds the same phone: 1 row, it belongs to the keeper, and the list of Jen is empty. `i_see_only_my_phones`. `without_keys_push_is_off`. `the_eleventh_phone_is_refused`, `a_phone_that_signs_out_leaves_the_list`, `a_page_that_opens_asks_whose_phone_it_is`, `a_phone_knocks_only_for_who_is_signed_in`, `passwords::a_phone_follows_who_is_signed_in`, `the_contact_is_an_address_on_a_public_domain`, `a_contact_that_nobody_reaches_turns_push_off`.
+- `serviceWorker.test`: a tap moves a window that went on to another page. `signOut.test`: the request leaves with the tap, and nothing is kept until it is done. `the_account_offers_the_knock_of_every_business`. `thisPhone.test`: two tabs at the same moment; another person after a password link, after a session that ended and in another tab, and answers that change nothing.
 
 **Done when**
 

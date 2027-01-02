@@ -13,6 +13,7 @@ use super::evening;
 use super::kinds::{Blanks, NeedsBlank};
 use super::shop_save::open_shop;
 use super::start_numbers::Start;
+use crate::knock::close_question;
 use crate::models::Shop;
 
 pub(crate) struct DayRest {
@@ -171,6 +172,7 @@ impl Plan for RestPlan {
         )
         .update()
         .await?;
+        close_question(save, shop_id, day).await?;
         Ok(Written {
             before: Some(json!({ "state": self.state, "version": self.rev, "open_days": self.shop.open_days })),
             records: json!([{ "type": "shop_day", "id": day_id, "version": version, "entries": 0 }]),
@@ -181,7 +183,7 @@ impl Plan for RestPlan {
 
 /// The days from `from` to `to` on which the shop is open and that are neither saved nor a rest day. The first day of a
 /// shop is the one of its first numbers, or its first saved day when that is earlier. Without one nothing is missing.
-pub(super) async fn missing_days(workspace_id: Uuid, shop: &Shop, from: Date, to: Date) -> laravel::Result<Vec<Date>> {
+pub(crate) async fn missing_days(workspace_id: Uuid, shop: &Shop, from: Date, to: Date) -> laravel::Result<Vec<Date>> {
     let start = Start::of(workspace_id, shop.id).await?;
     let (shop_id, open_days, first_day) = (shop.id, &shop.open_days, start.map(|start| start.first_day));
     db::query!(

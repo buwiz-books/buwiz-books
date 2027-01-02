@@ -10,10 +10,14 @@ import { FlashToasts } from '@/layouts/FlashToasts';
 import { watchWhoIsShown } from '@/lib/mayKeep';
 import { initWorkspaceEcho } from '@/lib/realtime';
 import { registerServiceWorker } from '@/lib/serviceWorker';
+import { watchWhoHasThisPhone } from '@/lib/thisPhone';
 
 initWorkspaceEcho();
 registerServiceWorker();
-if (typeof document !== 'undefined') watchWhoIsShown();
+if (typeof document !== 'undefined') {
+    watchWhoIsShown();
+    watchWhoHasThisPhone();
+}
 
 void createInertiaApp({
     layout: () => [FlashToasts, AssistantLayout],

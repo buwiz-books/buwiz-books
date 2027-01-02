@@ -16,6 +16,7 @@ import {
 import { DayCard, SavedAlready } from '@/components/evening/DayCard';
 import { FixCard } from '@/components/evening/FixCard';
 import { emptyFix } from '@/components/evening/fixOf';
+import { KnockChoice, type KnockOffer } from '@/components/evening/KnockChoice';
 import { GoOn, RestCard, RestDay, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
@@ -34,6 +35,7 @@ interface TodayValues {
     people: NamedPerson[];
     /** Nothing while the address does not say which of two shops it is. */
     evening: Evening | null;
+    knock?: KnockOffer | null;
 }
 
 type Ask = (waitMs: number, path?: string) => Promise<PageAnswer<TodayValues>>;
@@ -60,7 +62,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
     const [shown, setShown] = useState<Pick<Evening, 'shop' | 'day'> | null>(given.evening);
     const path = shown ? pathOf(shown.shop, shown.day) : `/today${asked && `?${asked}`}`;
     const { newest, turn, answered, ask } = useNewest<TodayValues>(path, given, isWhole);
-    const { shops, people, evening } = newest;
+    const { shops, people, evening, knock } = newest;
     /**
      * Decided: an answer without an evening for the shown day leaves the card where it is, because its numbers are the
      * person's and the door says what is wrong with the day. The price is a card that can only be left.
@@ -132,6 +134,12 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                     ask={ask}
                 />
             )}
+            <KnockChoice
+                offer={knock}
+                shop={evening?.shop}
+                isSaved={evening?.state === 'saved'}
+                onPressed={() => void ask(PAGE_WAIT_MS)}
+            />
             {canSave && shops.length > 0 && <AddCost {...newest} isAlone={!shownEvening} ask={ask} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&

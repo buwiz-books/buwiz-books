@@ -14,6 +14,7 @@ use crate::accounting::{
     is_valid_timezone, normalize_country, normalize_currency, seed_preset_tax_codes,
 };
 use crate::http::json::{is_inertia, saved, wants_inertia_or_html};
+use crate::knock::forget_messages_to;
 use crate::lock_order::{lock_financial_account_scopes, lock_shops};
 use crate::migration;
 use crate::migration::write_authority::assert_operational_write_allowed;
@@ -1002,6 +1003,7 @@ pub async fn members_destroy(
         WorkspaceApiTokenService::revoke_all_by(ws_id, removed_user_id, actor_user_id).await?;
         WebhookService::pause_all_by(ws_id, removed_user_id, actor_user_id).await?;
         stop_asking_at_closing_time(ws_id, removed_user_id).await?;
+        forget_messages_to(ws_id, removed_user_id).await?;
 
         crate::events::MemberUpdated {
             workspace_id: ws_id,

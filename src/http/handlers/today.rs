@@ -19,7 +19,9 @@ use crate::actions::door::{self, Act, Answer, Answers};
 use crate::actions::evening::{shop_today_and_its_end, takes_day};
 use crate::actions::kinds::{Filled, Kind, name_key};
 use crate::actions::{Action, paper_rules};
+use crate::http::handlers::phones::knock_offer;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::knock::shops_that_ask;
 use crate::models::{PlaceKind, Shop, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
 
@@ -103,7 +105,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let (can_save, can_close) = [Action::CostSave, Action::DayClose]
         .map(|action| action.listed().who.includes(role))
         .into();
-    let ((today, day_ends_in), asked_for, shops, people) =
+    let ((today, day_ends_in), asked_for, shops, people, asks_me) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
             // Before the evening, so that a day that ends meanwhile is asked for again at once.
@@ -115,16 +117,20 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             } else {
                 Vec::new()
             };
-            Ok((day, asked_for, offered_shops(ws_id).await?, people))
+            let asks_me = shops_that_ask(ws_id, user_id).await?;
+            let asks_me = asks_me.into_iter().map(|shop| shop.id).collect();
+            Ok((day, asked_for, offered_shops(ws_id).await?, people, asks_me))
         })
         .await?;
     let evening = match asked_for {
         Some(asked_for) => Some(evening(&current, asked_for).await?),
         None => None,
     };
+    let knock = knock_offer(user_id, asks_me).await?;
     if request.wants_json() {
         return Ok(Json(json!({
             "today": today, "day_ends_in": day_ends_in, "shops": shops, "people": people, "evening": evening,
+            "knock": knock,
         }))
         .into_response());
     }
@@ -142,6 +148,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
                 shops => shops,
                 people => people,
                 evening => evening,
+                knock => knock,
             },
         )
         .with_view_data("page_language", lang::locale())
