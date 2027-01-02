@@ -14,6 +14,7 @@ import {
     type OfferedShop,
 } from '@/components/evening/Boxes';
 import { DayCard, SavedAlready } from '@/components/evening/DayCard';
+import { KnockChoice, type KnockOffer } from '@/components/evening/KnockChoice';
 import { GoOn, RestCard, RestDay, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
@@ -40,6 +41,7 @@ export interface TodayShowProps extends TodayValues {
     canSave: boolean;
     canClose: boolean;
     canSetUpShops: boolean;
+    knock?: KnockOffer | null;
 }
 
 /**
@@ -51,7 +53,7 @@ function isWhole({ today, shops, people, evening }: Partial<TodayValues>): boole
     return typeof today === 'string' && Array.isArray(shops) && Array.isArray(people) && isDayKnown;
 }
 
-export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }: TodayShowProps) {
+export default function TodayShow({ canSave, canClose, canSetUpShops, knock, ...given }: TodayShowProps) {
     const { url, props } = usePage<SharedProps>();
     const asked = url.split('#')[0].split('?')[1] ?? '';
     /** The shop and the day on the card of the evening, which every request of the page names. */
@@ -127,6 +129,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                     ask={ask}
                 />
             )}
+            <KnockChoice offer={knock} shop={evening?.shop} isSaved={evening?.state === 'saved'} />
             {canSave && shops.length > 0 && <AddCost {...newest} isAlone={!shownEvening} ask={ask} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&

@@ -95,13 +95,17 @@
 //! these take the row of the shop there in the same way, then the level-2 tokens of the places that they name, then the level-5 workspace mutex,
 //! because they can make accounts and read what a person owes in every shop, and then the level-9 token, because they
 //! can make people. A fix also takes the tokens of the places that the saved day names, and then the entries that it
-//! takes back. A rest day takes the row of the shop there too, and nothing after it. A shop takes the token `shops` of the workspace there, then its own row when it is changed, then
+//! takes back. A rest day takes the row of the shop there too. A closing and a rest day take
+//! the row of the question of their day as their last one. A shop takes the token `shops` of the workspace there, then its own row when it is changed, then
 //! the level-2 tokens of all places of the workspace, then the level-5 workspace mutex, because it can make accounts,
 //! and then the row of its income account `FOR SHARE`, so that the account stays active until the save ends. It uses a
 //! place only while it holds its token: when a place that it would use was made before it got the workspace row, it
 //! gives the level-2 tokens and that row back and takes them again once, with the new place, and is refused when that
 //! happens a second time. The removal of a member takes the `shops` token and then the rows of the shops that ask this
-//! person, after the member row. No other writer takes the row of a shop or the `shops` token. An Undo takes the
+//! person, after the member row, and then the messages that wait for them. No other writer takes the `shops` token. The knock
+//! takes the row of a shop `FOR SHARE`, so that a save of the day and a removal are over or wait, then the question of the
+//! day and its message. The sending of a message takes only its row, and after the sending the rows of the phones in the
+//! order in which they were added, and then the message again. Nothing is sent while a row is locked. An Undo takes the
 //! action-key token of its receipt, whose ID is its repeat key. An Undo of a cost takes then the row of the shop day,
 //! as above, the row of the cost that the receipt saved `FOR NO KEY UPDATE`, and then the level-5 workspace row `FOR
 //! SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes the token of its

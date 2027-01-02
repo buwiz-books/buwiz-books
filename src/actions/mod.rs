@@ -8,7 +8,7 @@ mod cost_save;
 mod cost_words;
 mod day_close;
 mod day_fix;
-mod day_rest;
+pub(crate) mod day_rest;
 pub mod day_show;
 pub mod day_sum;
 pub(crate) mod door;

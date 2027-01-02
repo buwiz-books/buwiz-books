@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Share } from 'lucide-react';
+import { isApplePhone } from '@/lib/knock';
 import { useTexts } from '@/lib/texts';
 
 type Phone = 'installed' | 'iphone' | 'other';
@@ -9,11 +10,7 @@ function detectPhone(): Phone {
         window.matchMedia('(display-mode: standalone)').matches ||
         ('standalone' in navigator && navigator.standalone === true);
     if (isInstalled) return 'installed';
-    // An iPad says that it is a Mac.
-    const isApple =
-        /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-        (navigator.userAgent.includes('Macintosh') && navigator.maxTouchPoints > 1);
-    return isApple ? 'iphone' : 'other';
+    return isApplePhone() ? 'iphone' : 'other';
 }
 
 export function AddToHomeScreen() {

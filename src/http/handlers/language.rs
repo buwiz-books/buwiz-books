@@ -7,8 +7,10 @@ use laravel::validation::{ValidRequest, Validate};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::phones::phones_of;
 use crate::http::json::{is_inertia, saved};
 use crate::models::User;
+use crate::push;
 
 #[derive(Deserialize, Validate)]
 #[validate(authenticated)]
@@ -18,11 +20,15 @@ pub struct LanguageInput {
     pub back: Option<String>,
 }
 
-pub async fn show(inertia: Inertia) -> Page {
+pub async fn show(Authenticated(user): Authenticated<User>, inertia: Inertia) -> laravel::Result<Page> {
+    let phones = phones_of(user.id as i64).await?;
     // Only a page in the simple frame has its texts in the language of the person.
-    inertia
-        .render("Account/Show", props! {})
-        .with_view_data("page_language", lang::locale())
+    Ok(inertia
+        .render(
+            "Account/Show",
+            props! { phones => phones, pushKey => push::public_key() },
+        )
+        .with_view_data("page_language", lang::locale()))
 }
 
 pub async fn update(

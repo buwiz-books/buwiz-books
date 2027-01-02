@@ -10,6 +10,8 @@ use app::jobs::{
     queue_waiting_deliveries_task, recover_completed_extraction_bridges, recover_stale_assistant_runs_task,
     sweep_stale_apply_proposals,
 };
+use app::knock::ask_for_the_day;
+use app::knock::send::send_messages;
 use app::mail::WorkspaceInvitationMailable;
 use app::models::{EmailOtpCode, User, WorkspaceRole};
 use app::proposals::{
@@ -608,6 +610,8 @@ async fn run_the_scheduled_tasks(books: &mut Books<'_>) -> laravel::Result<()> {
     sweep_expired_threads_task().await?;
     assert_eq!(books.count("assistant_threads").await?, 0);
 
+    ask_for_the_day().await?;
+    send_messages().await?;
     queue_waiting_deliveries_task().await?;
     assert_eq!(books.count("jobs WHERE queue = 'webhooks'").await?, 1);
     assert_eq!(recover_completed_extraction_bridges().await?, 1);

@@ -19,6 +19,7 @@ use crate::actions::door::{self, Act, Answer, Answers};
 use crate::actions::evening::{shop_today_and_its_end, takes_day};
 use crate::actions::kinds::{Filled, Kind, name_key};
 use crate::actions::{Action, paper_rules};
+use crate::http::handlers::phones::knock_offer;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::models::{PlaceKind, Shop, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
@@ -100,7 +101,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let current = current_workspace(&request)?;
     let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
-    let ((today, day_ends_in), asked_for, shops, people) =
+    let ((today, day_ends_in), asked_for, shops, people, asks_me) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
             let asked_for = evening_of_the_address(ws_id, &timezone, &open_shops, &asked).await?;
@@ -109,6 +110,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
                 asked_for,
                 offered_shops(ws_id).await?,
                 offered_people(ws_id, &timezone).await?,
+                shops_that_ask(&open_shops, user_id),
             ))
         })
         .await?;
@@ -122,6 +124,10 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
         }))
         .into_response());
     }
+    let knock = match Action::DayClose.listed().who.includes(role) {
+        true => knock_offer(user_id, asks_me).await?,
+        false => None,
+    };
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
         .render(
@@ -136,6 +142,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
                 shops => shops,
                 people => people,
                 evening => evening,
+                knock => knock,
             },
         )
         .with_view_data("page_language", lang::locale())
@@ -174,6 +181,11 @@ pub(super) async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>>
         .filter(Shop::closed_on.is_null())
         .get()
         .await
+}
+
+fn shops_that_ask(shops: &[Shop], user_id: i64) -> Vec<Uuid> {
+    let asking = shops.iter().filter(|shop| shop.asks_user_id == Some(user_id));
+    asking.map(|shop| shop.id).collect()
 }
 
 /// An evening that the door can show.

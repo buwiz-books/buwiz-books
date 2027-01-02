@@ -11,8 +11,8 @@ use crate::http::handlers::{
     manifest, migration_bank_staging, migration_batches, migration_cutover, migration_imports,
     migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
     migration_reference_data, migration_remediation, migration_verification, password_confirmations, password_links,
-    passwords, periods, proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports,
-    rule_feedback, shops, statement_extractions, statement_proof_pages, today, transactions, two_factor,
+    passwords, periods, phones, proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference,
+    reports, rule_feedback, shops, statement_extractions, statement_proof_pages, today, transactions, two_factor,
     two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
@@ -128,6 +128,15 @@ pub fn routes(route: &mut Router) {
                 );
             route.get("/account", language::show);
             route.patch("/account/language", language::update);
+            route
+                .prefix("/account/phones")
+                .middleware(require_person_of_page)
+                .middleware(Throttle::per_minute(20).bucket("phones"))
+                .group(|route| {
+                    route.post("/", phones::store);
+                    route.delete("/{id}", phones::destroy);
+                    route.post("/{id}/try", phones::knock);
+                });
             // Without a confirmed address, whoever signed up with it could lock its owner out.
             route
                 .prefix("/account/two-factor")

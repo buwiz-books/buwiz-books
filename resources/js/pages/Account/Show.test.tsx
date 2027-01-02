@@ -12,8 +12,18 @@ vi.mock('@inertiajs/react', () => ({ Head: 'div', Link: 'a', router: {}, usePage
 vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => device.isTouch }));
 
 it('has the part for the phone only on a phone or tablet', () => {
-    expect(renderToStaticMarkup(<Show />)).toContain('This phone');
+    expect(renderToStaticMarkup(<Show phones={[]} pushKey={null} />)).toContain('This phone');
     device.isTouch = false;
-    expect(renderToStaticMarkup(<Show />)).not.toContain('This phone');
-    expect(renderToStaticMarkup(<Show />)).toContain('id="language"');
+    expect(renderToStaticMarkup(<Show phones={[]} pushKey={null} />)).not.toContain('This phone');
+    expect(renderToStaticMarkup(<Show phones={[]} pushKey={null} />)).toContain('id="language"');
+});
+
+it('has the part for knocks only when this server knocks, or a phone is on the list', () => {
+    const phone = { id: 'phone-1', name: 'Android', mark: 'a' };
+    const show = (phones: (typeof phone)[], pushKey: string | null) =>
+        renderToStaticMarkup(<Show phones={phones} pushKey={pushKey} />);
+    expect(show([], null)).not.toContain('My phones');
+    expect(show([], 'key')).toContain('My phones');
+    // Push was turned off, and the phone can still be removed.
+    expect(show([phone], null)).toContain('Remove: Android');
 });

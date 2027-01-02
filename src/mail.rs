@@ -1,5 +1,7 @@
+use laravel::lang;
 use laravel::mail::{Mailable, Message};
 
+use crate::knock::Knock;
 use crate::models::EmailOtpCode;
 
 #[derive(Debug, Clone)]
@@ -123,5 +125,24 @@ impl Mailable for WorkspaceInvitationMailable {
                 self.workspace_name, self.role, self.accept_url
             ))
             .tag("category", "workspace_invitation"))
+    }
+}
+
+/// Asks a person who has no phone that answers how the day of their shop was.
+#[derive(Debug, Clone)]
+pub struct KnockMailable {
+    pub shop_name: String,
+    pub knock: Knock,
+    pub url: String,
+}
+
+impl Mailable for KnockMailable {
+    fn build(&self) -> laravel::Result<Message> {
+        let words = self.knock.words();
+        let help = lang::get!("Add your phone in your account, and it knocks instead.");
+        Ok(Message::new()
+            .subject(format!("{}: {words}", self.shop_name))
+            .text(format!("{words}\n\n{}\n\n{help}", self.url))
+            .tag("category", "knock"))
     }
 }

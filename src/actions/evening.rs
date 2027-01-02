@@ -54,11 +54,15 @@ pub(super) async fn hold_shop(workspace_id: Uuid, shop_id: Uuid) -> laravel::Res
 /// Decided: every card of a shop takes "today" from here, so that a cost, the first numbers and the closing agree on it
 /// after midnight. The price is that the calendar is a day ahead until the day of the shop ends.
 pub(super) fn shop_today(timezone: &str, shop: &Shop) -> Date {
-    let now = laravel::now().timestamp();
+    shop_day_at(laravel::now().timestamp(), timezone, shop.day_ends_at)
+}
+
+/// The day that `shop_today` is at this moment.
+pub(crate) fn shop_day_at(now: Timestamp, timezone: &str, day_ends_at: Time) -> Date {
     let calendar_day = date_in_timezone(now, timezone);
     // The same time zone as for the calendar day: UTC when the one of the business is unknown.
     let local = now.in_tz(timezone.trim()).or_else(|_| now.in_tz("UTC"));
-    if local.is_ok_and(|local| local.time() < shop.day_ends_at) {
+    if local.is_ok_and(|local| local.time() < day_ends_at) {
         calendar_day.yesterday().unwrap_or(calendar_day)
     } else {
         calendar_day

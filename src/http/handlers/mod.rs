@@ -44,6 +44,7 @@ pub mod password_confirmations;
 pub mod password_links;
 pub mod passwords;
 pub mod periods;
+pub mod phones;
 pub mod proposals;
 pub mod reconciliation_cancellations;
 pub mod reconciliations;

@@ -9,6 +9,8 @@ import { CARINDERIA, PAGE, READY, SOFTWARE, type Mounted } from './testEvening';
 
 const page = vi.hoisted(() => ({
     url: '',
+    /** How often the person wanted knocks on this phone. */
+    knocks: 0,
     visit: (() => {}) as (url: string, options: VisitOptions) => void,
 }));
 
@@ -27,6 +29,10 @@ vi.mock('@inertiajs/react', () => ({
             workspace: { slug: 'carinderia', functional_currency: 'PHP', timezone: 'Asia/Manila' },
         },
     }),
+}));
+vi.mock('@/lib/knock', () => ({
+    lookAtThisPhone: () => Promise.resolve({ kind: 'can', mark: null }),
+    addThisPhone: () => Promise.resolve({ kind: page.knocks++ % 3 === 0 ? 'failed' : 'added', mark: 'this phone' }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
@@ -293,6 +299,9 @@ const textsIn = (value: unknown): string[] =>
           ? Object.values(value).flatMap(textsIn)
           : [];
 
+const KNOCK = 'Knock on this phone at closing time.';
+const OFFER = { key: 'key', shops: ['shop-1'], marks: [] };
+
 /** One person with one phone, two tabs, and everything that can happen around them. */
 class Walk {
     readonly trace: string[] = [];
@@ -300,6 +309,10 @@ class Walk {
     private readonly world: World;
     /** Whether somebody is changing a day just when it is read. It has numbers of its own, so the steps stay the same. */
     private readonly changing: ReturnType<typeof randomOf>;
+    /** Whether the person presses "Knock on this phone". It has numbers of its own too. */
+    private readonly knocking: ReturnType<typeof randomOf>;
+    /** The evening by the newest answer of the page. */
+    private evenings: Evening | null = null;
     private tabs = [new Map<string, string>(), new Map<string, string>()];
     private phone = new Map<string, string>();
     private listeners = new Map<string, Set<() => void>>();
@@ -363,6 +376,7 @@ class Walk {
     ) {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
+        this.knocking = randomOf(seed + 0.5e9);
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -455,6 +469,7 @@ class Walk {
         );
         this.waiting = isLockedElsewhere ? (this.keptHere('day.close')?.key ?? '') : '';
         this.newestPage = -1;
+        this.evenings = evening;
         // A kept card looks again for its own day, before the page says which day is shown.
         const ofAddress = `:shop-1${asked ? `@${asked}` : ''}:card-`;
         const lockedHere = [...this.phone].flatMap(([key, card]) =>
@@ -467,7 +482,7 @@ class Walk {
         const pins = [...lockedHere, ...keptDays];
         for (const { day } of pins) this.shownDays.add(day as string);
         this.mounted = mount(
-            <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} />,
+            <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} knock={OFFER} />,
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         await this.settle();
@@ -626,6 +641,7 @@ class Walk {
             request.isLate = order < this.newestPage;
             this.newestPage = Math.max(order, this.newestPage);
             const { evening } = request.said as { evening: Evening | null };
+            if (!request.isLate) this.evenings = evening;
             this.todays.add((request.said as { today: string }).today);
             if (evening)
                 this.tell(evening.day, { order, state: evening.state, receipt: evening.receipt_id, isSure: true });
@@ -732,7 +748,9 @@ class Walk {
             return typeof node === 'string' ? node : '';
         };
         const isFree = (props: Record<string, unknown>) => 'onClick' in props && !props['aria-disabled'];
-        const labels = this.tags(isFree).map(({ children }) => wordsOf(children).trim());
+        const labels = this.tags(isFree)
+            .map(({ children }) => wordsOf(children).trim())
+            .filter((label) => label !== KNOCK);
         // The saved cost holds its Undo back in a fieldset while the next card is on its way.
         const isHeldBack = this.tags(({ disabled, children }) => disabled === true && Boolean(children)).length > 0;
         return labels.filter((label) => label !== 'Undo' || !isHeldBack);
@@ -1015,6 +1033,14 @@ class Walk {
         this.isPressing = isPress;
         await go();
         await this.settle();
+        if (this.mounted.text().includes(KNOCK) && this.knocking.chance(0.2)) {
+            this.trace.push(`  "${KNOCK}"`);
+            this.typing = null;
+            const before = this.order;
+            this.mounted.click(KNOCK);
+            await this.settle();
+            if (this.order !== before) this.broken.push('I14: the knock asked the page or the door');
+        }
         this.isPressing = false;
         this.check(isPress);
         if (this.pending.length === 0) this.isFocusOwed = false;
@@ -1096,6 +1122,12 @@ class Walk {
         if (this.focused.length > 0 && !isPress && !this.isFocusOwed) fail(`I6: the focus went to ${this.focused[0]}`);
 
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
+        // The knock is offered beside a saved evening, and its answer stays there.
+        const isOffered = [KNOCK, 'This phone knocks at closing time.'].some((words) =>
+            this.mounted.text().includes(words),
+        );
+        if (isOffered !== (this.evenings?.state === 'saved'))
+            fail(`I14: the knock is ${isOffered ? '' : 'not '}there, and the page says ${this.evenings?.state}`);
         if (this.typing) {
             const { id, value } = this.typing;
             const field = this.inputs().find((props) => props.id === id);

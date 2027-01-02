@@ -256,5 +256,22 @@
     "The answer of this receipt is gone": "Wala na ang sagot ng resibong ito",
     "A newer answer took the place of this one.": "May mas bagong sagot na pumalit dito.",
     "1 question for you": "1 tanong para sa iyo",
-    ":count questions for you": ":count tanong para sa iyo"
+    ":count questions for you": ":count tanong para sa iyo",
+    "How was the day?": "Kumusta ang araw?",
+    "Yesterday: closed, or shall we type the total?": "Kahapon: sarado, o ita-type natin ang total?",
+    "Add your phone in your account, and it knocks instead.": "Idagdag ang phone mo sa account mo, at ito na ang kakatok.",
+    "This phone knocks at closing time.": "Kakatok ang phone na ito sa oras ng pagsasara.",
+    "This server does not knock on phones.": "Hindi kumakatok sa phone ang server na ito.",
+    "This phone can not get a knock.": "Hindi makakatanggap ng katok ang phone na ito.",
+    "Knock on this phone at closing time.": "Kumatok sa phone na ito sa oras ng pagsasara.",
+    "Put Books on your Home Screen first. Then it can knock.": "Ilagay muna ang Books sa Home Screen mo. Saka ito makakakatok.",
+    "This phone does not let Books knock. Allow notifications in its settings.": "Hindi pinapayagan ng phone na ito na kumatok ang Books. Payagan ang notifications sa settings nito.",
+    "This phone was not added. Try again.": "Hindi naidagdag ang phone na ito. Subukan ulit.",
+    "My phones": "Mga phone ko",
+    "No phone yet.": "Wala pang phone.",
+    "Try it now": "Subukan ngayon",
+    "Remove": "Alisin",
+    "It knocks now.": "Kumakatok na ito ngayon.",
+    "This phone does not answer.": "Hindi sumasagot ang phone na ito.",
+    "This phone was not removed. Try again.": "Hindi naalis ang phone na ito. Subukan ulit."
 }

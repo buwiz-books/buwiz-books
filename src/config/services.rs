@@ -1,5 +1,8 @@
+use std::fmt;
 use std::str::FromStr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::config::Section;
 use laravel::numeric::Decimal;
 
@@ -76,4 +79,71 @@ pub struct SignUp {
 pub struct QuickbooksMigration {
     #[env("BOOKS_QUICKBOOKS_MIGRATION", default = false)]
     pub enabled: bool,
+}
+
+/// A key of this server for knocks on phones, as `push:keys` prints it: `SIZE` bytes in base64url.
+#[derive(Clone)]
+pub struct PushKey<const SIZE: usize>(pub [u8; SIZE]);
+
+impl<const SIZE: usize> FromStr for PushKey<SIZE> {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let bytes = URL_SAFE_NO_PAD.decode(text).ok();
+        bytes
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or("it must be a key that push:keys printed")
+    }
+}
+
+impl<const SIZE: usize> fmt::Debug for PushKey<SIZE> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("PushKey(hidden)")
+    }
+}
+
+/// Where the makers of phones can reach the people who run this server.
+#[derive(Debug, Clone)]
+pub struct PushContact(pub String);
+
+impl FromStr for PushContact {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.starts_with("mailto:") || text.starts_with("https://") {
+            Ok(Self(text.into()))
+        } else {
+            Err("it must start with mailto: or https://")
+        }
+    }
+}
+
+#[derive(Debug, Clone, Section)]
+pub struct WebPush {
+    #[env("WEB_PUSH_PUBLIC_KEY")]
+    public_key: Option<PushKey<65>>,
+    #[env("WEB_PUSH_PRIVATE_KEY")]
+    private_key: Option<PushKey<32>>,
+    #[env("WEB_PUSH_CONTACT")]
+    contact: Option<PushContact>,
+}
+
+/// What a knock is signed with.
+#[derive(Debug, Clone, Copy)]
+pub struct PushServer<'a> {
+    pub public_key: &'a [u8],
+    pub private_key: &'a [u8],
+    pub contact: &'a str,
+}
+
+impl WebPush {
+    /// Nothing while one of the three values is empty: then push is off.
+    pub fn server(&self) -> Option<PushServer<'_>> {
+        Some(PushServer {
+            public_key: &self.public_key.as_ref()?.0,
+            private_key: &self.private_key.as_ref()?.0,
+            contact: &self.contact.as_ref()?.0,
+        })
+    }
 }

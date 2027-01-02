@@ -25,3 +25,28 @@ self.addEventListener('fetch', (event) => {
     if (event.request.mode !== 'navigate') return;
     event.respondWith(fetch(event.request).catch(() => caches.match(OFFLINE_PAGE)));
 });
+
+// A phone takes the right to knock back when a knock shows nothing, so every one shows something.
+self.addEventListener('push', (event) => {
+    const { title = 'Books', body = '', url = '/today', tag = url } = event.data?.json() ?? {};
+    event.waitUntil(
+        self.registration.showNotification(title, {
+            body,
+            icon: '/icons/icon-192.png',
+            // The same knock twice is one on the phone.
+            tag,
+            data: { url },
+        }),
+    );
+});
+
+self.addEventListener('notificationclick', (event) => {
+    event.notification.close();
+    const url = new URL(event.notification.data.url, self.location.origin).href;
+    event.waitUntil(
+        self.clients.matchAll({ type: 'window' }).then((pages) => {
+            const page = pages.find((one) => one.url === url);
+            return page ? page.focus() : self.clients.openWindow(url);
+        }),
+    );
+});

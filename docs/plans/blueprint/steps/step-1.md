@@ -1118,6 +1118,7 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
 | 12 | The sentence on a card is the one of the newest answer for that card |
 | 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
+| 14 | The knock of 14 is offered exactly while the newest answer of the page says that the shown day is saved. A press on it asks neither the page nor the door |
 
 **Tests**
 
@@ -1467,6 +1468,79 @@ Decided: a person with two or more businesses opens /today, also when one is onl
 - Keys: the question has day.close:{shop}:{day}. The messages have the same with :evening or :morning.
 
 **Routes.** POST /account/phones. DELETE /account/phones/{id}. POST /account/phones/{id}/try.
+
+**When a shop asks.** `due_knock` is one pure function of the shop and the moment. `knock::every_moment_of_the_table` walks each row, and the first row that fits counts. A day is missing when `missing_days` says so: the shop is open on that weekday, its first day has come, and nobody saved the day or wrote that it was closed.
+
+| The moment, by the clock of the shop | The day is missing | It asks |
+|---|---|---|
+| From closing time until 2 hours later. A shop that closes at or before `day_ends_at` closes after midnight, on the next date | the day of the shop that closes then | "How was the day?" for that day |
+| From 8:00 until 10:00 | the day before | "Yesterday: closed, or shall we type the total?" for the day before |
+| One of these moments | no | nothing |
+| Any other | – | nothing |
+| The time zone is not known | – | nothing |
+
+The day of the shop comes from `shop_day_at`, which is the day of every card too. An hour that the clock leaves out counts as the one after it, and an hour that comes twice counts the first time.
+
+Decided: a knock is of use for two hours. Reason: a server that was down for half an hour still asks, and one that was down all evening does not ring at night. Price: after a longer stop only the morning asks.
+
+Decided: a shop that closes in the morning asks about today before it asks about yesterday, when both have their moment. Reason: one knock at a time. Price: the morning knock of such a shop comes only before its closing time.
+
+Decided: a shop without first numbers and without a saved day does not ask. Reason: nobody knows yet on which day it starts. Price: the first evening is without a knock.
+
+**Who is asked, and how.** The same rule counts when the app asks and when it sends. Every other row is silent.
+
+| The shop | The person that it names | They have | It goes by |
+|---|---|---|---|
+| open, in a real business | may close a day | a phone that is on the list, and push is on | push, to every phone on the list |
+| open, in a real business | may close a day | no phone on the list, or push is off | mail |
+| open, in a real business | may not close a day, or is not in the business | – | nothing |
+| names nobody, is closed for good, or is in a practice business | – | – | nothing |
+
+Decided: a person without a phone gets a mail. Reason: who is named under "Who closes?" is the one who wants to be asked. Price: one or two mails for a day that nobody closes, until a phone is added or nobody is named.
+
+Decided: one person gets one message for each knock, by the way that they have at that moment. Another person who is named later gets one of their own. Reason: the key is the question, the knock and the person. Price: a phone that is added a minute later rings on the next day.
+
+**What the question of a day does.** Its key is `day.close:{shop}:{day}`.
+
+| The row is | The shop asks for the day | `day.close` or `day.rest` is done | The save is taken back |
+|---|---|---|---|
+| not there | open | not there | not there |
+| open | stays open, for the person who is named now | done, with the receipt | – |
+| done | open | stays as it is | stays done until the shop asks again |
+
+**What the sender does.** `knock::saved_between_the_question_and_the_sending`, `knock::a_worker_that_stopped_leaves_its_message` and `knock::two_phones_of_one_person` walk these rows. Only a message that waits and whose time has come is taken.
+
+| What it finds or hears | The message becomes | And |
+|---|---|---|
+| The day is saved or a rest day, the shop is closed or asks somebody else, the person may not close any more, or the two hours are over | not needed | nothing goes out |
+| 4 tries were begun, and the last one has no end | failed | – |
+| One phone took the knock, or the mail was taken | sent | the phone keeps when |
+| No phone is left: each one answers 404 or 410, or push is off by now | failed | each such phone goes off the list, and one mail is left |
+| No phone took it, and one of them may still live: any other answer, or none | waits for 1, 5 and 30 minutes, and is failed after the 4th try | a phone that answers 404 or 410 goes off the list |
+
+A person who is removed: each waiting message becomes not needed in the same save.
+
+Decided: a try is counted and saved before anything is sent, and the end of it after that. Reason: no push and no mail happens inside a transaction, and a worker that stops loses nothing. Price: **when the server stops between sending and writing "sent", the same knock goes out twice.** Both have the same tag, so the phone shows them as one. A mail would come twice.
+
+Decided: a try ends after 40 seconds, and the next one begins after a minute at the earliest. Reason: two workers never send the same message at the same time. Price: a very slow service counts as no answer.
+
+**When the page offers the knock.** `KnockChoice.test` walks each row. Nothing remembers a "no".
+
+| The shown day | The person | This phone | The page shows |
+|---|---|---|---|
+| saved | is asked by the shop, and push is on | can get a knock, and is not on their list | "Knock on this phone at closing time." |
+| saved | the same | is an iPhone without Books on its Home Screen | "Put Books on your Home Screen first. Then it can knock." |
+| saved | the same | is on their list, its browser gets no knock, or it is a computer (no touch) | nothing |
+| saved | is not asked by the shop, or push is off | – | nothing |
+| any other | – | – | nothing |
+
+**What a press leads to.** The phone asks first, and then the server adds it. "This phone knocks at closing time." – "This phone does not let Books knock. Allow notifications in its settings." – "This phone was not added. Try again."
+
+**My phones.** GET /account gives the list of the person: a name, and a mark (the SHA-256 of the address) by which a browser finds itself. The address and the keys never leave the server. A press on "Try it now" says "It knocks now." when the service of the phone maker took the knock, and "This phone does not answer." for everything else.
+
+**What is checked of an address.** https, port 443, no name and password, and one of fcm.googleapis.com, updates.push.services.mozilla.com, *.push.apple.com and *.notify.windows.com. It is checked when the phone is added and again before each knock, where the check of every outgoing address follows. The keys must be a point on P-256 and 16 bytes.
+
+**What always holds.** `assert_the_knocks_fit` in tests/support/phone.rs runs after every minute of the tests: one message for each knock, person and way; a mail beside a push only when no phone answered; nothing waits for a person who is not in the business; no open question for a day that is saved or a rest day; as many sent pushes as the phone got.
 
 **Tests**
 

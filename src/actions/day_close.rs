@@ -31,6 +31,7 @@ use super::undo::with_accounts;
 use crate::accounting::PeriodCloseService;
 use crate::accounting::accounts_service::MappedAccount;
 use crate::accounting::journal::DoorLine;
+use crate::knock::close_question;
 use crate::models::{Account, Shop, ShopDay, ShopPlace};
 
 const BORROWED: MappedAccount = MappedAccount {
@@ -2032,6 +2033,7 @@ impl Plan for DayPlan {
         })];
         records.extend(self.post_debts(save, &debts).await?);
         ask_about(workspace_id, self.unknown_words()).await?;
+        close_question(save, shop_id, self.day).await?;
         Ok(Written {
             before: None,
             records: json!(records),
