@@ -49,9 +49,9 @@ impl Start {
     /// Decided: the receipts are the only place that holds the first day and the lines that are not known yet, so no
     /// table repeats them. The price is that they are read from the blanks of the last receipt.
     pub async fn of(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<Self>> {
-        match last_receipt(workspace_id, shop_id).await? {
-            Some((action, version, blanks)) if action == "start.numbers" => Ok(Some(Self::read(version, blanks)?)),
-            Some(_) | None => Ok(None),
+        match standing(workspace_id, shop_id).await? {
+            Some(LastSave { version, blanks, .. }) => Ok(Some(Self::read(version, blanks)?)),
+            None => Ok(None),
         }
     }
 
@@ -77,15 +77,30 @@ impl Start {
     }
 }
 
-/// The action, the version and the blanks of the last save or Undo of the first numbers of this shop.
-async fn last_receipt(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<(String, i32, Value)>> {
+/// The last save or Undo of the first numbers of a shop.
+#[derive(db::FromRow)]
+pub(crate) struct LastSave {
+    /// The receipt.
+    pub id: Uuid,
+    action: String,
+    version: i32,
+    pub blanks: Value,
+}
+
+/// The save of the first numbers of this shop that stands now.
+pub(crate) async fn standing(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<LastSave>> {
+    let last = last_receipt(workspace_id, shop_id).await?;
+    Ok(last.filter(|last| last.action == "start.numbers"))
+}
+
+async fn last_receipt(workspace_id: Uuid, shop_id: Uuid) -> laravel::Result<Option<LastSave>> {
     db::query!(
-        "SELECT r.action, (saved.record->>'version')::integer, r.blanks
+        "SELECT r.id, r.action, (saved.record->>'version')::integer AS version, r.blanks
          FROM action_receipts r
          CROSS JOIN LATERAL jsonb_array_elements(r.records) saved(record)
          WHERE r.workspace_id = {workspace_id} AND r.action IN ('start.numbers', 'undo')
            AND saved.record->>'type' = 'start' AND saved.record->>'id' = {shop_id}::uuid::text
-         ORDER BY 2 DESC
+         ORDER BY version DESC
          LIMIT 1"
     )
     .select_one_as()
@@ -294,10 +309,8 @@ impl Work for StartNumbers {
             first_day: self.first_day,
             is_written,
             takes_back,
-            next_version: last.as_ref().map_or(1, |(_, version, _)| version + 1),
-            before: last
-                .filter(|(action, ..)| action == "start.numbers")
-                .map(|(_, version, blanks)| json!({ "version": version, "first_day": blanks["first_day"], "blanks": blanks })),
+            next_version: last.as_ref().map_or(1, |last| last.version + 1),
+            standing: last.filter(|last| last.action == "start.numbers"),
             closed_month,
             shop,
             currency,
@@ -559,8 +572,8 @@ pub(crate) struct StartPlan {
     next_version: i32,
     /// The books show these first numbers already, so the save posts nothing.
     is_written: bool,
-    /// The first numbers that this change replaces.
-    before: Option<Value>,
+    /// The save that this change replaces.
+    standing: Option<LastSave>,
     takes_back: Vec<PlannedLine>,
     not_known_yet: Vec<String>,
     places: Vec<(ShopPlace, Decimal)>,
@@ -670,6 +683,7 @@ impl Plan for StartPlan {
             })
             .collect();
         json!({
+            "start_now": self.standing.as_ref().map(|standing| json!({ "receipt": standing.id })),
             "currency": self.currency,
             "first_day": self.first_day,
             "lines": lines,
@@ -718,8 +732,11 @@ impl Plan for StartPlan {
             }],
         )
         .await?;
+        let before = self.standing.map(|LastSave { version, blanks, .. }| {
+            json!({ "version": version, "first_day": blanks["first_day"], "blanks": blanks })
+        });
         Ok(Written {
-            before: self.before,
+            before,
             records: json!([{
                 "type": "start", "id": self.shop.id, "version": self.next_version, "entries": entries.len(),
             }]),

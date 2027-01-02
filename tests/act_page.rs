@@ -25,6 +25,7 @@ mod undo;
 async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
     let ice = jen.ice(shop_id).await?;
+    let start = json!({ "shop": shop_id, "first_day": "2027-01-18" });
     for (role, may_add_a_cost, may_set_up_a_shop) in [
         ("owner", true, true),
         ("admin", true, false),
@@ -42,10 +43,12 @@ async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::
         assert_eq!(today["today"], "2027-01-20");
         let shops = jen.card_page(&user, "shop").await?;
         assert_eq!(shops["canSave"], may_set_up_a_shop, "{role}");
+        assert_eq!(shops["canStart"], may_add_a_cost, "{role}");
 
         // The page says the same as the door.
         for (action, blanks, may) in [
             ("cost.save", &ice, may_add_a_cost),
+            ("start.numbers", &start, may_add_a_cost),
             ("shop.save", &shop("The Carwash"), may_set_up_a_shop),
         ] {
             let look = json!({
@@ -229,7 +232,9 @@ async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Applicatio
     now.assert_status(200);
     assert_eq!(
         now.json(),
-        json!({ "day_ends_in": 12 * 3600, "shops": page["shops"], "people": page["people"] })
+        json!({
+            "day_ends_in": 12 * 3600, "shops": page["shops"], "people": page["people"], "first": page["first"],
+        })
     );
     assert!(now.json()["shops"][0]["updated_at"].is_string());
 

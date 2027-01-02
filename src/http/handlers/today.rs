@@ -48,7 +48,7 @@ struct OfferedPlace {
 
 /// A person whom a card can name.
 #[derive(Serialize)]
-struct OfferedPerson {
+pub(super) struct OfferedPerson {
     id: Uuid,
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -83,7 +83,7 @@ struct Evening {
 }
 
 #[derive(Serialize)]
-struct OfferedShop {
+pub(super) struct OfferedShop {
     id: Uuid,
     name: String,
     /// Its drawer, when that is one of the places.
@@ -144,7 +144,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
 
 /// Decided: only people with the same name come with what tells them apart, because a phone in the shop needs no contact of
 /// the others. The price is one more look at the names here.
-async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<Vec<OfferedPerson>> {
+pub(super) async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<Vec<OfferedPerson>> {
     let people: Vec<(Uuid, String, String, Option<String>, Timestamp)> = db::query!(
         "SELECT id, name, party_type, NULLIF(concat_ws(' · ', NULLIF(email, ''), NULLIF(phone, '')), ''), created_at
          FROM parties
@@ -168,7 +168,7 @@ async fn offered_people(workspace_id: Uuid, timezone: &str) -> laravel::Result<V
     Ok(offered.collect())
 }
 
-async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>> {
+pub(super) async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>> {
     Shop::query()
         .filter(Shop::workspace_id.eq(workspace_id))
         .filter(Shop::closed_on.is_null())
@@ -287,7 +287,7 @@ fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
 /// Decided: a place is offered for a shop only when `cost.save` takes it: it is open, holds the currency of the business,
 /// and is shared or the drawer that this shop has now. The price is that the rule stands here and in the door, so a test
 /// asks the door about every place. The same test asks `day.close` which of them take money.
-async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> {
+pub(super) async fn offered_shops(workspace_id: Uuid) -> laravel::Result<Vec<OfferedShop>> {
     let shops: Vec<(Uuid, String, Option<Uuid>, bool)> = db::query!(
         "SELECT id, name, drawer_place_id, box_place_id IS NOT NULL FROM shops
          WHERE workspace_id = {workspace_id} AND closed_on IS NULL

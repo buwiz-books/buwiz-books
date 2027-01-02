@@ -1,16 +1,19 @@
-//! The page with the card of a shop. It only reads: every change goes through the door.
+//! The page with the card of a shop and the card of its first numbers. It only reads: every change goes through the door.
 
 use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::inertia::{Inertia, props};
 use laravel::lang;
+use laravel::str::Uuid;
 use laravel::time::Timestamp;
+use laravel::time::civil::Date;
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::today::Named;
+use super::today::{Named, OfferedPerson, OfferedShop, offered_people, offered_shops, open_shops};
 use crate::accounting::seconds_until_next_date;
-use crate::actions::Action;
+use crate::actions::evening::shop_today_and_its_end;
+use crate::actions::{Action, start_numbers};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
 use crate::tenancy::with_workspace_context;
 
@@ -31,13 +34,57 @@ struct LoadedShop {
     who_closes: String,
 }
 
-/// The card of a shop. A page that is open already asks for JSON, and gets the shops, the people who can close
-/// them, and when the day of the business ends.
+/// The first numbers of a shop that stand now.
+#[derive(Serialize)]
+struct LoadedStart {
+    shop: Uuid,
+    /// The day that the shop has now, by the clock of the door.
+    shop_today: Date,
+    /// The save that stands. The card compares it with the one that the door shows.
+    receipt: Option<Uuid>,
+    /// The blanks of that save.
+    blanks: Option<Value>,
+}
+
+/// What the cards of the first numbers show and offer.
+#[derive(Serialize)]
+struct FirstNumbers {
+    starts: Vec<LoadedStart>,
+    /// The shops with their places of money, as the page Today has them.
+    shops: Vec<OfferedShop>,
+    people: Vec<OfferedPerson>,
+}
+
+async fn first_numbers(workspace_id: Uuid, timezone: &str) -> laravel::Result<FirstNumbers> {
+    let mut starts = Vec::new();
+    for shop in open_shops(workspace_id).await? {
+        let (shop_today, _) = shop_today_and_its_end(timezone, &shop);
+        let (receipt, blanks) = match start_numbers::standing(workspace_id, shop.id).await? {
+            Some(standing) => (Some(standing.id), Some(standing.blanks)),
+            None => (None, None),
+        };
+        starts.push(LoadedStart {
+            shop: shop.id,
+            shop_today,
+            receipt,
+            blanks,
+        });
+    }
+    Ok(FirstNumbers {
+        starts,
+        shops: offered_shops(workspace_id).await?,
+        people: offered_people(workspace_id, timezone).await?,
+    })
+}
+
+/// The cards of a shop. A page that is open already asks for JSON, and gets the shops, the people who can close
+/// them, the first numbers, and when the day of the business ends.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
     let day_ends_in = seconds_until_next_date(laravel::now().timestamp(), &current.workspace.timezone);
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
-    let (shops, people) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
+    let timezone = current.workspace.timezone.clone();
+    let (shops, people, first) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         // A person who left the business does not close the shop any more, so the blank is empty for them.
         let shops: Vec<LoadedShop> = db::query!(
             "SELECT s.updated_at, s.id::text AS shop, s.name, s.colour, to_char(s.closes_at, 'HH24:MI') AS closes_at, s.open_days,
@@ -62,11 +109,14 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         )
         .select_as()
         .await?;
-        Ok((shops, people))
+        Ok((shops, people, first_numbers(ws_id, &timezone).await?))
     })
     .await?;
     if request.wants_json() {
-        return Ok(Json(json!({ "day_ends_in": day_ends_in, "shops": shops, "people": people })).into_response());
+        return Ok(
+            Json(json!({ "day_ends_in": day_ends_in, "shops": shops, "people": people, "first": first }))
+                .into_response(),
+        );
     }
     let (workspace, realtime) = shared_workspace_props(&current);
     Ok(inertia
@@ -78,6 +128,8 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
                 canSave => Action::ShopSave.listed().who.includes(role),
                 shops => shops,
                 people => people,
+                canStart => Action::StartNumbers.listed().who.includes(role),
+                first => first,
             },
         )
         .with_view_data("page_language", lang::locale())

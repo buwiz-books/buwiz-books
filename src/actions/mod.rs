@@ -16,7 +16,7 @@ pub mod kinds;
 pub mod paper_rules;
 pub mod receipts;
 mod shop_save;
-mod start_numbers;
+pub(crate) mod start_numbers;
 mod undo;
 
 use crate::models::WorkspaceRole;
