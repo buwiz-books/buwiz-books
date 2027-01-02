@@ -1,14 +1,59 @@
 //! The words and signs that change what a number means, in families. A signal never passes silently: a number with one in
 //! its part of the sentence has a form of the tables in docs/plans/blueprint/steps/step-1.md, or it is asked.
+//!
+//! Decided: that every number is on the card once with the value that is written is guaranteed. These lists are best
+//! effort: a word about the meaning that they do not know makes no question, and the person sees each number beside its
+//! blank before Save. The lists grow with the sentences of real evenings.
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
-use super::{is_money_word, number_words};
+use super::forms::common_place;
+use super::{has_a_second_meaning, is_any_month, is_counted, is_money_word, is_with_a_linker, number_words};
 
 /// Words that stand between a signal and its number without a meaning of their own.
 pub(super) fn is_filler(key: &str) -> bool {
     matches!(key, "po" | "na" | "ng" | "nang" | "lang")
+}
+
+/// Whether a word after a number leaves its amount as it is: a small word, a word that begins what the amount is for or
+/// where it was, or a word that our lists know and ask about by themselves.
+///
+/// Decided: every other word at the end of a part makes a question, because it can be a part of the amount with another
+/// spelling, as in "3 tousand". The price is a question for "500 yelo", where the amount comes first.
+pub(super) fn leaves_the_number(key: &str, typed: &str) -> bool {
+    const LINKS: [&str; 12] = [
+        "sa", "galing", "from", "for", "by", "via", "si", "sina", "ni", "nina", "kay", "kina",
+    ];
+    LINKS.contains(&key)
+        || common_place(key).is_some()
+        || is_counted(key)
+        || has_a_second_meaning(key)
+        || is_any_month(key)
+        || matches!(key, "am" | "pm" | "o'clock")
+        || is_a_signal(key, typed)
+}
+
+/// Small words that say nothing about the number before them.
+pub(super) fn is_harmless(key: &str) -> bool {
+    is_filler(key)
+        || matches!(
+            key,
+            "naman" | "daw" | "din" | "rin" | "cash" | "today" | "ngayon" | "kanina" | "kahapon"
+        )
+}
+
+pub(super) fn is_a_signal(key: &str, typed: &str) -> bool {
+    each_word(key).is_some()
+        || changes_the_number(key)
+        || is_other_money(key)
+        || is_other_money_code(typed)
+        || is_about_paying(key)
+        || is_correcting(key)
+        || is_no(key)
+        || is_order(key)
+        || is_doubt(key)
+        || key == "ay"
 }
 
 /// How an amount for each is said, by the side where the amount stands.
@@ -25,15 +70,23 @@ pub(super) enum Each {
 pub(super) fn each_word(key: &str) -> Option<Each> {
     match key {
         "x" | "times" => Some(Each::AmountAfter),
-        "each" | "apiece" => Some(Each::AmountBefore),
+        "each" | "apiece" | "ea" => Some(Each::AmountBefore),
         "per" | "kada" | "bawat" => Some(Each::EitherSide),
         _ => is_tig(key).then_some(Each::AmountAfter),
     }
 }
 
-/// "Tig", "tig-isa", "tiglimandaan" and "tiglilima", and not "tigas".
+/// What follows "tig", "tag" or "tagda" in a word.
+pub(super) fn after_tig(key: &str) -> Option<&str> {
+    ["tig", "tagda", "tag"].iter().find_map(|tig| {
+        let number = key.strip_prefix(tig)?;
+        (*tig != "tagda" || number.is_empty() || number.starts_with('-')).then_some(number)
+    })
+}
+
+/// "Tig", "tig-isa", "tiglimandaan" and "tiglilima", and not "tigas" and "tag-ulan".
 fn is_tig(key: &str) -> bool {
-    let Some(number) = key.strip_prefix("tig") else {
+    let Some(number) = after_tig(key) else {
         return false;
     };
     let once = [1, 2].into_iter().find_map(|length| {
@@ -41,7 +94,8 @@ fn is_tig(key: &str) -> bool {
         rest.starts_with(first).then_some(rest)
     });
     let is_number = |number: &str| number_words(number).is_some();
-    number.is_empty() || number.starts_with('-') || is_number(number) || once.is_some_and(is_number)
+    let has_a_dash = key.starts_with("tig-") || number.strip_prefix('-').is_some_and(is_number);
+    number.is_empty() || has_a_dash || is_number(number) || once.is_some_and(is_number)
 }
 
 pub(super) fn each_sign(sign: char) -> Option<Each> {
@@ -252,8 +306,9 @@ static NAMES_OF_OTHER_MONEY: LazyLock<HashSet<&'static str>> =
     LazyLock::new(|| OTHER_MONEY.iter().flat_map(|(_, names)| *names).copied().collect());
 
 pub(super) fn is_other_money(key: &str) -> bool {
-    let one = key.strip_suffix('s').unwrap_or(key);
-    NAMES_OF_OTHER_MONEY.contains(key) || NAMES_OF_OTHER_MONEY.contains(one)
+    is_with_a_linker(key, |key| {
+        NAMES_OF_OTHER_MONEY.contains(key) || NAMES_OF_OTHER_MONEY.contains(key.strip_suffix('s').unwrap_or(key))
+    })
 }
 
 /// In small letters a code is one only when it touches a number, and then no number is read.
@@ -263,10 +318,18 @@ pub(super) fn is_other_money_code(typed: &str) -> bool {
 
 /// A word that makes another amount of the number: a part of the money, more of it, or less.
 pub(super) fn changes_the_number(key: &str) -> bool {
-    matches!(
-        key,
-        "centavo" | "centavos" | "sentimo" | "sentimos" | "cent" | "cents" | "grand" | "k" | "m" | "minus" | "less"
-    )
+    const PARTS: [&str; 12] = [
+        "centavo", "centavos", "centabo", "centabos", "sentabo", "sentabos", "sentimo", "sentimos", "cent", "cents",
+        "cts", "ctvs",
+    ];
+    is_with_a_linker(key, |key| PARTS.contains(&key)) || makes_it_less(key) || matches!(key, "grand" | "k" | "m")
+}
+
+/// At the start of a clause it is also about the amount before it.
+pub(super) fn makes_it_less(key: &str) -> bool {
+    is_with_a_linker(key, |key| {
+        matches!(key, "minus" | "less" | "bawas" | "tawad" | "discount" | "sukli")
+    })
 }
 
 /// The Tagalog roots about paying and owing.
@@ -366,28 +429,40 @@ pub(super) fn is_about_paying(key: &str) -> bool {
 
 /// A word that takes back what was said. "Ay" and the words for "no" need more than the word.
 pub(super) fn is_correcting(key: &str) -> bool {
-    matches!(
-        key,
-        "mali"
-            | "nagkamali"
-            | "pala"
-            | "mean"
-            | "meant"
-            | "este"
-            | "correction"
-            | "wrong"
-            | "oops"
-            | "scratch"
-            | "undo"
-            | "cancel"
-            | "cancelled"
-            | "canceled"
-            | "kansela"
-            | "instead"
-            | "imbes"
-            | "naging"
-            | "or"
-    )
+    // "Palang" is "pa lang", and not "pala" with a linker.
+    key != "palang"
+        && is_with_a_linker(key, |key| {
+            matches!(
+                key,
+                "mali"
+                    | "nagkamali"
+                    | "pala"
+                    | "mean"
+                    | "meant"
+                    | "este"
+                    | "correction"
+                    | "wrong"
+                    | "oops"
+                    | "scratch"
+                    | "undo"
+                    | "cancel"
+                    | "cancelled"
+                    | "canceled"
+                    | "kansela"
+                    | "instead"
+                    | "imbes"
+                    | "naging"
+                    | "sorry"
+                    | "actually"
+                    | "teka"
+                    | "rather"
+                    | "palitan"
+                    | "delete"
+                    | "burahin"
+                    | "or"
+                    | "o"
+            )
+        })
 }
 
 /// An arrow between two numbers means that the second one takes the place of the first. "->" and "=>" end with their sign.
@@ -495,8 +570,8 @@ pub(super) fn is_order(key: &str) -> bool {
 
 /// A short form with a point that ends no sentence, as in "Mr. Cruz" and "Sto. Niño".
 ///
-/// Decided: the list is closed, and it has only what stands before a name or a number. After each other word a point ends the sentence, because "Nagbayad si Ben. Kaha 3,270" is
-/// two of them.
+/// Decided: the list is closed, and it has only what stands before a name or a number. After each other word a point ends
+/// the sentence, because "Nagbayad si Ben. Kaha 3,270" is two of them.
 pub(super) fn is_short_form(key: &str) -> bool {
     matches!(
         key,

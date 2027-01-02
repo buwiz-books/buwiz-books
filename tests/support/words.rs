@@ -27,9 +27,9 @@ pub fn lists() -> Lists {
     }
 }
 
-const COUNTED: [&str; 16] = [
+const COUNTED: [&str; 25] = [
     "sasakyan", "cars", "washer", "washers", "helper", "helpers", "tao", "orders", "motor", "tray", "sako", "kilo",
-    "dosena", "pcs", "araw", "piraso",
+    "dosena", "pcs", "araw", "piraso", "box", "bag", "pack", "galon", "bote", "lata", "case", "bundle", "sakos",
 ];
 
 fn is_end(piece: &PieceKind) -> bool {
@@ -38,6 +38,14 @@ fn is_end(piece: &PieceKind) -> bool {
 
 fn is_counted(piece: Option<&&PieceKind>) -> bool {
     matches!(piece, Some(PieceKind::Word(word)) if COUNTED.contains(&plainly(word.shown()).as_str()))
+}
+
+/// The number of a line in a list, as in "1. Yelo 90".
+fn is_a_list_number(pieces: &[&PieceKind], at: usize) -> bool {
+    let is_first = at == 0 || *pieces[at - 1] == PieceKind::Mark('\n');
+    let is_short = matches!(pieces[at], PieceKind::Number(number) if matches!(plainly(number.shown()).as_bytes(), [b'1'..=b'9'] | [b'1'..=b'9', b'0'..=b'9']));
+    let has_more = pieces.get(at + 2).is_some_and(|next| **next != PieceKind::Mark('\n'));
+    is_first && is_short && has_more && matches!(pieces.get(at + 1), Some(PieceKind::Mark('.' | ')')))
 }
 
 /// The point after "Mr." ends no clause.
@@ -57,7 +65,8 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
     let pieces = all
         .iter()
         .enumerate()
-        .filter(|(at, _)| !is_after_a_short_form(&all, *at));
+        .filter(|(at, _)| !is_after_a_short_form(&all, *at))
+        .filter(|(at, _)| !is_a_list_number(&all, *at) && (*at == 0 || !is_a_list_number(&all, *at - 1)));
     let pieces: Vec<&PieceKind> = pieces.map(|(_, piece)| *piece).collect();
     let is_plain = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if plainly(number.shown()).chars().all(|sign| sign.is_ascii_digit() || sign == '.'));
     let is_sure = |piece: &PieceKind| matches!(piece, PieceKind::Number(number) if number.reading == Reading::NotMoney(NotMoney::Count));
@@ -86,7 +95,7 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
         }
         let named_amount = matches!(clause, [first, PieceKind::Word(next), ..] if is_plain(first)
             && !is_no_amount(first) && !is_counted(clause.get(1))
-            && !["each", "apiece", "per", "kada", "bawat", "x", "times", "na"].contains(&plainly(next.shown()).as_str()));
+            && !["each", "apiece", "ea", "tag", "tagda", "per", "kada", "bawat", "x", "×", "times", "na"].contains(&plainly(next.shown()).as_str()));
         assert!(!named_amount, "{text:#?}");
     }
     assert!(counts <= 1, "{text:#?}");
@@ -99,13 +108,17 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
                 enero|pebrero|marso|abril|hunyo|hulyo|agosto|setyembre|septyembre|oktubre|nobyembre|disyembre|\
                 ene|peb|abr|hun|hul|okt|nob";
     let any = format!("{sure}|jan|mar|april|may|mayo|june|jun|ago|set|dis");
-    let (day, year) = (r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?", r"(?P<year>(?: ,)? 20[23]\d)");
+    let (day, year) = (
+        r"(?:ika-?)?\d{1,2}(?:st|nd|rd|th)?(?:-\d{1,2})?",
+        r"(?P<year>(?: ,)? 20[23]\d)",
+    );
     // "n" is a number that is no date, and "₱n" one that has its money mark in itself.
-    let mark = r"(?: (?:₱|p|php|piso|pesos?)(?: \.)?)";
+    let mark = r"(?: (?:₱|p|php|[a-z]*(?:pesos?|pisos?|pisong))(?: \.)?)";
     let amount = format!("(?:{mark}+ ₱?n{mark}*| ₱n{mark}*| n{mark}+)?");
     let lead = "(?P<lead>(?:noong|on|petsa|date|today is|ngayon ay) )?";
+    let range = format!("(?: (?:to|hanggang) {day})?");
     Regex::new(&format!(
-        r"^{lead}(?:(?:(?:{sure})(?: \.)? {day}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})(?: \.)? {day}|(?:ika )?{day}(?: ng)? (?:{any})(?: \.)?){year}|\d+[/-]\d+(?P<whole>[/-]\d+)?{amount})$"
+        r"^{lead}(?:(?:(?:{sure})(?: \.)? {day}{range}|(?:ika )?{day}(?: ng)? (?:{sure})){amount}|(?:(?:{any})(?: \.)? {day}{range}|(?:ika )?{day}(?: ng)? (?:{any})(?: \.)?){year}|\d+[/-]\d+(?P<whole>[/-]\d+)?{amount})$"
     ))
     .expect("a pattern")
 });
@@ -137,6 +150,7 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
         };
         let (before, own) = (at(position.checked_sub(1)), texts[position].as_str());
         let after = [1, 2, 3].map(|distance| at(Some(position + distance)));
+        let parts = ["umaga", "tanghali", "hapon", "gabi", "madaling", "noon", "nn"];
         let says_it = match why {
             // See `assert_counts_hide_nothing`.
             NotMoney::Count => true,
@@ -149,13 +163,18 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
                     || ["am", "pm", "o'clock"].contains(&after[0])
                     || matches!(after, ["a" | "p", ".", "m"])
                     || (own.ends_with(['a', 'p']) && matches!(after, [".", "m", _]))
+                    || (own.contains('.') && parts.contains(&after[usize::from(after[0] == "ng")]))
             }
             NotMoney::Percent => ["%", "percent", "porsyento", "porsiyento"].contains(&after[0]),
             NotMoney::Label => {
-                ["#", "table", "mesa", "no"].contains(&before) || (before == "." && at(position.checked_sub(2)) == "no")
+                ["#", "table", "mesa", "room", "kwarto", "no"].contains(&before)
+                    || is_a_list_number(&pieces, position)
+                    || (before == "." && at(position.checked_sub(2)) == "no")
             }
             NotMoney::Date => {
-                let ends: Vec<usize> = (0..pieces.len()).filter(|at| is_end(pieces[*at])).collect();
+                let ends: Vec<usize> = (0..pieces.len())
+                    .filter(|at| is_end(pieces[*at]) || (*at > 0 && is_a_list_number(&pieces, *at - 1)))
+                    .collect();
                 let starts = ends.iter().rev().filter(|end| **end < position).map(|end| end + 1);
                 let stops = ends.iter().filter(|end| **end > position).copied();
                 let starts: Vec<usize> = starts.chain([0]).take(3).collect();
@@ -363,7 +382,11 @@ pub fn assert_pesos_hide_nothing(text: &str, lists: &Lists) {
         let other = cut_with(&typed, lists);
         assert!(other.numbers().count() >= plain.numbers().count(), "{typed:?}");
         let all = shown(&other).join(" ");
-        let is_kept = |number: &String| number.split_whitespace().all(|word| all.contains(word));
+        let is_kept = |number: &String| {
+            number
+                .split_whitespace()
+                .all(|word| all.contains(word.trim_end_matches(',')))
+        };
         assert!(shown(&plain).iter().all(is_kept), "{typed:?} {all:?}");
         let number = other.numbers().nth(position).expect("the same number");
         let is_money = match number.reading {

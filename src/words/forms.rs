@@ -44,7 +44,7 @@ pub enum Says {
 /// "tig", PER is "/", "per", "kada" or "bawat", and TIG-N is such as "tig-400".
 ///
 /// In the forms of a date, MONTH is a month with no other meaning and ANY-MONTH each of them. DAY is 1 to 31, also such as
-/// "18th" and "ika-18", YEAR is such as 2027, DATE is a date in digits with its year, and SHORT-DATE is such as
+/// "18th", "ika-18" and "18-20", YEAR is such as 2027, DATE is a date in digits with its year, and SHORT-DATE is such as
 /// 1/18. LEAD is a word such as "noong" that begins a date, and ₱N is an amount with a money mark.
 ///
 /// After a form about the way of the money a tail can come: see `tail`.
@@ -111,10 +111,13 @@ pub const FORMS: &[(&str, Says)] = &[
     ("(THING) COUNT ANY TIMES N", Says::Count),
     ("(THING) COUNT ANY TIMES N PER THING", Says::Count),
     ("(THING) COUNT ANY TIG-N", Says::Count),
-    ("(THING) COUNT ANY N each/apiece", Says::Count),
+    ("(THING) COUNT ANY N each/apiece/ea", Says::Count),
     ("(THING) COUNT ANY N PER THING", Says::Count),
     ("(THING) COUNT ANY PER THING N", Says::Count),
     ("LEAD MONTH DAY (₱N)", Says::Date),
+    ("LEAD MONTH DAY to/hanggang DAY (₱N)", Says::Date),
+    ("MONTH DAY to/hanggang DAY (₱N)", Says::DateAtTheStart),
+    ("(LEAD) ANY-MONTH DAY to/hanggang DAY (,) YEAR", Says::Date),
     ("MONTH DAY (₱N)", Says::DateAtTheStart),
     ("(LEAD) ANY-MONTH DAY (,) YEAR", Says::Date),
     ("LEAD (ika) DAY (ng) MONTH (₱N)", Says::Date),

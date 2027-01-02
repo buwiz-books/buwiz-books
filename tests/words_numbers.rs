@@ -1,6 +1,6 @@
 //! The numbers of a text, by the table "How a number is read" in docs/plans/blueprint/steps/step-1.md.
 
-use app::words::numbers::{Cut, PieceKind, TooLong};
+use app::words::numbers::{Ask, Cut, PieceKind, Reading, TooLong};
 use laravel::numeric::Decimal;
 use proptest::prelude::*;
 use serde_json::json;
@@ -337,9 +337,9 @@ fn a_money_mark_makes_it_money() {
 #[test]
 fn the_word_before_says_what_the_first_of_two_numbers_is() {
     assert_read(&[
-        ("alas 8 500 yelo", &["time", "500"]),
-        ("ika 8 500 yelo", &["ask", "500"]),
-        ("Enero 8 500 yelo", &["ask", "500"]),
+        ("alas 8 500 yelo", &["time", "ask"]),
+        ("ika 8 500 yelo", &["ask", "ask"]),
+        ("Enero 8 500 yelo", &["ask", "ask"]),
         ("Jan. 8 500 yelo", &["8500 or 8 and 500"]),
         ("#5 500", &["label", "500"]),
         ("no. 5 500", &["label", "500"]),
@@ -353,7 +353,7 @@ fn a_small_number_word_before_another_word_is_not_added() {
     assert_read(&[
         ("limang daan at dalawang galon ng tubig", &["ask"]),
         ("one thousand and two boxes of soap 90", &["ask", "90"]),
-        ("isang libo at limang daan na yelo", &["1500"]),
+        ("isang libo at limang daan na yelo", &["ask"]),
         ("limang daan at dalawampu", &["520"]),
         ("limang daan at dalawampung piso", &["520"]),
         ("limang daan at dalawampu, yelo 90", &["520", "90"]),
@@ -363,8 +363,8 @@ fn a_small_number_word_before_another_word_is_not_added() {
 #[test]
 fn a_count_is_sure_or_asked() {
     assert_read(&[
-        ("1,500 palengke, 50 helper, 90 yelo", &["1500", "ask", "90"]),
-        ("50 helper, 1,500 palengke", &["ask", "1500"]),
+        ("1,500 palengke, 50 helper, 90 yelo", &["ask", "ask", "ask"]),
+        ("50 helper, 1,500 palengke", &["ask", "ask"]),
         // A person or an order can name a cost, so only a linker makes a count.
         ("50 helper", &["ask"]),
         // A word after the thing makes another thing of it.
@@ -378,8 +378,8 @@ fn a_count_is_sure_or_asked() {
         ("20 tao", &["ask"]),
         ("limang tao", &["count"]),
         ("3 na washer", &["count"]),
-        ("1,500 palengke. 20 sasakyan", &["1500", "ask"]),
-        ("₱1,500 palengke, 50 helper", &["1500", "ask"]),
+        ("1,500 palengke. 20 sasakyan", &["ask", "ask"]),
+        ("₱1,500 palengke, 50 helper", &["ask", "ask"]),
         ("Palengke 500 Linggo.", &["ask"]),
         ("Yelo 90 kilo 3", &["ask", "ask"]),
         ("yelo 3 kilo 90", &["count", "90"]),
@@ -418,8 +418,8 @@ fn a_count_in_digits_is_the_only_one_of_its_text() {
         ("500 pesos helper, 90 tray", &["500", "ask"]),
         ("500₱ helper, 90 tray", &["500", "ask"]),
         ("500 helper, 300 washer, 90 motor", &["ask", "ask", "ask"]),
-        ("500 yelo. 90 motor", &["500", "ask"]),
-        ("- 500 yelo\n90 motor", &["500", "ask"]),
+        ("500 yelo. 90 motor", &["ask", "ask"]),
+        ("- 500 yelo\n90 motor", &["ask", "ask"]),
         ("90 motor. 20 sasakyan", &["ask", "ask"]),
         ("90 motor. 3 kilo 250", &["ask", "ask", "250"]),
         // A sign or another word in the clause.
@@ -457,6 +457,12 @@ fn an_amount_for_each_is_asked_with_its_count() {
         ("3 kilo 250/kilo", &["count", "3 x 250 = 750"]),
         ("5kg, 250/kilo", &["count", "5 x 250 = 1250"]),
         ("3 washers 400 each", &["count", "3 x 400 = 1200"]),
+        ("3 washers 400 ea", &["count", "3 x 400 = 1200"]),
+        ("tatlong washer tag-400", &["count", "3 x 400 = 1200"]),
+        ("tatlong washer tagda 400", &["count", "3 x 400 = 1200"]),
+        ("tag400", &["ask"]),
+        ("tagdalawa 90", &["ask"]),
+        ("tag-ulan yelo 90", &["90"]),
         ("3 washers, ₱400 each", &["ask", "ask"]),
         ("yelo @ 90", &["ask"]),
         ("250/kilo", &["ask"]),
@@ -540,9 +546,9 @@ fn a_money_word_always_has_a_number() {
 #[test]
 fn a_number_with_a_money_word_is_money() {
     assert_read(&[
-        ("mesa 50 pesos 300 upuan", &["50", "300"]),
+        ("mesa 50 pesos 300 upuan", &["50", "ask"]),
         ("#50 pesos 300", &["ask", "300"]),
-        ("Table 80 pesos 500 chair", &["80", "500"]),
+        ("Table 80 pesos 500 chair", &["80", "ask"]),
         ("table no. 5 pesos 300", &["5", "300"]),
         ("alas 8 pesos 500", &["8", "500"]),
         ("Enero 8 pesos 500", &["8", "500"]),
@@ -616,7 +622,7 @@ fn a_money_mark_belongs_to_one_number() {
     assert_read(&[
         ("January 18 Php 500", &["date", "500"]),
         ("Alas 8 Php 500", &["time", "500"]),
-        ("alas 8 ₱500 yelo", &["time", "500"]),
+        ("alas 8 ₱500 yelo", &["time", "ask"]),
         ("table 5 Php 500", &["label", "500"]),
         ("3 kilo ₱250", &["count", "250"]),
         ("3 kilo P 250", &["count", "250"]),
@@ -627,7 +633,7 @@ fn a_money_mark_belongs_to_one_number() {
         ("500P 90", &["500", "90"]),
         ("500 P. Yelo 90", &["500", "90"]),
         ("20 P sasakyan", &["20"]),
-        ("Yelo 90 pesos 250 sabon", &["90", "250"]),
+        ("Yelo 90 pesos 250 sabon", &["90", "ask"]),
         ("one peso 50", &["1", "50"]),
         ("Yelo 90 pesos 3 kilo", &["90", "ask"]),
         ("8p.m. kaha 500", &["time", "500"]),
@@ -644,7 +650,7 @@ fn a_tab_is_a_space_and_a_line_end_is_none() {
         ("3\tkilo\t250", &["count", "250"]),
         ("7\t80", &["ask"]),
         ("Php.\t500", &["500"]),
-        ("yelo 7\r\n80 sabon", &["7", "80"]),
+        ("yelo 7\r\n80 sabon", &["7", "ask"]),
     ]);
 }
 
@@ -673,6 +679,7 @@ fn number_words_with_a_linker_or_a_short_joint() {
         // Only the last word of a part is a thousand.
         ("Grand total 5,000", &["ask"]),
         ("Sweldo 500 grand total 5,000", &["ask", "ask"]),
+        ("otso tubig grand tubig", &["ask"]),
         ("fifties 3", &["ask"]),
         ("twenties", &["ask"]),
         ("five thousands", &["ask"]),
@@ -707,13 +714,153 @@ fn a_spelling_that_no_list_knows_never_changes_an_amount() {
         ("benta tatlong libo renta limandaan", &["3000", "500"]),
         // The limit: alone and without a word for money it is a word.
         ("yelo limangraan", &[]),
-        // A word that is near a number joins no digits.
+        // A word that is near a number joins no digits, and right after them a scale is asked.
         ("Kuryente 500 kwarto 300", &["500", "300"]),
         ("Sabon 250 shampu 120", &["250", "120"]),
         ("Renta isang libo kwarto 300", &["1000", "300"]),
         ("Nakaraang dalawang araw, yelo 90", &["ask", "90"]),
-        ("Sabon 250 thousnad 120", &["250", "120"]),
+        ("Sabon 250 thousnad 120", &["ask", "120"]),
         ("isa-isa", &[]),
+    ]);
+}
+
+#[test]
+fn a_word_that_is_nearly_a_scale_is_asked() {
+    assert_read(&[
+        ("Yelo 3 tousand", &["ask"]),
+        ("Yelo 3 hunderd", &["ask"]),
+        ("Yelo tatlong libu", &["ask"]),
+        ("isang libu", &["ask"]),
+        ("Yelo 3 hunderd sabon 250", &["ask", "250"]),
+        ("Yelo ₱3 tousand", &["ask"]),
+        ("Yelo 3 kilo 250", &["count", "250"]),
+    ]);
+}
+
+#[test]
+fn only_a_known_word_leaves_the_number_before_it() {
+    assert_read(&[
+        ("Yelo 50 cts", &["ask"]),
+        ("Yelo 50 sentabo", &["ask"]),
+        ("Yelo 50 sentabong", &["ask"]),
+        ("Yelo 50 centabos", &["ask"]),
+        ("Yelo 90 bawas 10", &["ask", "ask"]),
+        ("Yelo 90 tawad", &["ask"]),
+        ("Sweldo 400 ea", &["ask"]),
+        ("500 yelo", &["ask"]),
+        ("Yelo 90 kahapon", &["90"]),
+        ("Yelo 90 lang po, sabon 250", &["90", "250"]),
+        ("Yelo 90 galing sa bahay", &["90"]),
+        ("Yelo 90 pesos tubig", &["90"]),
+        ("Yelo 150 Tess", &["150"]),
+        ("500 yelo sabon 90", &["500", "90"]),
+        ("dalawang tubig", &["ask"]),
+        ("Yelo limang daang sabon 90", &["ask", "90"]),
+    ]);
+}
+
+#[test]
+fn a_space_after_the_comma_of_thousands_is_asked() {
+    assert_read(&[
+        ("1, 500", &["1500 or 1 and 500"]),
+        ("12, 500", &["12500 or 12 and 500"]),
+        ("₱1, 500", &["1500 or 1 and 500"]),
+        ("P1, 500", &["1500 or 1 and 500"]),
+        ("Kaha 12, 500.50, yelo 90", &["12500.5 or 12 and 500.5", "90"]),
+        ("1, 200, 300", &["ask"]),
+        ("GCash 780, 870 pala", &["780870 or 780 and 870"]),
+        ("Yelo 90, 25", &["90", "25"]),
+        ("1,200, 150", &["1200", "150"]),
+        ("January 18, 500", &["date", "500"]),
+    ]);
+}
+
+#[test]
+fn a_year_and_a_range_of_days() {
+    assert_read(&[
+        ("August 2027", &["ask"]),
+        ("noong Agosto 2026", &["ask"]),
+        ("ngayong Agosto 2027 kaha 500", &["ask", "500"]),
+        ("Enero 2050", &["ask"]),
+        ("18 January 2050", &["ask", "ask"]),
+        ("August 18 to 20", &["date", "date"]),
+        ("August 18 hanggang 20, kaha 500", &["date", "date", "500"]),
+        ("August 18-20", &["date"]),
+        ("Noong August 18-20 ₱500", &["date", "500"]),
+        ("August 18 to 20, 2027", &["date", "date", "date"]),
+        ("August 18-20, 2027", &["date", "date"]),
+        ("Sarado August 18 to 20 kaha 500", &["ask", "ask", "500"]),
+        ("Jun 18 to 20", &["ask", "ask"]),
+        ("August 18 - 20", &["ask", "ask"]),
+    ]);
+}
+
+#[test]
+fn an_hour_with_its_minutes_is_a_time() {
+    for hour in ["8.30", "8:30"] {
+        for part in [
+            "am", "pm", "a.m.", "p.m.", "umaga", "hapon", "gabi", "tanghali", "ng umaga", "ng hapon", "ng gabi",
+            "noon", "nn",
+        ] {
+            let text = format!("{hour} {part}");
+            assert_eq!(readings(&text), ["time"], "{text}");
+        }
+        assert_eq!(readings(&format!("alas {hour}")), ["time"]);
+    }
+    assert_read(&[
+        ("alas-8.30", &["time"]),
+        ("8.30pm", &["time"]),
+        ("Closed 8.30 ng gabi kaha 500", &["time", "500"]),
+        ("Yelo 8.30", &["8.3"]),
+        ("₱8.30 pm", &["8.3"]),
+        ("90.50 ng gabi", &["ask"]),
+    ]);
+}
+
+#[test]
+fn a_number_of_a_name_a_label_or_a_list() {
+    let mut lists = lists();
+    lists.places.extend(["GCash 2".to_string(), "Branch 2".to_string()]);
+    for text in ["GCash 2 500", "Padala sa Branch 2", "Branch 2, yelo 90"] {
+        let cut = words::cut_with(text, &lists);
+        let number = cut.numbers().next().expect("a number");
+        assert_eq!(
+            (number.shown(), &number.reading),
+            ("2", &Reading::Ask(Ask::Amount)),
+            "{text}"
+        );
+        assert_every_typing(text, &lists, &answer("day.close", &json!([])));
+    }
+    let cut = words::cut_with("GCash ₱2", &lists);
+    let number = cut.numbers().next().expect("a number");
+    assert!(matches!(number.reading, Reading::One(_)));
+    assert_read(&[
+        ("table 5, 500", &["ask", "500"]),
+        ("table no. 5, 500", &["ask", "500"]),
+        ("mesa 5: ₱500", &["ask", "500"]),
+        ("room 5 - 500", &["ask", "500"]),
+        ("#5, 500", &["ask", "500"]),
+        ("kwarto 5 500", &["label", "500"]),
+        ("1. Yelo 90\n2. Sabon 250", &["label", "90", "label", "250"]),
+        ("1) Yelo 90\n2) Sabon 250", &["label", "90", "label", "250"]),
+        ("1) 20 sasakyan", &["ask", "count"]),
+        ("1. 500", &["ask", "500"]),
+        ("1) ₱500", &["ask", "500"]),
+        ("1. Mali", &["ask"]),
+        ("90.", &["90"]),
+    ]);
+}
+
+#[test]
+fn a_container_is_counted() {
+    assert_read(&[
+        ("Yelo 3 bags @ 50", &["count", "3 x 50 = 150"]),
+        ("3 galon", &["count"]),
+        ("Tubig 3 bote 90", &["count", "90"]),
+        ("Bigas 2 sako 90", &["count", "90"]),
+        ("Yelo 2 kilong 90", &["count", "90"]),
+        // A place of the list has the word "box".
+        ("Yelo 3 box 90", &["ask", "90"]),
     ]);
 }
 
@@ -721,7 +868,7 @@ fn a_spelling_that_no_list_knows_never_changes_an_amount() {
 fn same_amount_in_two_places_is_two_numbers() {
     assert_read(&[
         ("500 and 500", &["500", "500"]),
-        ("500, 500", &["500", "500"]),
+        ("500, 500", &["500500 or 500 and 500"]),
         ("yelo 90 at sweldo 500", &["90", "500"]),
         ("limandaan, limandaan", &["500", "500"]),
     ]);
@@ -857,6 +1004,19 @@ proptest! {
                 .sum();
             prop_assert_eq!(in_numbers, digits);
         }
+    }
+
+    /// No word of a list ends with this letter.
+    #[test]
+    fn a_strange_word_at_the_end_of_a_clause_is_asked(
+        label in prop::sample::select(vec!["", "yelo ", "sweldo ni Ben "]),
+        number in prop::sample::select(vec!["3", "₱90", "1,500", "90.50", "3.2k", "tatlong", "limandaan", "three hundred"]),
+        small in prop::sample::select(vec!["", " lang", " po na"]),
+        word in "[b-df-hj-np-tv-z]{1,8}q",
+        end in prop::sample::select(vec!["", ".", ", sabon 250", "\n", "; mesa"]),
+    ) {
+        let text = format!("{label}{number}{small} {word}{end}");
+        prop_assert_eq!(&readings(&text)[0], "ask", "{}", text);
     }
 
     #[test]

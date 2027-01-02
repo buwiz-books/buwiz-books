@@ -5,7 +5,7 @@ use super::forms::{Hint, Item, Known, Match, Says, matching};
 use super::numbers::{Cut, End, PieceKind, Reading};
 use super::signals::{
     changes_the_number, each_sign, each_word, is_about_paying, is_arrow, is_arrow_to_the_right, is_correcting,
-    is_doubt, is_no, is_order, is_other_money, is_other_money_code, is_other_money_sign,
+    is_doubt, is_no, is_order, is_other_money, is_other_money_code, is_other_money_sign, makes_it_less,
 };
 use super::slip::{Lists, Question};
 
@@ -22,8 +22,9 @@ struct Clause<'a> {
     items: Vec<Item<'a>>,
     amounts: Vec<usize>,
     asks: Option<Question>,
-    /// It has a word that corrects or a word for "no".
-    corrects: bool,
+    /// What it makes our code ask about the amount before it: a word that corrects or a word for "no" in it, or a word such
+    /// as "less" at its start.
+    asks_before: Option<Question>,
 }
 
 /// What is said about each piece of the cut. Only an amount can have something.
@@ -65,12 +66,21 @@ impl<'a> Clause<'a> {
             items: Vec::new(),
             amounts: Vec::new(),
             asks: None,
-            corrects: false,
+            asks_before: None,
         };
+        let first = cut.pieces[range.clone()].iter().find_map(|piece| match &piece.kind {
+            PieceKind::Word(word) => Some(word),
+            PieceKind::Number(_) | PieceKind::Mark(_) => None,
+        });
+        if first.is_some_and(|word| makes_it_less(&word.key)) {
+            clause.asks_before = Some(Question::WhichAmount);
+        }
         for position in range.clone() {
             let has_an_amount = !clause.amounts.is_empty();
             let signal = signal_at(cut, position, position == range.start || has_an_amount);
-            clause.corrects |= signal == Some(Question::WasItCorrected);
+            if signal == Some(Question::WasItCorrected) {
+                clause.asks_before = signal;
+            }
             // A word about paying says best what to ask.
             if clause.asks.is_none() || signal == Some(Question::WhichWay) {
                 clause.asks = signal.or(clause.asks);
@@ -150,7 +160,7 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
                 || is_other_money_code(&word.typed);
             if is_about_paying(key) {
                 Some(Question::WhichWay)
-            } else if is_correcting(key) || is_no(key) || (key == "ay" && can_correct) {
+            } else if is_correcting(key) || is_change_to(cut, position) || is_no(key) || (key == "ay" && can_correct) {
                 Some(Question::WasItCorrected)
             } else if is_order(key) {
                 Some(Question::AnOrder)
@@ -161,6 +171,15 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
             }
         }
     }
+}
+
+/// "Change" alone is the money that is given back.
+fn is_change_to(cut: &Cut, position: usize) -> bool {
+    let key = |position: usize| match &cut.pieces.get(position)?.kind {
+        PieceKind::Word(word) => Some(word.key.as_str()),
+        PieceKind::Number(_) | PieceKind::Mark(_) => None,
+    };
+    key(position) == Some("change") && key(position + 1) == Some("to")
 }
 
 fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [Said]) {
@@ -187,6 +206,10 @@ fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [S
                 .amounts
                 .iter()
                 .for_each(|amount| said[*amount].asks = clause.asks);
+        }
+        let before = clauses[..start].iter().rev().find_map(|clause| clause.amounts.last());
+        if let Some(before) = before {
+            ask_if(&mut said[*before], clause.asks_before);
         }
         start += 1;
     }
@@ -235,9 +258,8 @@ fn ask_around_sentences(sentences: &[Vec<Clause>], known: &Known, said: &mut [Sa
         if let Some(first) = amounts.first() {
             let first_with_one = sentence.iter().position(|clause| !clause.amounts.is_empty());
             let mut begin = sentence.iter().take(first_with_one.unwrap_or(0) + 1);
-            let begins_with_a_correction = begin.any(|clause| clause.corrects);
-            if let Some(last) = last.filter(|_| begins_with_a_correction) {
-                ask(&mut said[last], Some(Question::WasItCorrected));
+            if let Some(last) = last {
+                ask_if(&mut said[last], begin.find_map(|clause| clause.asks_before));
             }
             ask_if(&mut said[*first], waiting.take());
             last = amounts.last().copied();

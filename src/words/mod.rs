@@ -314,11 +314,19 @@ fn is_near(key: &str, word: &str) -> bool {
         6..9 => 1,
         _ => 2,
     };
+    has_two_letters_swapped(key, word) || differ_by_at_most(key, word, most)
+}
+
+/// A word that is nearly a scale, such as "tousand", "hunderd" and "libu". It is only asked about right after a number.
+fn is_nearly_a_scale(key: &str) -> bool {
+    const SCALES: [&str; 6] = ["libo", "daan", "raan", "mil", "thousand", "hundred"];
+    let is_it = |scale: &&str| differ_by_at_most(key, scale, if scale.len() < 6 { 1 } else { 2 });
+    number_words(key).is_none() && SCALES.iter().any(is_it)
+}
+
+fn differ_by_at_most(key: &str, word: &str, most: usize) -> bool {
     if key.len().abs_diff(word.len()) > 2 * most {
         return false;
-    }
-    if has_two_letters_swapped(key, word) {
-        return true;
     }
     let word: Vec<char> = word.chars().collect();
     let mut costs: Vec<usize> = (0..=word.len()).collect();
@@ -350,6 +358,12 @@ fn has_two_letters_swapped(key: &str, word: &str) -> bool {
     key.len() == word.len() && is_swapped
 }
 
+/// Whether a word is in a list, also with the linker of Tagalog: "sentimong" is "sentimo".
+fn is_with_a_linker(key: &str, is_listed: impl Fn(&str) -> bool) -> bool {
+    let without = [key.strip_suffix("ng"), key.strip_suffix('g')];
+    is_listed(key) || without.into_iter().flatten().any(|key| key.len() > 2 && is_listed(key))
+}
+
 /// A word that says that the number beside it is money.
 fn is_money_word(key: &str) -> bool {
     key == "php" || is_money_word_after_its_number(key)
@@ -370,32 +384,28 @@ fn is_percent_word(key: &str) -> bool {
 fn is_counted(key: &str) -> bool {
     is_measure(key)
         || can_name_a_cost(key)
-        || matches!(
-            key,
-            "sasakyan"
-                | "car"
-                | "cars"
-                | "kotse"
-                | "van"
-                | "vans"
-                | "suv"
-                | "motor"
-                | "motorcycle"
-                | "motorcycles"
-                | "plato"
-                | "plates"
-                | "bote"
-                | "bottles"
-                | "sako"
-                | "sacks"
-                | "balde"
-                | "tray"
-                | "trays"
-        )
+        || is_with_a_linker(key, |key| {
+            matches!(
+                key,
+                "sasakyan"
+                    | "car"
+                    | "cars"
+                    | "kotse"
+                    | "van"
+                    | "vans"
+                    | "suv"
+                    | "motor"
+                    | "motorcycle"
+                    | "motorcycles"
+                    | "plato"
+                    | "plates"
+                    | "balde"
+            )
+        })
 }
 
 /// The units that something is counted in, each with all its spellings.
-const UNITS: [(&str, &[&str]); 15] = [
+const UNITS: [(&str, &[&str]); 25] = [
     (
         "kilo",
         &["kilo", "kilos", "kg", "kgs", "kilogram", "kilograms", "kilogramo"],
@@ -407,7 +417,17 @@ const UNITS: [(&str, &[&str]); 15] = [
     ("cm", &["cm"]),
     ("mm", &["mm"]),
     ("piece", &["piraso", "piece", "pieces", "pc", "pcs"]),
-    ("dozen", &["dosena", "dozen", "dozens"]),
+    ("dozen", &["dosena", "dosenas", "dozen", "dozens"]),
+    ("box", &["box", "boxes"]),
+    ("bag", &["bag", "bags"]),
+    ("pack", &["pack", "packs"]),
+    ("gallon", &["galon", "galons", "gallon", "gallons"]),
+    ("sack", &["sako", "sakos", "sack", "sacks"]),
+    ("tray", &["tray", "trays"]),
+    ("bottle", &["bote", "botes", "bottle", "bottles"]),
+    ("can", &["lata", "latas"]),
+    ("case", &["case", "cases"]),
+    ("bundle", &["bundle", "bundles"]),
     ("time", &["beses"]),
     ("minute", &["minuto", "minute", "minutes", "mins"]),
     ("hour", &["oras", "hour", "hours", "hrs"]),
@@ -417,7 +437,8 @@ const UNITS: [(&str, &[&str]); 15] = [
 ];
 
 fn listed_unit(key: &str) -> Option<&'static str> {
-    let line = UNITS.iter().find(|(_, spellings)| spellings.contains(&key));
+    let is_it = |spellings: &[&str]| is_with_a_linker(key, |key| spellings.contains(&key));
+    let line = UNITS.iter().find(|(_, spellings)| is_it(spellings));
     line.map(|(unit, _)| *unit)
 }
 
@@ -427,32 +448,33 @@ fn is_measure(key: &str) -> bool {
 
 /// A person or an order: it can also name a cost, so only a linker makes a sure count of the number before it.
 fn can_name_a_cost(key: &str) -> bool {
-    matches!(
-        key,
-        "washer"
-            | "washers"
-            | "helper"
-            | "helpers"
-            | "driver"
-            | "drivers"
-            | "boy"
-            | "boys"
-            | "tao"
-            | "people"
-            | "staff"
-            | "crew"
-            | "customer"
-            | "customers"
-            | "order"
-            | "orders"
-    )
+    is_with_a_linker(key, |key| {
+        matches!(
+            key,
+            "washer"
+                | "washers"
+                | "helper"
+                | "helpers"
+                | "driver"
+                | "drivers"
+                | "boy"
+                | "boys"
+                | "tao"
+                | "people"
+                | "staff"
+                | "crew"
+                | "customer"
+                | "customers"
+                | "order"
+                | "orders"
+        )
+    })
 }
 
 /// The unit of a count or of a price, the same for all its spellings.
 fn unit(key: &str) -> &str {
     match key {
         "people" => "tao",
-        "boxes" => "box",
         _ => listed_unit(key).unwrap_or_else(|| key.strip_suffix('s').unwrap_or(key)),
     }
 }
@@ -464,10 +486,12 @@ fn is_a_small_unit(unit: &str) -> bool {
 
 /// A word that is counted and has a second meaning, such as Sunday or sun. By itself it makes no count.
 fn has_a_second_meaning(key: &str) -> bool {
-    matches!(
-        key,
-        "linggo" | "araw" | "buwan" | "piraso" | "day" | "week" | "month" | "hour"
-    )
+    is_with_a_linker(key, |key| {
+        matches!(
+            key,
+            "linggo" | "araw" | "buwan" | "piraso" | "day" | "week" | "month" | "hour"
+        )
+    })
 }
 
 /// A word that joins a count to what stands before it, so that the number is not the amount of that word.

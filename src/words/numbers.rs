@@ -11,14 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use super::forms::{DatePart, Item, Known, Says, matching_a_count, matching_a_date};
 use super::signals::{
-    Each, changes_the_number, each_sign, each_word, is_arrow, is_filler, is_other_money, is_other_money_code,
-    is_other_money_sign, is_short_form,
+    Each, after_tig, changes_the_number, each_sign, each_word, is_a_signal, is_arrow, is_filler, is_harmless,
+    is_other_money, is_other_money_code, is_other_money_sign, is_short_form, leaves_the_number,
 };
 use super::slip::Lists;
 use super::{
     NumberWord, Part, can_name_a_cost, has_a_second_meaning, is_a_small_unit, is_any_month, is_counted,
-    is_like_a_number, is_measure, is_money_word, is_money_word_after_its_number, is_part_of_the_day, is_percent_word,
-    links_a_count, number_words, unit,
+    is_like_a_number, is_measure, is_money_word, is_money_word_after_its_number, is_nearly_a_scale, is_part_of_the_day,
+    is_percent_word, links_a_count, number_words, unit,
 };
 use crate::actions::kinds::{is_unseen, money, name_key};
 
@@ -128,7 +128,7 @@ pub enum NotMoney {
     Date,
     Percent,
     Count,
-    /// The number of a table or of a paper.
+    /// The number of a table, of a paper or of a line in a list.
     Label,
 }
 
@@ -274,6 +274,7 @@ pub fn cut(text: &str, lists: &Lists) -> Result<Cut, TooLong> {
     let mut tokens = tokens(text);
     find_the_marks(&mut tokens);
     let mut ends = ends(&tokens);
+    keep_the_thousands_whole(&tokens, &mut ends);
     find_the_names(&mut tokens, &ends, &Known::of(lists));
     keep_the_dates_whole(&tokens, &mut ends);
     let is_turned = text
@@ -353,7 +354,10 @@ fn read_runs(tokens: &[Token], ends: &[End], range: Range<usize>) -> Vec<ReadRun
             && runs.last().is_some_and(|run: &ReadRun| run.end == start);
         if end > start && !is_asked_before {
             let run = Run { tokens, start, end };
-            let (reading, is_for_each) = run.read();
+            let (mut reading, is_for_each) = run.read();
+            if run.is_before_a_strange_word(&reading, ends) {
+                reading = UNCLEAR;
+            }
             runs.push(ReadRun {
                 start,
                 end,
@@ -430,6 +434,31 @@ fn date_in(tokens: &[Token], clauses: Range<usize>, runs: &[ReadRun], is_at_the_
     let found = matching_a_date(&items(tokens, clauses, runs), is_at_the_start)?;
     let is_sure = |number: &usize| runs[*number].reading == IS_IT_MONEY || runs[*number].has_a_money_mark;
     found.numbers.iter().all(is_sure).then_some(found.numbers)
+}
+
+/// The comma in "1, 500" can be the one of 1,500, so it ends no clause.
+fn keep_the_thousands_whole(tokens: &[Token], ends: &mut [End]) {
+    let is_it = |comma: usize| {
+        let (head, group) = (&tokens[comma - 1], &tokens[comma + 1]);
+        let is_head = is_all_digits(head.digits()) && head.digits().len() <= 3 && !head.key.starts_with('0');
+        tokens[comma].sort == Sort::Mark(',')
+            && is_head
+            && is_a_group(&group.key)
+            && !group.has_a_sign_before
+            && !(head.key.len() < 3 && (is_a_label(tokens, comma - 1) || is_after_the_word_of_a_day(tokens, comma - 1)))
+    };
+    let commas = (1..tokens.len().saturating_sub(1)).filter(|comma| is_it(*comma));
+    commas.for_each(|comma| ends[comma] = End::No);
+}
+
+fn is_all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The last three digits of thousands, also with centavos.
+fn is_a_group(key: &str) -> bool {
+    let (group, centavos) = key.split_once('.').unwrap_or((key, "0"));
+    group.len() == 3 && is_all_digits(group) && is_all_digits(centavos)
 }
 
 /// The point in "Feb. 18" ends no sentence, when a form of a date fills the clause around it.
@@ -579,7 +608,7 @@ fn items<'a>(tokens: &'a [Token], clause: Range<usize>, runs: &[ReadRun]) -> Vec
             _ if can_count => Item::Count(position),
             Reading::Weak(_) => word,
             Reading::NotMoney(_) => Item::Other,
-            Reading::Ask(Ask::IsItMoney) => Item::Date(position, token.date_part()),
+            Reading::Ask(Ask::IsItMoney) => token.date_part().map_or(Item::Other, |part| Item::Date(position, part)),
             Reading::One(_) | Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) => Item::Number(position),
         });
         at = run.end;
@@ -707,6 +736,7 @@ fn ends(tokens: &[Token]) -> Vec<End> {
     let end_at = |position: usize| match tokens[position].sort {
         Sort::Mark('.') if is_point_of_a_word(tokens, position) => End::No,
         Sort::Mark('.' | '!' | '?' | '\n') => End::Sentence,
+        Sort::Mark(')') if position > 0 && is_a_list_number(tokens, position - 1) => End::Sentence,
         Sort::Mark(',' | ';') => End::Clause,
         Sort::Mark(_) | Sort::Digits | Sort::Word => End::No,
     };
@@ -757,6 +787,8 @@ struct Token {
     name: Option<String>,
     /// The plain form with its capitals, for the codes of money and for names.
     typed: String,
+    /// It is a number in a whole listed name, such as "GCash 2".
+    is_in_a_name: bool,
     /// It is a sign or a word for the money. "P" is one only beside its number.
     is_money_mark: bool,
     sort: Sort,
@@ -827,14 +859,21 @@ impl Token {
         self.sort == Sort::Digits && is_one(read_digits(&self.key).0)
     }
 
-    fn date_part(&self) -> DatePart {
+    /// The digits of "1" and of "P1".
+    fn digits(&self) -> &str {
+        let digits = self.key.strip_prefix("php").or_else(|| self.key.strip_prefix('p'));
+        digits.unwrap_or(&self.key)
+    }
+
+    /// Nothing for an hour in words and for a year that is far from now: they are in no form of a date.
+    fn date_part(&self) -> Option<DatePart> {
         if is_date(&self.key) {
             let signs = self.key.chars().filter(|sign| matches!(sign, '/' | '-')).count();
-            if signs == 2 { DatePart::Whole } else { DatePart::Short }
+            Some(if signs == 2 { DatePart::Whole } else { DatePart::Short })
         } else if is_year(self) {
-            DatePart::Year
+            Some(DatePart::Year)
         } else {
-            DatePart::Day
+            is_day(self).then_some(DatePart::Day)
         }
     }
 
@@ -919,9 +958,7 @@ fn tokens(text: &str) -> Vec<Token> {
             (name_key(&typed), Sort::Word)
         };
         let parts_for_each = match sort {
-            Sort::Word => key
-                .strip_prefix("tig")
-                .and_then(|number| number_words(number.trim_start_matches('-'))),
+            Sort::Word => after_tig(&key).and_then(|number| number_words(number.trim_start_matches('-'))),
             Sort::Digits | Sort::Mark(_) => None,
         };
         let is_plain_word = sort == Sort::Word && parts_for_each.is_none();
@@ -942,6 +979,7 @@ fn tokens(text: &str) -> Vec<Token> {
             key,
             name: None,
             typed,
+            is_in_a_name: false,
             is_money_mark: false,
             sort,
             has_a_sign_before: !comes_after_a_point && has_a_sign_before(&signs[..start]),
@@ -980,7 +1018,9 @@ fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
         let before = before.filter(|at| tokens[*at].sort != Sort::Mark('.'));
         let before = before.map(|at| tokens[at].said());
         let is_whole = position < end_of_a_listed_name;
-        if can_be_one && known.is_a_name_here(before, &token.key, is_whole) {
+        let is_a_name = can_be_one && known.is_a_name_here(before, &token.key, is_whole);
+        tokens[position].is_in_a_name = is_whole && tokens[position].is_number();
+        if is_a_name {
             tokens[position].name = Some(std::mem::take(&mut tokens[position].key));
         }
     }
@@ -1066,7 +1106,9 @@ fn joins(token: &[char], sign: char, after: char) -> bool {
     let are_letters = before.is_alphabetic() && after.is_alphabetic();
     let begins_a_number = || {
         let head: String = token.iter().take(5).collect::<String>().to_lowercase();
-        before.is_alphabetic() && after.is_numeric() && matches!(head.as_str(), "tig" | "alas" | "ika")
+        before.is_alphabetic()
+            && after.is_numeric()
+            && matches!(head.as_str(), "tig" | "tag" | "tagda" | "alas" | "ika")
     };
     match sign {
         '\'' => are_letters,
@@ -1109,7 +1151,7 @@ fn end_of_number(tokens: &[Token], ends: &[End], start: usize) -> usize {
         return start;
     }
     let mut end = start + 1;
-    if is_one_of_each(tokens, start) || is_named_by_the_word_before(tokens, start) {
+    if tokens[start].is_in_a_name || is_one_of_each(tokens, start) || is_named_by_the_word_before(tokens, start) {
         return end;
     }
     while let Some(length) = length_of_next_part(tokens, ends, end) {
@@ -1122,24 +1164,40 @@ fn end_of_number(tokens: &[Token], ends: &[End], start: usize) -> usize {
 /// stands alone.
 fn is_named_by_the_word_before(tokens: &[Token], start: usize) -> bool {
     let is_small = bare(&tokens[start].key).is_some_and(|number| number < 100);
-    let is_day = bare(&tokens[start].key).is_some_and(|day| day <= 31);
-    let names_a_day = |word: &str| matches!(word, "alas" | "ika") || is_any_month(word);
     // "Table 5 Php 500": the mark belongs to the number after it, and in "table 50 pesos 300" to the one before it.
     let has_a_mark =
         tokens.get(start + 1).is_some_and(|next| next.is_money_mark) && owner(tokens, start + 1) == Some(Side::After);
     let next = tokens.get(start + 1 + usize::from(has_a_mark));
     let has_digits_after = next.is_some_and(|next| next.sort == Sort::Digits);
-    let is_after_its_word = start
-        .checked_sub(1)
-        .is_some_and(|before| is_day && tokens[before].is_word(names_a_day));
-    is_small && has_digits_after && (is_a_label(tokens, start) || is_after_its_word)
+    is_small && has_digits_after && (is_a_label(tokens, start) || is_after_the_word_of_a_day(tokens, start))
+}
+
+fn is_after_the_word_of_a_day(tokens: &[Token], start: usize) -> bool {
+    let names_a_day = |word: &str| matches!(word, "alas" | "ika") || is_any_month(word);
+    let is_day = bare(&tokens[start].key).is_some_and(|day| day <= 31);
+    is_day
+        && start
+            .checked_sub(1)
+            .is_some_and(|before| tokens[before].is_word(names_a_day))
+}
+
+/// The number of a line in a list, as in "1. Yelo 90" and "2) Sabon 250", or what looks like it, as in "1. 500".
+fn is_a_list_number(tokens: &[Token], start: usize) -> bool {
+    let is_line_end = |token: &Token| token.sort == Sort::Mark('\n');
+    let has_more = tokens.get(start + 2).is_some_and(|next| !is_line_end(next));
+    bare(&tokens[start].key).is_some_and(|number| number < 100)
+        && start.checked_sub(1).is_none_or(|before| is_line_end(&tokens[before]))
+        && matches!(tokens.get(start + 1).map(|sign| sign.sort), Some(Sort::Mark('.' | ')')))
+        && has_more
 }
 
 /// "#5", "no. 5", "table 5" and "mesa 5".
 fn is_a_label(tokens: &[Token], start: usize) -> bool {
     match &tokens[..start] {
         [.., no, point] if point.sort == Sort::Mark('.') => no.key == "no",
-        [.., word] => word.sort == Sort::Mark('#') || matches!(word.key.as_str(), "table" | "mesa" | "no"),
+        [.., word] => {
+            word.sort == Sort::Mark('#') || matches!(word.key.as_str(), "table" | "mesa" | "room" | "kwarto" | "no")
+        }
         [] => false,
     }
 }
@@ -1211,6 +1269,9 @@ fn length_of_next_part(tokens: &[Token], ends: &[End], end: usize) -> Option<usi
         return (!is_apart).then_some(1);
     }
     let after = tokens.get(end + 1)?;
+    if next.sort == Sort::Mark(',') && ends[end] == End::No {
+        return Some(2);
+    }
     // "Ninety point five" is one number with decimals in words.
     if next.key == "point" && after.is_number() {
         return Some(2);
@@ -1236,7 +1297,8 @@ fn length_of_next_part(tokens: &[Token], ends: &[End], end: usize) -> Option<usi
     let is_inside = is_unfinished(before)
         && next.is_word(|word| !is_counted(word) && !has_a_second_meaning(word) && !is_money_word(word))
         && number.sort == Sort::Word
-        && number.is_number();
+        && number.is_number()
+        && is_part(tokens, ends, end + 1 + has_a_joint);
     is_inside.then_some(1 + has_a_joint)
 }
 
@@ -1287,7 +1349,7 @@ impl Run<'_> {
     fn read(&self) -> (Reading, bool) {
         // "8p.m."
         if !self.token_before(1).is_some_and(|token| token.is_money_mark)
-            && matches!(self.own(), [only] if only.key.strip_suffix(['a', 'p']).is_some_and(is_hour))
+            && matches!(self.own(), [only] if only.key.strip_suffix(['a', 'p']).is_some_and(is_hour_of_a_day))
             && is_point_in_a_time(self.tokens, self.end)
         {
             return (Reading::NotMoney(NotMoney::Time), false);
@@ -1297,6 +1359,12 @@ impl Run<'_> {
         }
         let (reading, is_for_each) = self.form();
         let is_money = self.has_a_money_mark();
+        if !is_money && is_a_list_number(self.tokens, self.start) && self.own().len() == 1 {
+            return (self.as_a_list_number(), false);
+        }
+        if !is_money && (self.own()[0].is_in_a_name || self.is_a_label_before_a_sign()) {
+            return (UNCLEAR, false);
+        }
         if matches!(reading, Reading::NotMoney(_)) || reading == IS_IT_MONEY {
             return if is_money || self.can_be_another_number() {
                 (UNCLEAR, false)
@@ -1327,6 +1395,62 @@ impl Run<'_> {
             return (reading.without_doubt(), false);
         }
         (self.as_a_count().or_else(|| self.as_a_date()).unwrap_or(reading), false)
+    }
+
+    /// Before a number or a signal it can be a short amount too.
+    fn as_a_list_number(&self) -> Reading {
+        let is_plain = |next: &Token| {
+            next.sort == Sort::Word && !next.is_number() && !next.is_money_mark && !is_a_signal(&next.key, &next.typed)
+        };
+        if self.token_after(2).is_some_and(is_plain) {
+            Reading::NotMoney(NotMoney::Label)
+        } else {
+            UNCLEAR
+        }
+    }
+
+    /// "Table 5, 500", "mesa 5: ₱500" and "room 5 - 500".
+    fn is_a_label_before_a_sign(&self) -> bool {
+        let has_a_sign = matches!(
+            self.token_after(1).map(|sign| sign.sort),
+            Some(Sort::Mark(',' | ':' | '-'))
+        );
+        let mark = usize::from(self.token_after(2).is_some_and(|token| token.is_money_mark));
+        self.small().is_some()
+            && is_a_label(self.tokens, self.start)
+            && has_a_sign
+            && self.token_after(2 + mark).is_some_and(Token::is_number)
+    }
+
+    /// Whether a word after the number can be a part of it that no list knows: nearly a scale, a word after the linker of a
+    /// number in words, or the last words of its clause. Another label and its number can follow.
+    fn is_before_a_strange_word(&self, reading: &Reading, ends: &[End]) -> bool {
+        let is_one = match reading {
+            Reading::One(_) => true,
+            Reading::Weak(_) => false,
+            Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) | Reading::NotMoney(_) => return false,
+        };
+        let mut after = (self.end..self.tokens.len())
+            .take_while(|at| ends[*at] == End::No)
+            .map(|at| &self.tokens[at])
+            .skip_while(|token| token.is_word(is_harmless));
+        let Some(next) = after.next() else { return false };
+        if self.token_after(1).is_some_and(|next| next.is_word(is_nearly_a_scale)) {
+            return true;
+        }
+        // "3 box" can count boxes, also when "box at home" is a place of the list.
+        if is_one && next.name.as_deref().is_some_and(is_counted) {
+            return true;
+        }
+        let leaves_it = next.name.is_some() || next.is_money_mark || leaves_the_number(&next.key, &next.typed);
+        if !is_one || next.sort != Sort::Word || next.is_number() || leaves_it {
+            return false;
+        }
+        let has_a_linker = self
+            .own()
+            .last()
+            .is_some_and(|last| last.is_word(|word| word.ends_with("ng")));
+        has_a_linker || !after.any(Token::is_number)
     }
 
     /// "Limang daan at dalawang", where the last part can also count what comes next.
@@ -1379,26 +1503,24 @@ impl Run<'_> {
                 (read_scaled(number, scale), false)
             }
             [first, second] if first.sort == Sort::Digits && second.sort == Sort::Digits => {
-                (Self::read_thousands(first, second), false)
+                (Self::read_thousands(first, second, 1), false)
             }
+            [first, comma, second] if comma.sort == Sort::Mark(',') => (Self::read_thousands(first, second, 3), false),
             words => read_words(words),
         }
     }
 
-    /// "3 270" is asked as 3,270 or as 3 and 270.
+    /// "3 270" and "1, 500" are asked as 3,270 or as 3 and 270. `longest` is for the digits before the space.
     ///
     /// Decided: it is never read alone, because an hour, a day, a table or a count before an amount looks the same. The
     /// price is a question for who writes thousands with a space.
-    fn read_thousands(first: &Token, second: &Token) -> Reading {
-        let is_first = first.key.len() == 1 && first.key != "0" && first.key.bytes().all(|byte| byte.is_ascii_digit());
-        let group = second
-            .key
-            .split_once('.')
-            .map_or(second.key.as_str(), |(group, _)| group);
-        let is_group = group.len() == 3 && group.bytes().all(|byte| byte.is_ascii_digit());
-        let joined = Amount::of(&format!("{},{}", first.key, second.key));
-        match (joined, Amount::of(&first.key), Amount::of(&second.key)) {
-            (Some(joined), Some(first), Some(second)) if is_first && is_group => Reading::Apart {
+    fn read_thousands(first: &Token, second: &Token, longest: usize) -> Reading {
+        let digits = first.digits();
+        let is_first = digits.len() <= longest && !digits.starts_with('0') && is_all_digits(digits);
+        let joined = Amount::of(&format!("{digits},{}", second.key));
+        let is_thousands = is_first && is_a_group(&second.key);
+        match (joined, Amount::of(digits), Amount::of(&second.key)) {
+            (Some(joined), Some(first), Some(second)) if is_thousands => Reading::Apart {
                 joined,
                 apart: [first, second],
             },
@@ -1447,7 +1569,15 @@ impl Run<'_> {
             _ => false,
         };
         let says_so = has_points || self.before(1) == "alas" || matches!(self.after(1), "am" | "pm" | "o'clock");
-        (is_hour && says_so).then_some(NotMoney::Time)
+        // "8.30 ng umaga": with its minutes an hour needs no more than the part of the day.
+        let has_minutes = matches!(self.own(), [only] if only.key.contains(['.', ':']) && is_hour_of_a_day(&only.key));
+        let part = if self.after(1) == "ng" {
+            self.after(2)
+        } else {
+            self.after(1)
+        };
+        let is_clock = has_minutes && (says_so || is_part_of_the_day(part) || matches!(part, "noon" | "nn"));
+        ((is_hour && says_so) || is_clock).then_some(NotMoney::Time)
     }
 
     /// A day beside a month, a year after a day, and an hour before a part of the day. Only the form of a date makes them no
@@ -1459,13 +1589,22 @@ impl Run<'_> {
         let before = (0..self.start)
             .rev()
             .filter(|at| !is_point_of_a_month(self.tokens, *at));
-        let mut before = before.map(|at| &self.tokens[at]).peekable();
-        before.next_if(|token| token.sort == Sort::Mark(','));
-        let comes_after_a_day = match (before.next(), before.next()) {
-            (Some(second), Some(first)) => is_month_and_day(first, second),
+        let before: Vec<&Token> = before.map(|at| &self.tokens[at]).take(5).collect();
+        let is_to =
+            |token: &Token| token.sort == Sort::Mark('-') || token.is_word(|to| matches!(to, "to" | "hanggang"));
+        let ends_a_range = matches!(before[..], [to, day, month, ..] if is_to(to) && is_month_and_day(month, day));
+        let without_a_comma = match before.as_slice() {
+            [comma, rest @ ..] if comma.sort == Sort::Mark(',') => rest,
+            all => all,
+        };
+        let comes_after_a_day = match without_a_comma {
+            [last, to, first, month, ..] if is_to(to) => is_day(last) && is_month_and_day(month, first),
+            [second, first, ..] => is_month_and_day(first, second),
             _ => false,
         };
-        let is_a_year = comes_after_a_day && matches!(self.own(), [year] if is_year(year));
+        let comes_after_a_month = without_a_comma.first().is_some_and(|month| month.is_word(is_any_month));
+        let is_in_this_century = |year: &Token| bare(&year.key).is_some_and(|year| (2000..2100).contains(&year));
+        let is_a_year = matches!(self.own(), [year] if (comes_after_a_day && is_year(year)) || (comes_after_a_month && is_in_this_century(year)));
         let month_after = if self.after(1) == "ng" {
             self.after(2)
         } else {
@@ -1478,7 +1617,9 @@ impl Run<'_> {
             || is_any_month(self.before(1))
             || is_any_month(month_after);
         let small = self.small();
-        let is_day = self.own()[0].sort == Sort::Digits && small.is_some_and(|day| (1..=31).contains(&day)) && is_near;
+        let is_a_day = self.own()[0].sort == Sort::Digits && small.is_some_and(|day| (1..=31).contains(&day));
+        let are_days = matches!(self.own(), [days] if is_a_range_of_days(&days.key));
+        let is_day = (is_a_day && (is_near || ends_a_range)) || (are_days && is_near);
         let is_hour = small.is_some_and(|hour| (1..=12).contains(&hour))
             && self.after(1) == "ng"
             && is_part_of_the_day(self.after(2));
@@ -1603,12 +1744,21 @@ fn is_end_of_part(token: &Token) -> bool {
 }
 
 fn is_month_and_day(first: &Token, second: &Token) -> bool {
-    let is_day = |token: &Token| {
-        bare(&token.key).is_some_and(|day| day <= 31)
-            || (token.sort == Sort::Digits && read_digits(&token.key).0 == IS_IT_MONEY)
-    };
     (first.is_word(is_any_month) && is_day(second))
         || (second.is_word(is_any_month) && (is_day(first) || first.key == "ng"))
+}
+
+fn is_day(token: &Token) -> bool {
+    bare(&token.key).is_some_and(|day| day <= 31)
+        || is_a_range_of_days(&token.key)
+        || (token.sort == Sort::Digits && read_digits(&token.key).0 == IS_IT_MONEY)
+}
+
+/// "18-20".
+fn is_a_range_of_days(key: &str) -> bool {
+    let is_day = |day: &str| bare(day).is_some_and(|day| day <= 31);
+    key.split_once('-')
+        .is_some_and(|(first, last)| is_day(first) && is_day(last))
 }
 
 fn is_year(token: &Token) -> bool {
@@ -1645,8 +1795,8 @@ fn read_digits(key: &str) -> (Reading, bool) {
     let (head, body, tail) = (&key[..first], &key[first..=last], &key[last + 1..]);
     match head {
         "" | "p" | "php" => (read_body(body, tail), false),
-        "tig" | "tig-" if tail.is_empty() => (read_plain(body), true),
-        "alas" | "alas-" if tail.is_empty() && is_hour(body) => (Reading::NotMoney(NotMoney::Time), false),
+        "tig" | "tig-" | "tag" | "tag-" | "tagda" | "tagda-" if tail.is_empty() => (read_plain(body), true),
+        "alas" | "alas-" if tail.is_empty() && is_hour_of_a_day(body) => (Reading::NotMoney(NotMoney::Time), false),
         "ika" | "ika-" if tail.is_empty() && bare(body).is_some_and(|day| day <= 31) => (IS_IT_MONEY, false),
         _ => unclear,
     }
@@ -1656,7 +1806,7 @@ fn read_body(body: &str, tail: &str) -> Reading {
     match tail {
         "" => read_signs(body),
         "k" => read_times_thousand(body),
-        "am" | "pm" if is_hour(body) => Reading::NotMoney(NotMoney::Time),
+        "am" | "pm" if is_hour_of_a_day(body) => Reading::NotMoney(NotMoney::Time),
         "st" | "nd" | "rd" | "th" if bare(body).is_some_and(|day| day <= 31) => IS_IT_MONEY,
         _ if is_money_word(tail) || tail == "p" => read_signs(body),
         _ if is_measure(tail) && is_glued_count(body) => Reading::NotMoney(NotMoney::Count),
@@ -1691,7 +1841,7 @@ fn read_signs(body: &str) -> Reading {
             _ => UNCLEAR,
         };
     }
-    if body.contains(':') && is_hour(body) {
+    if body.contains(':') && is_hour_of_a_day(body) {
         return Reading::NotMoney(NotMoney::Time);
     }
     if is_date(body) {
@@ -1750,8 +1900,9 @@ fn read_times(count: &str, each: &str) -> Reading {
     }
 }
 
-fn is_hour(text: &str) -> bool {
-    let (hour, minutes) = text.split_once(':').unwrap_or((text, "00"));
+/// Also with a point before the minutes, so it needs a word for the time beside it.
+fn is_hour_of_a_day(text: &str) -> bool {
+    let (hour, minutes) = text.split_once([':', '.']).unwrap_or((text, "00"));
     let is_hour =
         hour == "0" || hour == "00" || bare(hour.strip_prefix('0').unwrap_or(hour)).is_some_and(|hour| hour < 24);
     is_hour && minutes.len() == 2 && minutes.parse::<u8>().is_ok_and(|minutes| minutes < 60)

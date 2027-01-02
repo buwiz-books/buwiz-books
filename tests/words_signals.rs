@@ -406,9 +406,10 @@ static SURE: LazyLock<Regex> = LazyLock::new(|| {
             Says::Count | Says::CountThenAmount | Says::Date | Says::DateAtTheStart => {}
         }
     }
-    // A clause without a signal. "Ay" is none between a label and its amount.
+    // A clause without a signal. "Ay" is none between a label and its amount, and after the last amount only a small word, a
+    // listed name, a month or a word that begins a place or a person can stand.
     anywhere.push(format!(
-        r"(?:{plain} (?:(?:{plain}|ay) )*)?(?:\d+ (?:(?:{plain}|\d+) )*)?"
+        r"(?:{plain} (?:(?:{plain}|ay) )*)?(?:\d+ (?:(?:{plain} )*\d+ )*(?:(?:po|na|ng|kahapon) )*(?:(?:Tess|by|si|sina|ni|nina|may) (?:{plain} )*)?)?"
     ));
     let (form, end) = (anywhere.join("|"), at_the_end.join("|"));
     Regex::new(&format!("^(?:{form})(?:, (?:{form}))*(?:, (?:{end}))?$")).expect("a pattern")
@@ -500,7 +501,12 @@ fn assert_as_the_table(words: &[&str]) {
     let is_sure = !sure(&cut(&sentence)).is_empty();
     let with_names = format!("{sentence} ");
     let with_names = AFTER_SI.replace_all(&with_names, "$1 yelo ");
-    assert_eq!(is_sure, SURE.is_match(&with_names), "{sentence}");
+    // "150, 150" can be one amount of thousands.
+    let can_be_thousands = words
+        .windows(3)
+        .any(|three| is_number(&three[0]) && three[1] == "," && three[2] == "150");
+    let expected = SURE.is_match(&with_names) && !can_be_thousands;
+    assert_eq!(is_sure, expected, "{sentence}");
 }
 
 #[test]
@@ -627,11 +633,18 @@ fn a_count_is_sure_only_when_the_text_is_no_list_of_amounts() {
     let counts = [
         "20 sasakyan",
         "3 na washer",
-        "yelo 3 kilo 250",
-        "3 kilo @ 250",
+        "yelo 3 kilo 1,250",
+        "3 kilo @ 1,250",
         "90 motor lang",
     ];
-    let others = ["kaha 4,200", "sarado na", "250", "tatlong washer", "alas 8", "400 each"];
+    let others = [
+        "kaha 4,200",
+        "sarado na",
+        "1,250",
+        "tatlong washer",
+        "alas 8",
+        "400 each",
+    ];
     let amounts_first = [
         "500 yelo",
         "₱500 helper",
@@ -892,6 +905,26 @@ fn a_sentence_that_begins_with_a_signal_asks_about_the_amount_before_it() {
             let text = format!("{before}{end}Tubig 100.");
             assert_eq!(always_asked(&text, &lists()), [""; 0], "{text:?}");
         }
+    }
+}
+
+#[test]
+fn a_correction_asks_about_the_amount_before_it() {
+    for (text, expected) in [
+        ("Yelo 90, sabon 250 pala.", &["90", "250"][..]),
+        ("Yelo 90. Sabon 250, tubig 100 pala.", &["250", "100"]),
+        ("Yelo 90. Sabon 250 o tubig 100.", &["90", "250", "100"]),
+        ("Yelo 90, bawas 10.", &["90", "10"]),
+        ("Yelo 90. Bawas 10.", &["90", "10"]),
+        ("Yelo 90, tawad 10.", &["90", "10"]),
+        ("Yelo 90, discount 10.", &["90", "10"]),
+        ("Yelo 90, sukli 10.", &["90", "10"]),
+        ("Sabon 250, yelo 90, less 10.", &["90", "10"]),
+        ("Yelo 90, change 10.", &[]),
+        // A form says by itself what it takes back.
+        ("Sabon 250, yelo 90, 95 pala.", &[]),
+    ] {
+        assert_eq!(always_asked(text, &lists()), expected, "{text}");
     }
 }
 

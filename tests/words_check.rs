@@ -166,7 +166,7 @@ fn two_numbers_for_one_blank_are_both_asked() {
     let to = |goes_to: &str| json!([{ "number": "n1", "goes_to": goes_to }, { "number": "n2", "goes_to": goes_to }]);
     let two = [("n1", Question::TwoForOneBlank), ("n2", Question::TwoForOneBlank)];
     for goes_to in ["drawer_now", "i_took", "stays_for_tomorrow", "said_total"] {
-        assert_asks("Then 500, 300.", &to(goes_to), &two);
+        assert_asks("Then 500, 90.", &to(goes_to), &two);
     }
     let wallets = |first: &str, second: &str| {
         json!([
@@ -491,7 +491,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             &[("count", ""), ("75", "paid_out"), ("20", "paid_out")],
             true,
         ),
-        ("Palengke 850 sako 120.", &[("ask", ""), ("120", "paid_out")], false),
+        ("Palengke 850 sako 120.", &[("ask", ""), ("ask", "")], false),
         (
             "Tatlong helper, sweldo 1,500.",
             &[("count", ""), ("1500", "paid_out")],
@@ -500,7 +500,7 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
         ("Itlog 2 dosena @ 110.", &[("count", ""), ("2 x 110 = 220", "")], false),
         (
             "500 yelo, 30 tao, 90 sabon.",
-            &[("500", "paid_out"), ("ask", ""), ("90", "paid_out")],
+            &[("ask", ""), ("ask", ""), ("ask", "")],
             false,
         ),
         (
@@ -597,12 +597,12 @@ fn forty_more_sentences_lose_no_amount_and_guess_none() {
             true,
         ),
         (
-            "GCash 780, 870 pala, yelo 90.",
-            &[("780", "taken_back"), ("870", "wallet_in"), ("90", "paid_out")],
+            "GCash 1,780, 1,870 pala, yelo 90.",
+            &[("1780", "taken_back"), ("1870", "wallet_in"), ("90", "paid_out")],
             true,
         ),
         (
-            "Yelo 90, sorry, sabon 250.",
+            "Yelo 90, salamat, sabon 250.",
             &[("90", "paid_out"), ("250", "paid_out")],
             true,
         ),
@@ -713,12 +713,7 @@ fn a_correction_needs_the_words_of_the_sentence() {
         assert!(!closing(sentence, &both_paid).may_be_saved(), "{sentence}");
     }
     // No word corrects, so each number stays what it is.
-    for sentence in [
-        "Drawer 3,270, 3,720.",
-        "Drawer 3,270, sorry, 3,720.",
-        "Yelo 90, sorry late, tubig 780.",
-        "Yelo 90, tubig ay 95.",
-    ] {
+    for sentence in ["Drawer 3,270, 3,720.", "Yelo 90, tubig ay 95."] {
         assert_asks(sentence, &back_then_now, &[("n1", Question::WasItCorrected)]);
         assert_fits(sentence, &both_paid);
     }
@@ -731,6 +726,18 @@ fn a_correction_needs_the_words_of_the_sentence() {
         "Yelo 90. Mali, 95.",
         "Yelo 90. Ay mali. 95.",
         "Yelo 90, scratch that, 95.",
+        "Yelo 90, sorry, 95.",
+        "Yelo 90, actually 95.",
+        "Yelo 90, teka, 95.",
+        "Yelo 90, 95 rather.",
+        "Yelo 90, change to 95.",
+        "Yelo 90, palitan ng 95.",
+        "Yelo 90, delete, 95.",
+        "Yelo 90, burahin, 95.",
+        "Yelo 90 o 95.",
+        "Yelo 90 o kaya 95.",
+        "Yelo 90, o kaya 95.",
+        "Yelo 90, maling 95.",
         "Yelo 90. 95 pala.",
         "Yelo 90, mali yung tubig 95.",
         "Yelo 90, tubig 95 pala.",
@@ -754,8 +761,8 @@ fn a_correction_needs_the_words_of_the_sentence() {
     // A word about paying is in no form of a correction.
     let paid = |goes_to: &str| json!([{ "number": "n1", "goes_to": "taken_back" }, { "number": "n2", "goes_to": goes_to, "what": ["w1"], "person": "p2" }]);
     for sentence in [
-        "Nagbayad si Tess ng 150, 250 pala.",
-        "Nagbayad si Tess ng 150, ay mali, 250.",
+        "Nagbayad si Tess ng 150, 95 pala.",
+        "Nagbayad si Tess ng 150, ay mali, 95.",
     ] {
         assert!(!closing(sentence, &paid("old_debts_paid")).may_be_saved(), "{sentence}");
         assert!(!closing(sentence, &paid("paid_out")).may_be_saved(), "{sentence}");
