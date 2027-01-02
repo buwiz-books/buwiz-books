@@ -1685,6 +1685,30 @@ Nothing is saved from a sentence without the card: the person sees every number 
 
 The short lists have each name once, in the words of the sentence. Decided: a name is found exactly or not at all, because a wrong person on a card is worse than a new one. The price is one tap for a short name.
 
+**What a line of the answer puts on the card** (`a_line_goes_on_the_card_or_waits` walks this table, after the check of section 12)
+
+| The checked line | The card |
+|---|---|
+| A person or place of the short lists that fits one | This person or place |
+| The drawer as the place of a cost or of a paid debt | The blank of the place stays empty, which is the drawer |
+| A name that the answer calls new, and that a person of the business has | This person |
+| A name that nobody has | "New person: Baby". Save makes the person |
+| A name that nobody has, on one cost | Open: a cost names only people whom the business has |
+| A person or place that fits two | Open |
+| More than five words for a cost or for a name | Open, so that no card keeps a whole sentence |
+| An open number | It waits, with the amounts that our code read |
+
+**When the words are on.** A model reads sentences when it is in the list of the business for the task evening_words (or for texts), and its line in exam/evening/passed.json has the fingerprint of our text of now, 200 runs and 0 wrong. Every other model is skipped. The switch "Chat" of the AI settings turns the words off too. On a test server or a local one, BOOKS_EVENING_WORDS_TEST_MODEL names one more model, for tests and pictures.
+
+**What gives the empty card**
+
+| What happens | Calls to the AI |
+|---|---|
+| No model passed, the switch is off, the money of the day is used up, too many sentences in a minute, or no number in the sentence | 0 |
+| A wrong shape, and then a right one | 2, and the card is filled |
+| A wrong shape two times, or no answer two times in 15 seconds | 2, and the card is empty |
+| The right shape about a number, a word or a name that is not there | 1, and the card is empty |
+
 **Tests**
 
 - `one_sentence_then_save_gives_3850`: sentence 01, then 02 in Tagalog: the same card, one receipt.

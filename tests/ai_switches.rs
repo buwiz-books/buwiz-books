@@ -307,6 +307,7 @@ async fn a_switch_stops_exactly_its_own_tasks_in_its_own_workspace(app: Applicat
                 AiTaskName::AssistantPlan,
                 AiTaskName::AssistantQueryPlan,
                 AiTaskName::WorkspaceAssistant,
+                AiTaskName::EveningWords,
             ],
         ),
         ("statements", vec![AiTaskName::StatementExtraction]),

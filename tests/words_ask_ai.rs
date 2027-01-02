@@ -1,0 +1,361 @@
+//! What the AI gets about a sentence, and what its answer puts on the card.
+
+#[path = "support/shop.rs"]
+mod shop;
+#[path = "support/words_ai.rs"]
+mod words_ai;
+
+use app::words::ask_ai::{ask, fingerprint, is_on, request};
+use app::words::card::{Card, Goes, Who, money_as_typed};
+use app::words::names::{Names, Place, PlaceSort};
+use app::words::numbers::cut;
+use app::words::passed::{Passed, of_now};
+use app::words::slip::{Answer, Question, check};
+use laravel::foundation::Application;
+use laravel::http::client::{self, Request};
+use laravel::numeric::Decimal;
+use serde_json::{Value, json};
+use shop::Business;
+use words_ai::{MODEL, URL, add_model, calls, model_that_says, reply, right_model, sent, sentence, words_on};
+
+fn names() -> Names<u32> {
+    let places = [
+        (101, "Drawer", PlaceSort::Drawer),
+        (102, "Box at home", PlaceSort::Box),
+        (103, "GCash of Jen", PlaceSort::Wallet),
+        (104, "GCash of Tess", PlaceSort::Wallet),
+        (105, "Maya", PlaceSort::Wallet),
+    ];
+    let people = [(1, "Dodong"), (2, "Tess"), (3, "Ben"), (4, "Ben")];
+    Names {
+        people: people.map(|(id, name)| (id, name.to_owned())).into(),
+        places: places
+            .map(|(id, name, sort)| Place {
+                id,
+                name: name.to_owned(),
+                sort,
+            })
+            .into(),
+        costs: Vec::new(),
+    }
+}
+
+/// The card for this answer. Every number of the sentence is on it once.
+fn card(sentence: &str, answer: &Value) -> Card<u32> {
+    let (names, found) = (names(), names().find(sentence));
+    let cut = cut(sentence, &found.lists()).expect("a short text");
+    let answer: Answer = serde_json::from_value(answer.clone()).expect("the strict shape");
+    let checked = check(&cut, &found.lists(), &answer).expect("an answer about this sentence");
+    let card = Card::of(&cut, &names, &found, &checked);
+    let on_it = card.filled.len() + card.open.len() + card.not_money.len() + card.taken_back.len() + card.weak.len();
+    assert_eq!(on_it, cut.numbers().count(), "{sentence}");
+    assert!(!card.may_be_saved() || card.open.is_empty());
+    card
+}
+
+fn line(goes_to: &str, more: Value) -> Value {
+    let mut line = json!({ "number": "n1", "goes_to": goes_to });
+    line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    json!({ "action": if goes_to == "cost_total" { "cost.save" } else { "day.close" }, "lines": [line] })
+}
+
+#[test]
+fn a_line_goes_on_the_card_or_waits() {
+    let filled = |goes: Goes<u32>| (Some(goes), None);
+    let waits = |why: Question| (None, Some(why));
+    let table = [
+        ("Drawer 300", line("drawer_now", json!({})), filled(Goes::DrawerNow)),
+        (
+            "Ice 300",
+            line("paid_out", json!({ "what": ["w1"] })),
+            filled(Goes::PaidOut {
+                what: "Ice".into(),
+                person: None,
+                from: None,
+            }),
+        ),
+        // The drawer needs no place, and another place has its ID.
+        (
+            "Ice 300 kaha",
+            line("paid_out", json!({ "what": ["w1"], "place": "m1" })),
+            filled(Goes::PaidOut {
+                what: "Ice".into(),
+                person: None,
+                from: None,
+            }),
+        ),
+        (
+            "Ice 300 sa bahay, Dodong",
+            line("paid_out", json!({ "what": ["w1"], "place": "m1", "person": "p1" })),
+            filled(Goes::PaidOut {
+                what: "Ice".into(),
+                person: Some(Who::Known(1)),
+                from: Some(102),
+            }),
+        ),
+        (
+            "Maya 300",
+            line("wallet_in", json!({ "place": "m1" })),
+            filled(Goes::WalletIn { place: 105 }),
+        ),
+        // Two wallets have this name.
+        (
+            "GCash 300",
+            line("wallet_in", json!({ "place": "m1" })),
+            waits(Question::WhichPlace),
+        ),
+        (
+            "Dodong owes 300",
+            line("not_paid", json!({ "person": "p1" })),
+            filled(Goes::NotPaid { person: Who::Known(1) }),
+        ),
+        (
+            "Baby owes 300",
+            line("not_paid", json!({ "person_words": ["w1"] })),
+            filled(Goes::NotPaid {
+                person: Who::New("Baby".into()),
+            }),
+        ),
+        // The answer calls a person of the business new.
+        (
+            "Dodong owes 300",
+            line("not_paid", json!({ "person_words": ["w1"] })),
+            filled(Goes::NotPaid { person: Who::Known(1) }),
+        ),
+        // Two people have this name.
+        (
+            "Ben owes 300",
+            line("not_paid", json!({ "person": "p1" })),
+            waits(Question::Who),
+        ),
+        (
+            "Ben owes 300",
+            line("not_paid", json!({ "person_words": ["w1"] })),
+            waits(Question::Who),
+        ),
+        (
+            "Tess paid 300",
+            line("old_debts_paid", json!({ "person": "p1" })),
+            filled(Goes::OldDebtPaid {
+                person: Who::Known(2),
+                place: None,
+            }),
+        ),
+        ("I took 300", line("i_took", json!({})), filled(Goes::ITook)),
+        (
+            "Ice 300 cash",
+            line("cost_total", json!({ "what": ["w1"], "place": "m1" })),
+            filled(Goes::CostTotal {
+                what: "Ice".into(),
+                person: None,
+                from: 101,
+            }),
+        ),
+        // A cost names only people whom the business has.
+        (
+            "Ice 300 cash, Baby",
+            line(
+                "cost_total",
+                json!({ "what": ["w1"], "place": "m1", "person_words": ["w3"] }),
+            ),
+            waits(Question::Who),
+        ),
+        // No card keeps a whole sentence.
+        (
+            "ice and water and soap and rice 300",
+            line("paid_out", json!({ "what": ["w1", "w2", "w3", "w4", "w5", "w6"] })),
+            waits(Question::What),
+        ),
+    ];
+    for (sentence, answer, (goes, why)) in table {
+        let card = card(sentence, &answer);
+        assert_eq!(card.filled.first().map(|(_, goes)| goes.clone()), goes, "{sentence}");
+        assert_eq!(card.open.first().map(|open| open.why), why, "{sentence}");
+        for open in &card.open {
+            assert_eq!(
+                (open.number.as_str(), &open.amounts),
+                ("300", &vec!["300".to_owned()]),
+                "{sentence}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_person_is_named_on_the_card() {
+    let answer = line("not_paid", json!({ "person_words": ["w1"] }));
+    assert_eq!(card("Baby owes 300", &answer).new_people(), ["Baby"]);
+    let answer = line("not_paid", json!({ "person": "p1" }));
+    assert!(card("Dodong owes 300", &answer).new_people().is_empty());
+}
+
+#[test]
+fn an_open_number_offers_what_our_code_read() {
+    let card = card(
+        "Drawer 500. Washers 3 x 400",
+        &json!({ "action": "day.close", "lines": [] }),
+    );
+    let open: Vec<Value> = card.open.iter().map(|open| json!(open)).collect();
+    assert_eq!(
+        open[0],
+        json!({ "number": "500", "why": "left_out", "amounts": ["500"], "times": null })
+    );
+    let times = open.iter().find(|open| !open["times"].is_null()).expect("a product");
+    assert_eq!(times["amounts"], json!(["1,200", "400"]));
+    assert_eq!(times["times"], json!({ "count": 3, "each": "400", "total": "1,200" }));
+}
+
+#[test]
+fn an_amount_stands_on_the_card_as_a_person_types_it() {
+    for (amount, typed) in [
+        ("90", "90"),
+        ("3270", "3,270"),
+        ("3270.50", "3,270.5"),
+        ("1234567", "1,234,567"),
+        ("100", "100"),
+        ("0", "0"),
+    ] {
+        assert_eq!(money_as_typed(&amount.parse::<Decimal>().unwrap()), typed);
+    }
+}
+
+#[test]
+fn another_model_or_a_changed_text_is_off() {
+    let passed = Passed {
+        kind: "openai".into(),
+        model_id: MODEL.into(),
+        fingerprint: fingerprint(),
+        runs: 200,
+        wrong: 0,
+    };
+    let change = |change: fn(&mut Passed)| {
+        let mut line = passed.clone();
+        change(&mut line);
+        of_now(&[line]).len()
+    };
+    assert_eq!(
+        of_now(std::slice::from_ref(&passed)),
+        [(app::models::AiProviderKind::OpenAi, MODEL.into())]
+    );
+    assert_eq!(change(|line| line.fingerprint = "another text".into()), 0);
+    assert_eq!(change(|line| line.runs = 199), 0);
+    assert_eq!(change(|line| line.wrong = 1), 0);
+    assert_eq!(change(|line| line.kind = "nobody".into()), 0);
+    // The fingerprint is about our text and says nothing about the sentence.
+    let found = names().find("Ice 90");
+    let first = request(&cut("Ice 90", &found.lists()).unwrap(), &found);
+    assert!(!first.system.contains("Ice"));
+}
+
+#[laravel::test(app = words_on)]
+async fn only_a_model_that_passed_is_asked(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "words-other-model").await?;
+    let http = right_model();
+    assert!(!is_on(jen.id).await?);
+    add_model(jen.id, "another-model").await?;
+    assert!(!is_on(jen.id).await?);
+    let found = names().find(sentence(6));
+    let cut = cut(sentence(6), &found.lists()).unwrap();
+    assert_eq!(ask(jen.id, jen.owner.id as i64, &cut, &found).await, None);
+    http.assert_nothing_sent();
+    assert_eq!(calls(jen.id).await?, 0);
+    Ok(())
+}
+
+/// The file with the models that passed is empty, so a server without the test setting asks nobody.
+#[laravel::test]
+async fn without_a_passed_model_the_words_are_off(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "words-off").await?;
+    add_model(jen.id, MODEL).await?;
+    let http = right_model();
+    assert!(!is_on(jen.id).await?);
+    let found = names().find(sentence(6));
+    let cut = cut(sentence(6), &found.lists()).unwrap();
+    assert_eq!(ask(jen.id, jen.owner.id as i64, &cut, &found).await, None);
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test(app = words_on)]
+async fn wrong_shape_is_repaired_once_then_empty(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "words-shape").await?;
+    add_model(jen.id, MODEL).await?;
+    assert!(is_on(jen.id).await?);
+    let said = "Maya 200. Drawer 3,000.";
+    let found = names().find(said);
+    let cut = cut(said, &found.lists()).unwrap();
+    let right = json!({ "action": "day.close", "lines": [
+        { "number": "n1", "goes_to": "wallet_in", "place": "m1" }, { "number": "n2", "goes_to": "drawer_now" },
+    ]});
+    let with_an_amount = json!({ "action": "day.close", "lines": [
+        { "number": "n1", "goes_to": "wallet_in", "place": "m1", "amount": "9999" },
+    ]});
+    let of_another_sentence = json!({ "action": "day.close", "lines": [{ "number": "n9", "goes_to": "drawer_now" }] });
+    let owner = jen.owner.id as i64;
+    // What the model says the first and the second time, how often it is asked, and whether the words are read.
+    let table = [
+        (with_an_amount.to_string(), right.to_string(), 2, true),
+        (with_an_amount.to_string(), with_an_amount.to_string(), 2, false),
+        ("Sure! Drawer 3,000".into(), "Sorry".into(), 2, false),
+        // The shape is right, and the number is not in the sentence.
+        (of_another_sentence.to_string(), right.to_string(), 1, false),
+        (right.to_string(), String::new(), 1, true),
+    ];
+    let mut so_far = 0;
+    for (first, second, tries, is_read) in table {
+        let http = client::fake()
+            .with(URL, client::sequence().push(reply(&first)).push(reply(&second)))
+            .prevent_stray_requests();
+        let checked = ask(jen.id, owner, &cut, &found).await;
+        assert_eq!(checked.is_some(), is_read, "{first}");
+        assert_eq!(
+            checked.is_some_and(|checked| checked.may_be_saved()),
+            is_read,
+            "{first}"
+        );
+        http.assert_sent_count(tries);
+        so_far += tries as i64;
+        assert_eq!(calls(jen.id).await?, so_far);
+    }
+    // Away both times.
+    let http = client::fake()
+        .with(URL, client::failed_connection())
+        .prevent_stray_requests();
+    assert_eq!(ask(jen.id, owner, &cut, &found).await, None);
+    http.assert_sent_count(2);
+    // A text without a number is not sent.
+    let http = model_that_says(&right);
+    let found = names().find("Closed.");
+    let no_number = app::words::numbers::cut("Closed.", &found.lists()).unwrap();
+    assert_eq!(ask(jen.id, owner, &no_number, &found).await, None);
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test(app = words_on)]
+async fn only_names_in_the_sentence_go_to_the_ai(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "words-names").await?;
+    add_model(jen.id, MODEL).await?;
+    let mut all = names();
+    all.people = (0..98).map(|id| (1_000 + id, format!("Customer {id}"))).collect();
+    all.people.extend([(1, "Dodong".into()), (2, "Aling Tess".into())]);
+    assert_eq!(all.people.len(), 100);
+    let found = all.find(sentence(1));
+    let cut = cut(sentence(1), &found.lists()).unwrap();
+    let http = client::fake().with(URL, reply("{}")).prevent_stray_requests();
+    ask(jen.id, jen.owner.id as i64, &cut, &found).await;
+    http.assert_sent(|request: &Request| {
+        let text = request.data().to_string();
+        let sent = sent(request);
+        // The names stand as the sentence says them.
+        assert_eq!(sent["people"], json!([{ "p1": "Dodong" }, { "p2": "Tess" }]));
+        assert_eq!(sent["pieces"][0], json!({ "w1": "Closed" }));
+        assert_eq!(sent["pieces"][3], json!({ "n1": "3,270" }));
+        assert!(!text.contains("Customer") && !text.contains("Aling") && !text.contains("words-names"));
+        let mut keys: Vec<&String> = sent.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["costs", "people", "pieces", "places"]);
+        true
+    });
+    Ok(())
+}

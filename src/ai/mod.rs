@@ -39,6 +39,7 @@ pub enum AiTaskName {
     StatementExtraction,
     BankImportClassification,
     BankImportClassificationStructured,
+    EveningWords,
 }
 
 impl AiTaskName {
@@ -52,13 +53,16 @@ impl AiTaskName {
             Self::StatementExtraction => "statement_extraction",
             Self::BankImportClassification => "bank_import_classification",
             Self::BankImportClassificationStructured => "bank_import_classification_structured",
+            Self::EveningWords => "evening_words",
         }
     }
 
     /// The switch that people turn this task off with.
     pub fn switch(self) -> AiSwitch {
         match self {
-            Self::AssistantPlan | Self::AssistantQueryPlan | Self::WorkspaceAssistant => AiSwitch::Chat,
+            Self::AssistantPlan | Self::AssistantQueryPlan | Self::WorkspaceAssistant | Self::EveningWords => {
+                AiSwitch::Chat
+            }
             Self::StatementExtraction => AiSwitch::Statements,
             Self::BankImportClassification | Self::BankImportClassificationStructured => AiSwitch::BankCategories,
             Self::RuleScan => AiSwitch::RuleNotes,
@@ -123,6 +127,12 @@ pub const ROUTABLE_TASKS: &[AiTaskSpec] = &[
         capability: AiCapability::Text,
         label: "Bank import structured fallback",
         hint: "Structured text fallback when no decision model is configured.",
+    },
+    AiTaskSpec {
+        name: AiTaskName::EveningWords,
+        capability: AiCapability::Text,
+        label: "Sentence about an evening",
+        hint: "Puts the numbers of one sentence on the card that closes a day. Only models that passed the exam are asked.",
     },
 ];
 
@@ -241,21 +251,10 @@ impl CandidateRow {
     /// The second request to this model after a reply that could not be used, or `None` when only
     /// another model can help.
     fn second_request(&self, request: &AiRequest, reply: &ProviderReply) -> Option<AiRequest> {
-        if reply.refused {
-            return None;
-        }
-        if reply.truncated {
-            let limit = AiProviderKind::parse(&self.kind).map_or(request.max_tokens, |kind| {
-                providers::output_limit(kind, &self.model_id, request.max_tokens)
-            });
-            return Some(
-                request
-                    .clone()
-                    .max_tokens(limit.saturating_mul(2))
-                    .timeout(request.timeout.saturating_mul(2)),
-            );
-        }
-        request.schema.is_some().then(|| repair_request(request, &reply.text))
+        let limit = AiProviderKind::parse(&self.kind).map_or(request.max_tokens, |kind| {
+            providers::output_limit(kind, &self.model_id, request.max_tokens)
+        });
+        second_request(limit, request, reply)
     }
 
     fn estimate(&self, request: &AiRequest) -> TokenEstimate {
@@ -299,6 +298,8 @@ pub struct Ai {
     deadline: Option<Instant>,
     /// Models that the calls of this gateway ask after the others.
     moved_to_the_end: Vec<Uuid>,
+    /// The only models that the calls of this gateway ask, or nothing for all.
+    only: Option<Vec<(AiProviderKind, String)>>,
 }
 
 impl Ai {
@@ -308,7 +309,22 @@ impl Ai {
             user_id,
             deadline: None,
             moved_to_the_end: Vec::new(),
+            only: None,
         }
+    }
+
+    /// Asks only these models of the chain, each by its provider and its ID.
+    pub fn only(mut self, models: Vec<(AiProviderKind, String)>) -> Self {
+        self.only = Some(models);
+        self
+    }
+
+    fn may_ask(&self, row: &CandidateRow) -> bool {
+        self.only.as_ref().is_none_or(|models| {
+            models
+                .iter()
+                .any(|(kind, model_id)| kind.as_str() == row.kind && *model_id == row.model_id)
+        })
     }
 
     /// Stops `json`, `text`, `complete` and `decide` at `deadline`, across retries, fallback models
@@ -840,14 +856,18 @@ impl Ai {
         })
         .await
         .map(|chain| {
-            chain.map(|mut candidates| {
+            chain.and_then(|mut candidates| {
+                candidates.retain(|row| self.may_ask(row));
+                if candidates.is_empty() {
+                    return Err(AiError::Unconfigured(task.capability.as_str()));
+                }
                 candidates.sort_by_key(|row| {
                     (
                         row.status == "invalid",
                         self.moved_to_the_end.contains(&row.model_row_id),
                     )
                 });
-                candidates
+                Ok(candidates)
             })
         })
     }
@@ -1136,9 +1156,25 @@ async fn mark_connection_invalid(workspace_id: Uuid, connection_id: Uuid) -> lar
     .await
 }
 
+/// The request after an unusable reply, for a model whose answer to the first one could have `limit` tokens.
+pub(crate) fn second_request(limit: u32, request: &AiRequest, reply: &ProviderReply) -> Option<AiRequest> {
+    if reply.refused {
+        return None;
+    }
+    if reply.truncated {
+        return Some(
+            request
+                .clone()
+                .max_tokens(limit.saturating_mul(2))
+                .timeout(request.timeout.saturating_mul(2)),
+        );
+    }
+    request.schema.is_some().then(|| repair_request(request, &reply.text))
+}
+
 /// A refused reply is never an answer. Neither is a structured reply that was cut off: it can
 /// still parse with a part of its data missing.
-fn usable<T>(request: &AiRequest, reply: &ProviderReply, value: Option<T>) -> Option<T> {
+pub(crate) fn usable<T>(request: &AiRequest, reply: &ProviderReply, value: Option<T>) -> Option<T> {
     value.filter(|_| !reply.refused && (request.schema.is_none() || !reply.truncated))
 }
 
