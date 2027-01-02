@@ -1135,6 +1135,120 @@
         {"goes_to": "drawer_now", "amount": "3270"}
       ],
       "total": "3220"
+    },
+    {
+      "no": 41,
+      "language": "english",
+      "kind": "other_place",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed. Drawer 3,100. Market 1,200, ice 90 from GCash. GCash 640.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a3", "place": "m3"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3100"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Market", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "90", "what": "ice", "account": "Operating Expenses", "place": "gcash"},
+        {"goes_to": "wallet_in", "amount": "640", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2240"
+    },
+    {
+      "no": 42,
+      "language": "tagalog",
+      "kind": "other_place",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Kaha 3,000. Palengke 800. GCash 500. Nagbayad si Tess ng 150 sa GCash.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "old_debts_paid", "person": "p2", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3000"},
+        {"goes_to": "paid_out", "amount": "800", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "500", "place": "gcash"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Tess", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1450"
+    },
+    {
+      "no": 43,
+      "language": "mixed",
+      "kind": "other_place",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed na. Kaha 2,100. Soap 200. GCash 700. Kinuha ko 300 sa GCash.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "i_took", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2100"},
+        {"goes_to": "paid_out", "amount": "200", "what": "Soap", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "700", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "300", "why": "which_place"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2000"
+    },
+    {
+      "no": 44,
+      "language": "english",
+      "kind": "other_place",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer 1,900. Washers 600. GCash 450. Bank 1,000, a loan from my brother.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a2"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "money_in_no_sale", "place": "m4"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "1900"},
+        {"goes_to": "paid_out", "amount": "600", "what": "Washers", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "450", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "1,000", "why": "why_it_came_in"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1950"
     }
   ]
 }

@@ -4,7 +4,6 @@
   "models": [
     {
       "kind": "anthropic",
-      "base_url": null,
       "model_id": "claude-haiku-4-5",
       "api_key_env": "ANTHROPIC_API_KEY",
       "supports_json_schema": true,
@@ -13,7 +12,6 @@
     },
     {
       "kind": "openai",
-      "base_url": null,
       "model_id": "gpt-4.1-mini",
       "api_key_env": "OPENAI_API_KEY",
       "supports_json_schema": true,

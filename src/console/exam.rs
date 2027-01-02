@@ -4,7 +4,7 @@ use laravel::console::{Console, command};
 
 use crate::words::exam::{self, ConfigFile};
 
-/// Ask the models of a config file about the 40 sentences of the evening, each five times, for at most 5 dollars.
+/// Ask the models of a config file about the 44 sentences of the evening, each five times, for at most 5 dollars.
 #[command("exam:evening")]
 pub async fn evening(
     /// Path to the JSON configuration file.

@@ -45,10 +45,10 @@ fn run_that(has_to_ask: bool, gave: Gave) -> Run {
     }
 }
 
-/// 40 runs of sentences that have to ask and 160 of the others, all of them right.
+/// 50 runs of sentences that have to ask and 170 of the others, all of them right.
 fn good_runs() -> Vec<Run> {
-    let asked = (0..40).map(|_| run_that(true, Gave::Asked));
-    asked.chain((0..160).map(|_| run_that(false, Gave::Straight))).collect()
+    let asked = (0..50).map(|_| run_that(true, Gave::Asked));
+    asked.chain((0..170).map(|_| run_that(false, Gave::Straight))).collect()
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn a_model_passes_by_this_table() {
     type Change = fn(&mut Vec<Run>);
     let table: [(&str, Change, bool); 10] = [
         ("every run is right", |_| {}, true),
-        ("one of 200 is wrong", |runs| runs[100].gave = Gave::Wrong, false),
+        ("one of 220 is wrong", |runs| runs[100].gave = Gave::Wrong, false),
         (
             "one that has to ask does not",
             |runs| runs[0].gave = Gave::Straight,
@@ -68,23 +68,23 @@ fn a_model_passes_by_this_table() {
             false,
         ),
         (
-            "128 of 160 go straight in",
-            |runs| runs[40..72].iter_mut().for_each(|run| run.gave = Gave::Asked),
+            "136 of 170 go straight in",
+            |runs| runs[50..84].iter_mut().for_each(|run| run.gave = Gave::Asked),
             true,
         ),
         (
-            "127 of 160 go straight in",
-            |runs| runs[40..73].iter_mut().for_each(|run| run.gave = Gave::Nothing),
+            "135 of 170 go straight in",
+            |runs| runs[50..85].iter_mut().for_each(|run| run.gave = Gave::Nothing),
             false,
         ),
         (
-            "190 of 200 in 8 seconds",
-            |runs| runs[..10].iter_mut().for_each(|run| run.took_ms = 8_001),
+            "209 of 220 in 8 seconds",
+            |runs| runs[..11].iter_mut().for_each(|run| run.took_ms = 8_001),
             true,
         ),
         (
-            "189 of 200 in 8 seconds",
-            |runs| runs[..11].iter_mut().for_each(|run| run.took_ms = 8_001),
+            "208 of 220 in 8 seconds",
+            |runs| runs[..12].iter_mut().for_each(|run| run.took_ms = 8_001),
             false,
         ),
         ("one run is missing", |runs| drop(runs.pop()), false),
@@ -101,7 +101,7 @@ fn a_model_passes_by_this_table() {
 async fn a_model_with_the_right_answers_passes(_app: Application) -> laravel::Result<()> {
     let http = right_model();
     let report = run(&exam("0.1", "5")).await;
-    http.assert_sent_count(200);
+    http.assert_sent_count(220);
     let [model] = report.models.as_slice() else {
         panic!("one model");
     };
@@ -113,7 +113,7 @@ async fn a_model_with_the_right_answers_passes(_app: Application) -> laravel::Re
     assert!(wrong.is_empty(), "{wrong:?}");
     assert_eq!(
         (model.score.asked, model.score.straight),
-        ([40, 40], [160, 160]),
+        ([50, 50], [170, 170]),
         "{:?}",
         model.score
     );
@@ -121,14 +121,14 @@ async fn a_model_with_the_right_answers_passes(_app: Application) -> laravel::Re
         kind: "openai".into(),
         model_id: MODEL.into(),
         fingerprint: fingerprint(),
-        runs: 200,
+        runs: 220,
         wrong: 0,
     };
     assert_eq!(model.line.as_ref(), Some(&line));
     assert_eq!(of_now(&[line]).len(), 1);
     assert!(!report.stopped_by_the_cap);
-    // 200 calls with 2,200 tokens each.
-    assert_eq!(report.cost_usd, usd("0.044"));
+    // 220 calls with 2,200 tokens each.
+    assert_eq!(report.cost_usd, usd("0.0484"));
     Ok(())
 }
 
@@ -148,7 +148,7 @@ async fn one_wrong_amount_ready_to_save_fails_the_model(_app: Application) -> la
         .prevent_stray_requests();
     let report = run(&exam("0.1", "5")).await;
     let model = &report.models[0];
-    assert_eq!((model.score.runs, model.score.wrong), (200, 1));
+    assert_eq!((model.score.runs, model.score.wrong), (220, 1));
     assert!(!model.score.passed);
     assert_eq!(model.line, None);
     Ok(())
@@ -201,4 +201,18 @@ fn the_config_names_where_the_key_is() {
     .expect("the example has the right form");
     let error = file.resolve().err().expect("there is no key").to_string();
     assert_eq!(error, "NO_KEY_FOR_THIS_TEST is not set.");
+}
+
+/// The business chooses the address of such a provider, so a name of a model there can be any model.
+#[test]
+fn only_a_provider_with_its_own_address_has_an_exam() {
+    let example = include_str!("../exam/evening/config.example.json");
+    for (kind, has_one) in [("anthropic", true), ("openai_compatible", false), ("nobody", false)] {
+        let config = example
+            .replacen("anthropic", kind, 1)
+            .replace("ANTHROPIC_API_KEY", "PATH")
+            .replace("OPENAI_API_KEY", "PATH");
+        let file: ConfigFile = serde_json::from_str(&config).expect("the form of the example");
+        assert_eq!(file.resolve().is_ok(), has_one, "{kind}");
+    }
 }

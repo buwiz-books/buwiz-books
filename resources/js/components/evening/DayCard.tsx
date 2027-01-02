@@ -35,7 +35,7 @@ export function DayCard({
 }) {
     const { t } = useTexts();
     const { blanks, words } = card.view;
-    const places = usePlacesOfDay(blanks, shop);
+    const places = usePlacesOfDay(blanks, shop, people);
     return (
         <SaveCard
             card={card}

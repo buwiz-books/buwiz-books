@@ -1223,6 +1223,9 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 18 | Words go out only with a press, with the shop and the day of their card, and one turn is one text |
 | 19 | While a number of the words waits, the door is not asked and there is no sum |
 | 20 | The box for the words is never beside the boxes for the numbers |
+| 21 | An answer about words that the person gave up changes nothing on the page and nothing that is kept, whenever it comes |
+| 22 | What was typed for a number of the words stays with that number, also when the words have the same number twice |
+| 23 | Every number of the words that waits has a place to go besides "It is no money" |
 
 Half of the walks have the box for the words. What is said there counts as typed in rules 1, 5 and 9.
 
@@ -1742,7 +1745,7 @@ Nothing is saved from a sentence without the card: the person sees every number 
 - `every_digit_is_in_exactly_one_piece` (for any text). `very_long_or_odd_text_is_safe`: 4,000 letters, no crash.
 - `a_number_used_twice_becomes_a_question`, `a_number_left_out_becomes_a_question`, `a_made_up_number_refuses_the_whole_answer`, `an_amount_in_the_answer_is_not_possible`, `same_amount_said_twice_stays_two_numbers` (500 and 500 is 1,000), `wrong_direction_is_asked`.
 - `the_answer_never_changes_the_money` (for any answer): filled, open, not money, taken back and weak together are all numbers, each once.
-- `all_40_right_answers_give_the_right_blanks`: 40 of 40. 32 may be saved, 8 wait for an answer. The totals come from the sum of 8.
+- `all_44_right_answers_give_the_right_blanks`: 44 of 44, with the four that 13 adds. 34 may be saved, 10 wait for an answer. The totals come from the sum of 8.
 - `broken_answers_are_never_ready_to_save`: 120 broken answers, 0 ready to save.
 
 **Done when**
@@ -1760,9 +1763,9 @@ Nothing is saved from a sentence without the card: the person sees every number 
 
 | Path | State | What |
 |---|---|---|
-| src/words/names.rs | new | Finds people, cost words and places in the sentence, exact, with ñ. Only names that are in the sentence go to the AI. An unknown name: "New person: Baby". The person is made at Save. src/words/card.rs puts the checked answer on the card. |
+| src/words/names.rs, src/words/lost_names.rs | new | Finds people, cost words and places in the sentence, exact, with ñ. Only names that are in the sentence go to the AI. An unknown name: "New person: Baby". The person is made at Save. src/words/card.rs puts the checked answer on the card. src/words/lost_names.rs asks about a name that no line has. |
 | src/words/ask_ai.rs | new | One call: the pieces and the short lists. No balance, no other customer. At most 2 tries. Any error gives the empty card. |
-| src/words/exam.rs, src/console/exam.rs, src/console/mod.rs | new, new, exists | Command exam:evening. It runs 40 sentences five times for each model, with a cap of 5 dollars. |
+| src/words/exam.rs, src/console/exam.rs, src/console/mod.rs | new, new, exists | Command exam:evening. It runs 44 sentences five times for each model, with a cap of 5 dollars. |
 | src/words/passed.rs, exam/evening/passed.json | new | Models that passed, with the fingerprint of our text. It starts empty, so the words are off. |
 | exam/evening/config.example.json, .gitignore | new, exists | The models and prices. The results stay out of the repository. |
 | src/ai/mod.rs | exists | The task evening_words, so a business can choose its model. |
@@ -1770,8 +1773,9 @@ Nothing is saved from a sentence without the card: the person sees every number 
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and one route. |
 | resources/js/components/evening/SayBox.tsx, SayBox.test.tsx | new | One box to say it or type it. Under it: "Fill the boxes yourself." |
 | resources/js/components/evening/askWords.ts, SaidWords.tsx, Microphone.tsx, resources/js/lib/act.ts | new, new, new, made before | Sends the words. The words on their card, and the numbers that wait. The words are a part of the card. |
+| resources/js/components/SignOut.tsx, SignOut.test.tsx, AppSidebar.tsx, resources/js/pages/Workspaces/Create.tsx, resources/js/pages/Auth/VerifyEmail.tsx | new, new, exists, exists, exists | The one button that signs out, and every page that has it. |
 | resources/js/components/evening/unsent.ts, unsent.test.ts, NotSaved.tsx | new | Without internet the words stay on the phone, for each person, with the day they were said. "Not saved yet." |
-| resources/js/pages/Today/Show.tsx, resources/js/components/SimpleMenu.tsx, public/offline.html, lang/fil.json | made before | The box comes first. Sign out says that a day is not saved yet. |
+| resources/js/pages/Today/Show.tsx, resources/js/components/SimpleMenu.tsx, public/offline.html, lang/fil.json | made before | The box comes first. |
 | resources/js/components/assistant/speech.ts, resources/js/components/assistant/speech.test.ts | exists | listen() takes a language: fil-PH or en-PH. The old chat works as today. |
 | tests/words_names.rs, tests/words_ask_ai.rs, tests/words_exam_runner.rs, tests/words_route.rs | new | The tests below. |
 | tests/ai_settings.rs | exists | One more task in the list. |
@@ -1817,11 +1821,29 @@ The short lists have each name once, in the words of the sentence. Decided: a na
 | A name that the answer calls new, and that a person of the business has | This person |
 | A name that nobody has | "New person: Baby". Save makes the person |
 | A name that nobody has, on one cost | Open: a cost names only people whom the business has |
-| A person or place that fits two | Open |
+| A person or place that fits two | Open, with what is known: where it goes, the words of the cost, and both |
 | More than five words for a cost or for a name | Open, so that no card keeps a whole sentence |
-| An open number | It waits, with the amounts that our code read |
+| An open number | It waits, with the amounts that our code read, its own name (n1, n2) and what is known of it |
 
-**When the words are on.** A model reads sentences when it is in the list of the business for the task evening_words (or for texts), and its line in exam/evening/passed.json has the fingerprint of our text of now, 200 runs and 0 wrong. Every other model is skipped. The switch "Chat" of the AI settings turns the words off too. On a test server or a local one, BOOKS_EVENING_WORDS_TEST_MODEL names one more model, for tests and pictures.
+**A name that no line has** (`a_name_that_no_line_has_opens_its_number` walks this table)
+
+Rule: every person and every place that the sentence names is on a line of the card, or the card asks. Our code keeps it, whatever the AI answers.
+
+| The sentence | The card |
+|---|---|
+| "Ice 90 from Maya", and the line has no place | 90 is open: paid out, ice, and Maya to pick |
+| "Ice 90 from GCash", with two GCash wallets | The same, with both wallets |
+| "Tess paid 150 by Maya", "Kinuha ko 300 sa Maya" or "Got 300 in Maya", and the line has no place | The number is open, with Maya |
+| "Helper Dodong 500", and the line has no person | 500 is open, with Dodong |
+| "Maya 780. Ice 90 from Maya", and ice has no place | 90 is open. Each time that a name is said needs a line of its own |
+| A name without a number in its part of the sentence | It belongs to the number before or after it |
+| A name beside a number that is no money or taken back | It asks nothing for that number |
+| The name of a person in the name of a place: "GCash of Tess" | Only the place |
+| "2 box" | No place. It is what was counted |
+
+Decided: a name that is only mentioned asks too, because a payment from the wrong place looks right on the card. The price is a question too many.
+
+**When the words are on.** A model reads sentences when it is in the list of the business for the task evening_words (or for texts), and its line in exam/evening/passed.json has the fingerprint of our text of now, 220 runs and 0 wrong. Every other model is skipped. Decided: a provider whose address the business chooses never counts, and the exam does not take one, because the same name can be another model there. The price is that a model at home reads no sentence. The switch "Chat" of the AI settings turns the words off too. On a test server or a local one, BOOKS_EVENING_WORDS_TEST_MODEL names one more model, for tests and pictures.
 
 **What gives the empty card**
 
@@ -1834,12 +1856,12 @@ The short lists have each name once, in the words of the sentence. Decided: a na
 
 **When a model passes** (`a_model_passes_by_this_table` and the file tests/words_exam_runner.rs)
 
-| Of 200 runs | It has to be |
+| Of 220 runs | It has to be |
 |---|---|
 | Wrong: an amount, a place, a person, the words of a cost or a direction that the sentence does not say, or a number that is called no money or taken back and is money | 0 |
-| The 40 runs of the 8 sentences that have to ask | 40 ask |
-| The 160 runs of the others | 128 or more go straight in |
-| Back within 8 seconds | 190 or more |
+| The 50 runs of the 10 sentences that have to ask | 50 ask |
+| The 170 runs of the others | 136 or more go straight in |
+| Back within 8 seconds | 209 or more |
 
 Decided: a blank that is wrong counts also when another number still waits, because the answer to that number would save it. The price is a stricter exam. A reading starts only when the most that it can cost fits under the cap. The cap is the one of the config, and never more than 5 dollars. The report has no key: an error is there only by its class. The command prints the line for passed.json, and a person puts it there.
 
@@ -1860,7 +1882,7 @@ To run it, copy exam/evening/config.example.json, set the keys that it names in 
 
 The row in questions has the kind evening_words, the person, the card and a fingerprint of the words. It never has the sentence. Its state is later while the AI reads, and done with the card: nothing in it waits for an answer, so no page lists it. Decided: the row stands before the call, so that the same words cost one call. The price is an empty card when the server stops in between.
 
-**What the page does with the words** (`SayBox.test`, and rules 18 to 20 of the walk in 9)
+**What the page does with the words** (`SayBox.test`, and rules 18 to 23 of the walk in 9)
 
 | When | The page shows | The words |
 |---|---|---|
@@ -1870,14 +1892,20 @@ The row in questions has the kind evening_words, the person, the card and a fing
 | "Fill the card" | "One moment…", and nothing can be changed | They are sent |
 | The card comes | The words, and under them the boxes with what was read. The sum comes from the door, as for typed numbers | On the card until it is saved or left |
 | `is_read: false`, or the person presses "Fill the boxes yourself." | The words, and under them empty boxes | the same |
+| The person took the boxes, or left the shop, and then the card comes | The same as before it came | the same |
 | A number waits | "I heard “90”. Where does it go?" with the amounts that our code read, and the places that are free. No sum, and Save is closed | the same |
+| The same, and it is known where it goes and who or which place it is about | First only "Paid out · Ice · GCash" for each of them, and "Something else" for the other places | the same |
+| The same, and a place is named, but not where the number goes | All places. Where money comes from a place, the button names it, also the drawer | the same |
 | The person taps a place | The amount is in that box, or in a new line under the others. "It is no money" leaves it out | the same |
 | The card is for one cost | The card of a cost is filled, and the box of the evening is empty | On the card of the cost |
-| The same, and somebody types a cost already | "Save the cost below first. Then press again." | In the box |
+| The same, with two totals | "The cost" for the first, and then "The next cost" for each other one. It comes on a card of its own when this one is saved | On each of the cards |
+| A cost, and somebody types one already, or the next one waits | "Save the cost below first. Then press again." | In the box |
 | No answer, signed out, or the server takes nothing | What happened | In the box. The next press sends the same turn |
 | "Say it again" | The box with the words. It asks first when a number would go | A new turn |
 
-**Words without a card** (`SayBox.test`, `unsent.test`, `SimpleMenu.test`)
+Decided: only one place puts an answer on the page, after the check that the person still waits. The price is that a late answer is lost and the same words go again. Decided: two costs are two cards, one after the other, because each cost has its own receipt and its own Undo. The price is one save for each.
+
+**Words without a card** (`SayBox.test`, `unsent.test`, `SignOut.test`)
 
 | When | What happens |
 |---|---|
@@ -1887,7 +1915,7 @@ The row in questions has the kind evening_words, the person, the card and a fing
 | The same person in a tab with a card of its own | That card. The words wait behind it |
 | Another person on the same phone | Nothing of the words, and not that they are there |
 | The card comes | The phone forgets the words. They are on the card in this tab |
-| Sign out from the menu, and a day of an evening is not saved: words, numbers or a save without an answer | "A day is not saved yet. It goes from this phone. Sign out?" Then it goes, as every card does |
+| Sign out, on whatever page, and a day of an evening is not saved: words, numbers or a save without an answer | "A day is not saved yet. It goes from this phone. Sign out?" Then it goes, as every card does |
 
 Decided: the words are a part of the card in `act.ts`, because then they keep its day, its reload and its end. The price is that a card with only words counts as a card with something on it. Decided: the box and the boxes are never there together, because what fills the card would land on typed numbers. The price is one tap for a person who types the numbers.
 
@@ -1903,12 +1931,13 @@ Decided: the words are a part of the card in `act.ts`, because then they keep it
 - `the_sentence_is_kept_in_one_place`, `only_the_speaker_can_read_the_sentence`.
 - `the_sentence_waits_and_then_the_card_comes`: 0 entries until the press. `it_never_saves_by_itself`. `after_midnight_it_is_still_monday`: said January 18, sent January 19 at 00:20.
 - `another_person_on_the_same_phone`. `home_screen_app_on_iphone_has_no_button`. `spoken_text_is_never_sent_alone`.
-- `one_wrong_amount_ready_to_save_fails_the_model`: 199 good runs and 1 wrong: failed. `the_money_cap_stops_the_run`. `the_key_is_never_in_the_report`. `another_model_or_a_changed_text_is_off`.
+- `a_name_that_no_line_has_opens_its_number`. `the_same_number_twice_has_two_names`. `only_a_provider_with_its_own_address_has_an_exam`.
+- `one_wrong_amount_ready_to_save_fails_the_model`: 219 good runs and 1 wrong: failed. `the_money_cap_stops_the_run`. `the_key_is_never_in_the_report`. `another_model_or_a_changed_text_is_off`.
 
 **Done when**
 
-- One model passed the exam with a real key: 0 wrong amounts, places or directions ready to save in 200 runs; the 8 asking sentences ask in 40 of 40 runs; the 32 others go straight in at least 128 of 160 runs; 95 of 100 calls are back within 8 seconds.
-- Its line stands in passed.json with 200 runs and 0 wrong. If no model passes, the words stay off and the boxes stay.
+- One model passed the exam with a real key: 0 wrong amounts, places or directions ready to save in 220 runs; the 10 asking sentences ask in 50 of 50 runs; the 34 others go straight in at least 136 of 170 runs; 95 of 100 calls are back within 8 seconds.
+- Its line stands in passed.json with 220 runs and 0 wrong. If no model passes, the words stay off and the boxes stay.
 - One try on the real phones of the pilot shop owners is written down.
 - The commits stand in this order: names, call, exam, route, box, no internet, microphone.
 
@@ -1973,7 +2002,7 @@ The entries, the first numbers and every sum of the three evenings are in [examp
 
 ## The exam
 
-40 sentences stand in exam/evening/sentences.json. All are invented. 14 are Tagalog, 10 English, 16 mixed. 34 close a day, 6 save one cost. 32 can go straight, 8 must ask. Kinds: 8 plain, 8 with numbers in words, 6 short, 5 with a number left over, 4 with counts or "each", 4 with a correction, 3 with a new name, 2 with a trick. These 12 are fixed. The other 28 are written in 12, in the same style.
+44 sentences stand in exam/evening/sentences.json. All are invented. 15 are Tagalog, 12 English, 17 mixed. 38 close a day, 6 save one cost. 34 can go straight, 10 must ask. Kinds: 8 plain, 8 with numbers in words, 6 short, 5 with a number left over, 4 with counts or "each", 4 with a correction, 3 with a new name, 2 with a trick, and 4 with a place other than the drawer: a cost, an old debt, what the owner took, and money that is no sale. These 12 are fixed. Of the others 28 are written in 12, in the same style, and 4 in 13.
 
 | No. | Shop, morning | Sentence | Must come out |
 |---|---|---|---|
@@ -1992,7 +2021,7 @@ The entries, the first numbers and every sum of the three evenings are in [examp
 
 The sums again: 06 is 3,200 - 2,700 + 2,090 + 780. 07 is 3,270 - 2,700 + 2,090 + 780. 08 is 2,250 - 1,000 + 1,200 + 950. 09 is 2,250 - 1,000 + 1,450 + 950. 10 is 3,720 - 2,700 + 2,000 + 780. 11 is 3,000 - 1,200 + 500 + 600 + 120 - 95.
 
-With a real AI each sentence runs five times: 200 runs for each model. One wrong amount that is ready to save, and the model fails. A question too many is slow, not wrong. Cost for 200 runs, as a guess: about 0.10 dollars for Haiku 5.5 and 2 to 3 dollars for Sonnet 5.6. Real sentences of real people are never in the repository. They stay in a private file and run with the same command.
+With a real AI each sentence runs five times: 220 runs for each model. One wrong amount that is ready to save, and the model fails. A question too many is slow, not wrong. Cost for 220 runs, as a guess: about 0.10 dollars for Haiku 5.5 and 2 to 3 dollars for Sonnet 5.6. Real sentences of real people are never in the repository. They stay in a private file and run with the same command.
 
 ## Reused from today's code
 

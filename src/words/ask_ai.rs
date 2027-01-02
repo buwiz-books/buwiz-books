@@ -43,19 +43,21 @@ and never leave a number out. goes_to is one of these:
 - drawer_now: what was counted in the drawer now. The place is always the drawer, so leave place empty.
 - paid_out: a cost that was paid on this day. what has the words that say what was paid, usually one or two words. \
 Use all the words of a cost in the list. person is who got it, only if the message says so. place is where the \
-money came from, only if it is not the drawer.
+money came from.
 - wallet_in: money that came in through a wallet or a bank. place is needed.
 - not_paid: somebody bought and still owes it. person is needed.
-- old_debts_paid: somebody paid what they owed from before. person is needed.
-- i_took: money that the owner took for themselves.
-- money_in_no_sale: money that came in and is no sale.
+- old_debts_paid: somebody paid what they owed from before. person is needed. place is where the money went.
+- i_took: money that the owner took for themselves. place is where it came from.
+- money_in_no_sale: money that came in and is no sale. place is where the money went.
 - stays_for_tomorrow: what stays in the drawer for tomorrow.
 - said_total: the total of the day as the person says it.
-- cost_total: only with cost.save. The amount of the cost, with what, and with place for where it was paid from. \
-\"Cash\" is the drawer.
+- cost_total: only with cost.save. The amount of the cost, with what, and with place for where it was paid from.
 - not_money: a count, a time, a date or a percent.
 - taken_back: a number that the message corrects. The number after it takes its place.
 - not_sure: you do not know. It is always right to say not_sure, and it is never right to guess.
+
+For every kind of line: when the message names a place of the list for that money and it is not the drawer, give the \
+place. \"Cash\" is the drawer. Never leave out a person or a place that the message names for a number.
 
 For a person in the list use person. For a person who is not in the list leave person empty and point at the words of \
 the name with person_words, without a title. Fields that do not fit are null or an empty list.";

@@ -5,6 +5,7 @@ pub mod ask_ai;
 pub mod card;
 pub mod exam;
 pub mod forms;
+mod lost_names;
 pub mod names;
 pub mod numbers;
 pub mod passed;

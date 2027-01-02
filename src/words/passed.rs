@@ -21,8 +21,8 @@ pub struct Passed {
     pub wrong: usize,
 }
 
-/// How many runs an exam has: each of its 40 sentences five times.
-pub const RUNS: usize = 200;
+/// How many runs an exam has: each of its 44 sentences five times.
+pub const RUNS: usize = 220;
 
 static PASSED: LazyLock<Vec<Passed>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../exam/evening/passed.json")).expect("passed.json has lines of the exam")
@@ -32,12 +32,16 @@ static PASSED: LazyLock<Vec<Passed>> = LazyLock::new(|| {
 ///
 /// Decided: a line counts only with the fingerprint of the text of now, so a changed text turns the words off until a
 /// model passes again. The price is one exam for every change of a word in it.
+///
+/// Decided: a provider whose address the business chooses never counts, because the same name there can be another model.
+/// The price is that a model that runs at home reads no sentence.
 pub fn of_now(lines: &[Passed]) -> Vec<(AiProviderKind, String)> {
     let fingerprint = ask_ai::fingerprint();
     let counts = |line: &&Passed| line.fingerprint == fingerprint && line.runs == RUNS && line.wrong == 0;
     let lines = lines.iter().filter(counts);
     lines
         .filter_map(|line| Some((AiProviderKind::parse(&line.kind)?, line.model_id.clone())))
+        .filter(|(kind, _)| !kind.requires_base_url())
         .collect()
 }
 
@@ -79,7 +83,8 @@ mod tests {
     #[test]
     fn every_line_of_the_file_is_read() {
         for line in PASSED.iter() {
-            assert!(AiProviderKind::parse(&line.kind).is_some(), "{line:?}");
+            let kind = AiProviderKind::parse(&line.kind);
+            assert!(kind.is_some_and(|kind| !kind.requires_base_url()), "{line:?}");
             assert_eq!((line.runs, line.wrong), (RUNS, 0), "{line:?}");
         }
     }

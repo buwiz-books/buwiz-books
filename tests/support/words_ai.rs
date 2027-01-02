@@ -55,7 +55,7 @@ fn without_spaces(text: &str) -> String {
     text.split_whitespace().collect()
 }
 
-/// The right answer about one of the 40 sentences, for the short lists of this request.
+/// The right answer about one of the 44 sentences, for the short lists of this request.
 pub fn right_answer(request: &Request) -> Value {
     let sent = sent(request);
     let asked = without_spaces(&joined(&sent["pieces"]));

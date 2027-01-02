@@ -6,6 +6,7 @@ import {
     DONE,
     look,
     open,
+    openNumber,
     PAGE,
     READY,
     save,
@@ -22,6 +23,7 @@ import {
     type Reply,
 } from './testEvening';
 import type { Recognition } from '@/components/assistant/speech';
+import TodayShow from '@/pages/Today/Show';
 import { emptyEvening } from './Boxes';
 import type { Line } from '@/types/act';
 
@@ -63,7 +65,7 @@ const OPEN_90 = {
         paid_out: CARD_OF_WORDS.blanks.paid_out.slice(0, 2),
         wallet_in: CARD_OF_WORDS.blanks.wallet_in,
     },
-    open: [{ number: '90', why: 'what', amounts: ['90'], times: null }],
+    open: [openNumber({ number: '90' })],
 };
 const COST = {
     ...CARD_OF_WORDS,
@@ -337,12 +339,10 @@ it('a number with two readings waits for the one that the person picks or types'
     const mounted = await openToSay();
     const open = [
         {
-            number: '3 x 400',
-            why: 'times',
-            amounts: ['1,200', '400'],
+            ...openNumber({ number: '3 x 400', amounts: ['1,200', '400'] }),
             times: { count: 3, each: '400', total: '1,200' },
         },
-        { number: '90', why: 'what', amounts: [], times: null },
+        openNumber({ name: 'n4', number: '90', amounts: [] }),
     ];
     await say(mounted, 'Words', { ...CARD_OF_WORDS, blanks: {}, open });
     expect(mounted.text()).toContain('3 times 400 is 1,200?');
@@ -352,7 +352,7 @@ it('a number with two readings waits for the one that the person picks or types'
     await tap(mounted, 'Paid out');
     expect(valueOf(mounted, 'paid_out.0.amount')).toBe('1,200');
     expect(mounted.text()).toContain('Say first where “90” goes.');
-    const field = tagsOf(mounted).find(({ id }) => String(id).endsWith('.90.0'))!.id as string;
+    const field = tagsOf(mounted).find(({ id }) => String(id).endsWith('.n4'))!.id as string;
     mounted.change(field, '90');
     await tap(mounted, 'I took');
     expect(valueOf(mounted, 'i_took')).toBe('90');
@@ -380,6 +380,196 @@ it('a cost that somebody types is not written over', async () => {
     expect(valueOf(mounted, 'amount')).toBe('40');
     expect(valueOf(mounted, 'say')).toBe('Bought ice 90 from the drawer');
     expect(mounted.text()).toContain('Save the cost below first. Then press again.');
+});
+
+/** What the page shows and keeps. */
+const everything = (mounted: Mounted) =>
+    JSON.stringify([
+        mounted.text(),
+        tagsOf(mounted).map(({ id, value }) => [id, value]),
+        [...server.tab],
+        [...server.phone],
+    ]);
+
+it.each<[string, object]>([
+    ['a day', CARD_OF_WORDS],
+    ['a cost', COST],
+])('an answer that the person gave up changes nothing: %s', async (_name, card) => {
+    const mounted = await openToSay();
+    let come: (card: object) => void = () => {};
+    await say(mounted, 'Bought ice 90 from the drawer', new Promise<object>((resolve) => (come = resolve)));
+    await tap(mounted, 'Fill the boxes yourself.');
+    const before = everything(mounted);
+    come(card);
+    await settle(mounted);
+    expect(everything(mounted)).toBe(before);
+    expect(has(mounted, 'amount')).toBe(false);
+});
+
+it('a cost that comes after the person went to the other shop is not there, and comes once with the next press', async () => {
+    const shops = [CARINDERIA, { ...CARINDERIA, id: 'shop-2', name: 'Carwash' }];
+    const at = (shop: string) => <TodayShow key={shop} {...PAGE} canSay shops={shops} evening={{ ...OPEN, shop }} />;
+    const mounted = await openToSay({ shops });
+    let come: (card: object) => void = () => {};
+    await say(mounted, 'Bought ice 90 from the drawer', new Promise<object>((resolve) => (come = resolve)));
+    mounted.rerender(at('shop-2'));
+    await settle(mounted);
+    const before = everything(mounted);
+    come(COST);
+    await settle(mounted);
+    expect(everything(mounted)).toBe(before);
+    expect(has(mounted, 'amount')).toBe(false);
+
+    mounted.rerender(at('shop-1'));
+    await settle(mounted);
+    expect(valueOf(mounted, 'say')).toBe('Bought ice 90 from the drawer');
+    server.cards.push(COST);
+    await save(mounted);
+    expect(valueOf(mounted, 'amount')).toBe('90');
+    expect(server.phone.size).toBe(0);
+    await look(READY);
+});
+
+it('the same number twice: each keeps what was typed for it', async () => {
+    const mounted = await openToSay();
+    const twice = ['n1', 'n2'].map((name) => openNumber({ name, number: '3.270', amounts: [] }));
+    await say(mounted, 'Words', { ...CARD_OF_WORDS, blanks: {}, open: twice });
+    const fieldOf = (name: string) =>
+        tagsOf(mounted).find(({ id, onChange }) => onChange && String(id).endsWith(`.${name}`))!;
+    mounted.change(fieldOf('n1').id as string, '3,270');
+    await tap(mounted, 'In the drawer now');
+    expect(valueOf(mounted, 'drawer_now')).toBe('3,270');
+    expect(fieldOf('n2').value).toBe('');
+    mounted.change(fieldOf('n2').id as string, '3.27');
+    await tap(mounted, 'I took');
+    expect(valueOf(mounted, 'i_took')).toBe('3.27');
+    await look(READY);
+});
+
+const buttons = (mounted: Mounted) =>
+    tagsOf(mounted)
+        .filter((props) => 'onClick' in props)
+        .map(({ children }) => children)
+        .filter((label) => typeof label === 'string');
+
+/** Each row: what is known, the buttons that the person sees first, one of them, and the line that it makes. */
+const NAMED: Array<[string, object, string[], string, object]> = [
+    [
+        'two places',
+        { goes_to: 'paid_out', what: 'Ice', places: ['gcash', 'box'] },
+        ['Paid out · Ice · GCash', 'Paid out · Ice · Box at Home'],
+        'Paid out · Ice · GCash',
+        { paid_out: [{ what: 'Ice', amount: '90', person: '', from: 'gcash' }] },
+    ],
+    [
+        'one place that the answer left out, and a person',
+        { goes_to: 'old_debts_paid', people: ['tess'], places: ['gcash'] },
+        ['Old debt paid · Tess · GCash'],
+        'Old debt paid · Tess · GCash',
+        { old_debts_paid: [{ person: 'tess', amount: '90', place: 'gcash' }] },
+    ],
+    [
+        'two people',
+        { goes_to: 'not_paid', people: ['tess', 'dodong'] },
+        ['Not paid yet · Tess', 'Not paid yet · Dodong'],
+        'Not paid yet · Dodong',
+        { not_paid: [{ person: 'dodong', amount: '90' }] },
+    ],
+    [
+        'a wallet that a person is named with',
+        { goes_to: 'wallet_in', people: ['tess'], places: ['gcash'] },
+        ['GCash'],
+        'GCash',
+        { wallet_in: [{ place: 'gcash', amount: '90' }] },
+    ],
+];
+it.each(NAMED)('the card offers first what the words name: %s', async (_name, known, labels, label, after) => {
+    const mounted = await openToSay();
+    await say(mounted, 'Words', { ...OPEN_90, blanks: {}, open: [openNumber({ number: '90', known })] });
+    const all = buttons(mounted);
+    expect(all.slice(0, all.indexOf('Something else'))).toEqual(labels);
+    await tap(mounted, label);
+    const kept = [...server.tab.values()].map((card) => JSON.parse(card) as { blanks: object })[0];
+    expect(kept.blanks).toMatchObject(after);
+    await look(READY);
+});
+
+it('a place that the words name is on every button that money can come from', async () => {
+    const mounted = await openToSay();
+    const known = { goes_to: 'i_took', places: ['gcash'] };
+    await say(mounted, 'Words', { ...OPEN_90, blanks: {}, open: [openNumber({ number: '90', known })] });
+    const drawer = CARINDERIA.places.find(({ id }) => id === 'drawer')!.name;
+    const all = buttons(mounted);
+    for (const label of [
+        'Paid out · GCash',
+        `Paid out · ${drawer}`,
+        'Old debt paid · GCash',
+        `Old debt paid · ${drawer}`,
+        `I took · ${drawer}`,
+        'Money in, no sale · GCash',
+    ])
+        expect(all).toContain(label);
+    for (const silent of ['Paid out', 'Old debt paid', 'I took']) expect(all).not.toContain(silent);
+});
+
+const TWO_COSTS = {
+    ...COST,
+    blanks: {},
+    open: [
+        openNumber({ name: 'n1', number: '90', known: { what: 'ice' } }),
+        openNumber({ name: 'n2', number: '250', known: { what: 'soap' } }),
+    ],
+};
+
+it('two costs in one sentence are two cards, one after the other', async () => {
+    const mounted = await openToSay();
+    await say(mounted, 'Bought ice 90 and soap 250', TWO_COSTS);
+    await tap(mounted, 'The cost · ice');
+    expect(buttons(mounted)).toContain('The next cost · soap');
+    await tap(mounted, 'The next cost · soap');
+    expect(mounted.text()).toContain('The next cost: 250 · soap');
+    expect(valueOf(mounted, 'amount')).toBe('90');
+    await look(READY);
+    server.page = PAGE;
+    const cost = (amount: string) => ({
+        answer: 'done',
+        receipt: { id: `r-${amount}`, action: 'cost.save', blanks: { amount, day: '2027-01-18' }, records: [] },
+    });
+    const saveCost = async (one: Mounted, amount: string) => {
+        server.replies.push(cost(amount) as never);
+        const form = one.find((props) => 'onSubmit' in props && props['aria-label'] === 'Add a cost');
+        (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+        await settle(one);
+    };
+    await saveCost(mounted, '90');
+    expect(saves().map(({ blanks }) => blanks.amount)).toEqual(['90']);
+    expect(buttons(mounted)).toContain('The next cost');
+
+    // The page closes between the two.
+    server.replies.push(READY);
+    const again = await openToSay();
+    expect(valueOf(again, 'amount')).toBe('250');
+    expect(valueOf(again, 'what')).toBe('soap');
+    expect(again.text()).toContain('Bought ice 90 and soap 250');
+    await look();
+    await saveCost(again, '250');
+    expect(saves().map(({ blanks }) => blanks.amount)).toEqual(['90', '250']);
+    expect(buttons(again)).toContain('Add a cost');
+    expect(server.tab.size).toBe(0);
+});
+
+it('the next cost comes too when the person says that the first one is there already', async () => {
+    const mounted = await openToSay();
+    await say(mounted, 'Bought ice 90 and soap 250', TWO_COSTS);
+    await tap(mounted, 'The cost · ice');
+    await tap(mounted, 'The next cost · soap');
+    await look(READY);
+    const form = mounted.find((props) => 'onSubmit' in props && props['aria-label'] === 'Add a cost');
+    server.replies.push({ answer: 'question', question: 'another_one', words: 'Another one?' } as never);
+    (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+    await settle(mounted);
+    await tap(mounted, 'No', READY);
+    expect(valueOf(mounted, 'amount')).toBe('250');
 });
 
 /** A browser with speech. `hears` is what it understood so far, and `ends` a silence. */

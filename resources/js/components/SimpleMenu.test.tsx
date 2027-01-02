@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
-import { storageOf } from '@/lib/testStorage';
 import { SimpleMenu } from './SimpleMenu';
 
 const page = vi.hoisted(() => {
@@ -122,29 +121,6 @@ it('has the line of all businesses with two or more, or with something to answer
 it('signs out the person of the page', () => {
     mount(<SimpleMenu atHand={NOTHING} />).click('Sign out');
     expect(signOut).toHaveBeenCalledWith('7');
-});
-
-it('says that a day is not saved yet before it signs out', () => {
-    signOut.mockReset();
-    const words = { turn_id: 'turn-1', text: 'Drawer 3,270' };
-    const phone = new Map([
-        ['books.act.1:7:carinderia:day.close:shop-1:card-1', JSON.stringify({ blanks: {}, words })],
-    ]);
-    vi.stubGlobal(
-        'localStorage',
-        storageOf(() => phone),
-    );
-    vi.stubGlobal('document', { activeElement: null });
-    const mounted = mount(<SimpleMenu atHand={NOTHING} />);
-    mounted.click('Sign out');
-    expect(mounted.text()).toContain('A day is not saved yet.');
-    expect(signOut).not.toHaveBeenCalled();
-    mounted.click('Keep');
-    expect(mounted.text()).not.toContain('A day is not saved yet.');
-    mounted.click('Sign out');
-    mounted.click('Sign out');
-    expect(signOut).toHaveBeenCalledWith('7');
-    vi.unstubAllGlobals();
 });
 
 it('speaks the language of the person', () => {

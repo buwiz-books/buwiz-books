@@ -181,6 +181,153 @@ fn a_line_goes_on_the_card_or_waits() {
     }
 }
 
+/// The table "A name that no line has" of section 13.
+#[test]
+fn a_name_that_no_line_has_opens_its_number() {
+    let paid = |number: &str, word: &str, place: Value| json!({ "number": number, "goes_to": "paid_out", "what": [word], "place": place });
+    let day = |lines: Value| json!({ "action": "day.close", "lines": lines });
+    let drawer = |number: &str| json!({ "number": number, "goes_to": "drawer_now" });
+    let none = || Value::Null;
+    // The number that waits, where it goes, and the people and the places that the person picks from.
+    type Waits<'a> = (&'a str, Value, &'a [u32], &'a [u32]);
+    let table: Vec<(&str, Value, Vec<Waits>)> = vec![
+        // The answer has the name.
+        ("Ice 90 from Maya", day(json!([paid("n1", "w1", json!("m1"))])), vec![]),
+        ("Ice, 90, Maya", day(json!([paid("n1", "w1", json!("m1"))])), vec![]),
+        ("Ice 90 cash", day(json!([paid("n1", "w1", none())])), vec![]),
+        // Two wallets have it: the line keeps its words.
+        (
+            "Ice 90 from GCash",
+            day(json!([paid("n1", "w1", json!("m1"))])),
+            vec![("90", json!("paid_out"), &[], &[103, 104])],
+        ),
+        // The answer leaves it out, for each kind of line.
+        (
+            "Ice 90 from Maya",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("90", json!("paid_out"), &[], &[105])],
+        ),
+        (
+            "Ice, 90, Maya",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("90", json!("paid_out"), &[], &[105])],
+        ),
+        (
+            "Tess paid 150 by Maya",
+            day(json!([{ "number": "n1", "goes_to": "old_debts_paid", "person": "p1" }])),
+            vec![("150", json!("old_debts_paid"), &[2], &[105])],
+        ),
+        (
+            "Tess paid her old 150 by Maya",
+            day(json!([{ "number": "n1", "goes_to": "old_debts_paid", "person": "p1" }])),
+            vec![("150", none(), &[2], &[105])],
+        ),
+        (
+            "I took 300 from Maya",
+            day(json!([{ "number": "n1", "goes_to": "i_took" }])),
+            vec![("300", none(), &[], &[105])],
+        ),
+        (
+            "Kinuha ko 300 sa Maya",
+            day(json!([{ "number": "n1", "goes_to": "i_took" }])),
+            vec![("300", json!("i_took"), &[], &[105])],
+        ),
+        // The check asks already, and the name goes with the number.
+        (
+            "Kinuha ko 300 sa Maya",
+            day(json!([{ "number": "n1", "goes_to": "i_took", "place": "m1" }])),
+            vec![("300", json!("i_took"), &[], &[105])],
+        ),
+        (
+            "Got 300 in Maya",
+            day(json!([{ "number": "n1", "goes_to": "money_in_no_sale" }])),
+            vec![("300", none(), &[], &[105])],
+        ),
+        (
+            "Ice 90 from Maya",
+            json!({ "action": "cost.save", "lines": [{ "number": "n1", "goes_to": "cost_total", "what": ["w1"] }] }),
+            vec![("90", json!("cost_total"), &[], &[105])],
+        ),
+        (
+            "Ice 90 from Maya and cash",
+            json!({ "action": "cost.save", "lines": [{ "number": "n1", "goes_to": "cost_total", "what": ["w1"], "place": "m2" }] }),
+            vec![("90", json!("cost_total"), &[], &[105, 101])],
+        ),
+        // Every time that a name is said needs a line, and the one beside it can not hide the other.
+        (
+            "Maya 780. Ice 90 from Maya",
+            day(json!([{ "number": "n1", "goes_to": "wallet_in", "place": "m1" }, paid("n2", "w2", none())])),
+            vec![("90", json!("paid_out"), &[], &[105])],
+        ),
+        (
+            "Ice, 90, Maya, soap, 250, Maya",
+            day(json!([paid("n1", "w1", none()), paid("n2", "w3", json!("m1"))])),
+            vec![("90", json!("paid_out"), &[], &[105])],
+        ),
+        // A person too.
+        (
+            "Helper Dodong 500",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("500", json!("paid_out"), &[1], &[])],
+        ),
+        (
+            "Maya 780 from Tess",
+            day(json!([{ "number": "n1", "goes_to": "wallet_in", "place": "m1" }])),
+            vec![("780", json!("wallet_in"), &[2], &[105])],
+        ),
+        (
+            "Ben owes 20",
+            day(json!([{ "number": "n1", "goes_to": "not_paid", "person": "p1" }])),
+            vec![("20", json!("not_paid"), &[3, 4], &[])],
+        ),
+        // What waits gets the name, and the line beside it stays.
+        (
+            "Drawer 500. Ice 90 and soap 250 from Maya",
+            day(json!([drawer("n1")])),
+            vec![("90", none(), &[], &[105]), ("250", none(), &[], &[105])],
+        ),
+        // The number before is taken back, and a box that is counted is no place.
+        (
+            "Maya 500, mali, 600 pala",
+            day(
+                json!([{ "number": "n1", "goes_to": "taken_back" }, { "number": "n2", "goes_to": "wallet_in", "place": "m1" }]),
+            ),
+            vec![],
+        ),
+        ("Bigas, 2 box, 2,400", day(json!([paid("n2", "w1", none())])), vec![]),
+        // Without a number in its clause and its sentence it belongs to the one before.
+        (
+            "Ice 90. From Maya.",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("90", json!("paid_out"), &[], &[105])],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (sentence, answer, waits) in table {
+        let card = card(sentence, &answer);
+        let open: Vec<Value> = card
+            .open
+            .iter()
+            .map(|open| json!([open.number, open.known.goes_to, open.known.people, open.known.places]))
+            .collect();
+        let expected: Vec<Value> = waits
+            .into_iter()
+            .map(|(number, goes_to, people, places)| json!([number, goes_to, people, places]))
+            .collect();
+        if open != expected {
+            wrong.push(format!("{sentence}: {open:?}, and not {expected:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_same_number_twice_has_two_names() {
+    let card = card("Yelo 90, ice 90", &json!({ "action": "day.close", "lines": [] }));
+    let names: Vec<&str> = card.open.iter().map(|open| open.name.as_str()).collect();
+    assert_eq!(names, ["n1", "n2"]);
+}
+
 #[test]
 fn a_new_person_is_named_on_the_card() {
     let answer = line("not_paid", json!({ "person_words": ["w1"] }));
@@ -198,7 +345,10 @@ fn an_open_number_offers_what_our_code_read() {
     let open: Vec<Value> = card.open.iter().map(|open| json!(open)).collect();
     assert_eq!(
         open[0],
-        json!({ "number": "500", "why": "left_out", "amounts": ["500"], "times": null })
+        json!({
+            "name": "n1", "number": "500", "why": "left_out", "amounts": ["500"], "times": null,
+            "known": { "goes_to": null, "what": null, "people": [], "places": [101] },
+        })
     );
     let times = open.iter().find(|open| !open["times"].is_null()).expect("a product");
     assert_eq!(times["amounts"], json!(["1,200", "400"]));
@@ -225,7 +375,7 @@ fn another_model_or_a_changed_text_is_off() {
         kind: "openai".into(),
         model_id: MODEL.into(),
         fingerprint: fingerprint(),
-        runs: 200,
+        runs: 220,
         wrong: 0,
     };
     let change = |change: fn(&mut Passed)| {
@@ -238,9 +388,18 @@ fn another_model_or_a_changed_text_is_off() {
         [(app::models::AiProviderKind::OpenAi, MODEL.into())]
     );
     assert_eq!(change(|line| line.fingerprint = "another text".into()), 0);
-    assert_eq!(change(|line| line.runs = 199), 0);
+    assert_eq!(change(|line| line.runs = 219), 0);
     assert_eq!(change(|line| line.wrong = 1), 0);
     assert_eq!(change(|line| line.kind = "nobody".into()), 0);
+    // The business chooses the address, so the same name can be another model.
+    for kind in ["openai_compatible", "systemone_compatible", "classifier"] {
+        assert!(app::models::AiProviderKind::parse(kind).is_some(), "{kind}");
+        let line = Passed {
+            kind: kind.into(),
+            ..passed.clone()
+        };
+        assert_eq!(of_now(&[line]), [], "{kind}");
+    }
     // The fingerprint is about our text and says nothing about the sentence.
     let found = names().find("Ice 90");
     let first = request(&cut("Ice 90", &found.lists()).unwrap(), &found);

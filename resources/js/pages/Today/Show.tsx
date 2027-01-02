@@ -18,7 +18,7 @@ import { FixCard } from '@/components/evening/FixCard';
 import { emptyFix } from '@/components/evening/fixOf';
 import { GoOn, RestCard, RestDay, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { askWords, NOT_READ } from '@/components/evening/askWords';
-import { SaidWords } from '@/components/evening/SaidWords';
+import { SaidWords, usePlacesOfCost } from '@/components/evening/SaidWords';
 import { SavedDay } from '@/components/evening/SavedDay';
 import { SayBox } from '@/components/evening/SayBox';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
@@ -498,23 +498,21 @@ function EveningOfShop({
         card.act.load({ blanks: { ...boxes, ...blanks }, filledFrom: '', words: { ...words, read } });
         focus.pressed();
     };
-    const send = async () => {
-        const { words, blanks } = card.act.view;
-        const read = await card.act.read(async (words, blanks) => {
-            const answer = await askWords(
-                workspacePath(workspace?.slug ?? '', '/words'),
-                props.auth.user?.id,
-                words,
-                blanks,
-            );
-            if (answer.kind !== 'card' || answer.card.action === 'day.close') return answer;
-            if (takeCost(answer.card, words, blanks)) return answer;
-            return { kind: 'stopped', why: 'Save the cost below first. Then press again.' };
-        });
-        if (!read || !words) return;
-        if (read.action === 'day.close') return fillFrom(words, read.read, read.blanks);
-        card.act.load(emptyEvening(onDay(blanks.day as string), shop));
-    };
+    const send = () =>
+        card.act.read(
+            (words, blanks) =>
+                askWords(workspacePath(workspace?.slug ?? '', '/words'), props.auth.user?.id, words, blanks),
+            (read, words, blanks) => {
+                if (read.action === 'day.close') {
+                    fillFrom(words, read.read, read.blanks);
+                    return null;
+                }
+                if (!takeCost(read, words, blanks))
+                    return { kind: 'stopped', why: 'Save the cost below first. Then press again.' };
+                card.act.load(emptyEvening(onDay(blanks.day as string), shop));
+                return null;
+            },
+        );
     const fillByHand = () => {
         const { words } = card.view;
         setIsByHand(true);
@@ -847,9 +845,15 @@ function AddCost({
     const fullName = useFullNames();
     useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
     const { blanks, says, words } = card.view;
+    const shopOfCost = shops.find(({ id }) => id === blanks.shop);
+    const nextCost = { ...emptyCost(newest).blanks, shop: blanks.shop, day: blanks.day };
+    const placesInWords = usePlacesOfCost(blanks, shopOfCost, people, {
+        ...nextCost,
+        paid_from: shopOfCost?.drawer_id ?? '',
+    });
     take.current = (read, words, { shop, day }) => {
         const { act } = card;
-        if (act.view.busy || act.view.isLocked || !(act.isUntouched || act.isSaved)) return false;
+        if (act.view.busy || act.view.isLocked || !(act.isUntouched || (act.isSaved && !act.hasNext))) return false;
         const filled = { ...emptyCost(newest).blanks, ...read.blanks, shop, day };
         act.load({ blanks: filled, filledFrom: '', words: { ...words, read: read.read } });
         return true;
@@ -881,7 +885,7 @@ function AddCost({
                     .join(' · ')}
                 hasUndo
                 onUndone={() => void ask(WAIT_MS)}
-                nextLabel={t('Add a cost')}
+                nextLabel={card.act.hasNext ? t('The next cost') : t('Add a cost')}
                 onNext={async () => {
                     const answer = await ask(PAGE_WAIT_MS);
                     // After every failure the next card goes on with what the page has.
@@ -896,13 +900,7 @@ function AddCost({
     // A blank that holds a value always has its field, or nobody could clear it.
     return (
         <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
-            {words && (
-                <SaidWords
-                    card={card}
-                    words={words}
-                    places={blanks.amount === '' ? [{ name: t('The cost'), put: (amount) => ({ amount }) }] : []}
-                />
-            )}
+            {words && <SaidWords card={card} words={words} places={placesInWords} />}
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (

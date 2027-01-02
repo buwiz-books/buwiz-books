@@ -363,6 +363,15 @@ export const CARD_OF_WORDS = {
     taken_back: [],
     weak: [],
 };
+/** A number of the words that waits, with nothing known of it. */
+export const openNumber = (given: { number: string; name?: string; known?: object; amounts?: string[] }) => ({
+    name: 'n1',
+    why: 'what',
+    amounts: [given.number],
+    times: null,
+    ...given,
+    known: { goes_to: null, what: null, people: [], places: [], ...given.known },
+});
 export const SENTENCE =
     'Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150.';
 

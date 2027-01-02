@@ -290,6 +290,8 @@
     ":count times :each is :total?": "Ang :count na tig-:each ay :total?",
     "It is no money": "Hindi ito pera",
     "The cost": "Ang gastos",
+    "The next cost": "Ang susunod na gastos",
+    "The next cost: :numbers": "Ang susunod na gastos: :numbers",
     "Say first where “:number” goes.": "Sabihin muna kung saan ang “:number”.",
     "Save the cost below first. Then press again.": "I-save muna ang gastos sa ibaba. Tapos pindutin ulit.",
     "Choose an open shop.": "Pumili ng bukas na shop.",

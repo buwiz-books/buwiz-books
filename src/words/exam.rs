@@ -1,4 +1,4 @@
-//! The exam of a model: the 40 sentences of exam/evening/sentences.json, each five times, in the same way as the page
+//! The exam of a model: the 44 sentences of exam/evening/sentences.json, each five times, in the same way as the page
 //! reads a sentence. It has no workspace and writes nothing in the database.
 
 use std::collections::BTreeMap;
@@ -216,7 +216,6 @@ pub struct ConfigFile {
 #[serde(deny_unknown_fields)]
 struct CandidateFile {
     kind: String,
-    base_url: Option<String>,
     model_id: String,
     api_key_env: String,
     supports_json_schema: bool,
@@ -226,19 +225,23 @@ struct CandidateFile {
 
 impl ConfigFile {
     /// Reads each key from the environment.
+    ///
+    /// Decided: only a provider with an address of its own has an exam, because behind an address that a business chooses
+    /// the same name can be another model. The price is that such a model never reads a sentence.
     pub fn resolve(self) -> laravel::Result<Config> {
         let mut candidates = Vec::new();
         for model in self.models {
             let kind = AiProviderKind::parse(&model.kind)
                 .ok_or_else(|| laravel::Error::msg(format!("The exam does not know the provider {}.", model.kind)))?;
-            let base_url = model.base_url.or_else(|| kind.default_base_url().map(str::to_owned));
+            let base_url = kind.default_base_url().ok_or_else(|| {
+                laravel::Error::msg(format!("{} has no address of its own, so it has no exam.", model.kind))
+            })?;
             let key = std::env::var(&model.api_key_env)
                 .ok()
                 .filter(|key| !key.trim().is_empty());
             candidates.push(Candidate {
                 kind,
-                base_url: base_url
-                    .ok_or_else(|| laravel::Error::msg(format!("{} needs a base_url.", model.model_id)))?,
+                base_url: base_url.to_owned(),
                 api_key: key.ok_or_else(|| laravel::Error::msg(format!("{} is not set.", model.api_key_env)))?,
                 model_id: model.model_id,
                 supports_json_schema: model.supports_json_schema,

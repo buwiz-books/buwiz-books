@@ -182,13 +182,25 @@ export interface ReadOfWords {
     taken_back: string[];
     /** Words for "one" that are most likely no number. */
     weak: string[];
+    /** The costs that come after this one, each on a card of its own. */
+    waiting?: Blanks[];
 }
 
 export interface OpenNumber {
+    /** Its name in this text. It stays while other numbers get their answer, and a text can have a number twice. */
+    name: string;
     /** As the sentence has it. */
     number: string;
     amounts: string[];
     times: { count: number; each: string; total: string } | null;
+    /** What is clear about it. With two people or two places the person picks one. */
+    known: {
+        goes_to: string | null;
+        what: string | null;
+        /** The ID of each, or the name of somebody new. */
+        people: string[];
+        places: string[];
+    };
 }
 
 /** What the person said or typed about the day on the card. */

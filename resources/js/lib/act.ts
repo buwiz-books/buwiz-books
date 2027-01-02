@@ -226,16 +226,25 @@ export class Act {
         this.isTouched = text !== '';
     }
 
-    /** The card for the words, when one came. The caller puts it where it belongs. */
-    async read(ask: (words: Words, blanks: Blanks) => Promise<AnswerToWords>): Promise<CardOfWords | null> {
+    /**
+     * Asks for the card of the words. `take` puts it where it belongs, or says why it can not.
+     *
+     * Decided: only `take` changes the page, and only while the person still waits, because an answer that somebody gave up
+     * must change nothing, on no card. The price is that a late answer is lost, and the same words go again.
+     */
+    async read(
+        ask: (words: Words, blanks: Blanks) => Promise<AnswerToWords>,
+        take: (card: CardOfWords, words: Words, blanks: Blanks) => Says | null,
+    ) {
         const { words, blanks, busy } = this.view;
-        if (!words || words.read || busy) return null;
+        if (!words || words.read || busy) return;
         const mine = ++this.newest;
         this.set({ busy: true, says: null });
         const answer = await ask(words, blanks);
-        if (mine !== this.newest) return null;
-        this.set({ busy: false, says: answer.kind === 'card' ? null : answer });
-        return answer.kind === 'card' ? answer.card : null;
+        if (mine !== this.newest) return;
+        this.set({ busy: false });
+        const says = answer.kind === 'card' ? take(answer.card, words, blanks) : answer;
+        if (says) this.set({ says });
     }
 
     /** The person does not wait for the card any more, and its answer counts no more. */
@@ -245,11 +254,16 @@ export class Act {
         this.set({ busy: false });
     }
 
-    /** The person says where a number of the words goes. */
-    answerNumber(at: number, blanks: Partial<Blanks>) {
+    /** The person says where a number of the words goes: on this card, or on the next one. */
+    answerNumber(name: string, blanks: Partial<Blanks>, next?: Blanks) {
         const { words, busy, isLocked } = this.view;
         if (!words?.read || busy || isLocked) return;
-        const read = { ...words.read, open: words.read.open.filter((_, position) => position !== at) };
+        const { open, waiting = [] } = words.read;
+        const read = {
+            ...words.read,
+            open: open.filter((one) => one.name !== name),
+            waiting: next ? [...waiting, next] : waiting,
+        };
         this.refill({ blanks: { ...this.view.blanks, ...blanks } as Blanks, words: { ...words, read } });
         this.touch();
     }
@@ -348,7 +362,7 @@ export class Act {
                     this.set({ says: null });
                     return;
                 }
-                this.forget();
+                this.end();
                 this.start(empty);
                 return;
             case 'owed_before':
@@ -412,8 +426,43 @@ export class Act {
      */
     leave(empty: Filling) {
         if (this.view.busy || !this.view.canLeave) return;
-        this.forget();
+        this.end();
         this.start(empty);
+    }
+
+    /** Whether another card comes after this saved one. */
+    get hasNext(): boolean {
+        return this.isSaved && this.firstKept() !== null;
+    }
+
+    /**
+     * This card is over, and what waits behind it is the next one.
+     *
+     * Decided: the next card is kept as soon as this one ends, because each cost is saved alone and a page that closes
+     * between two of them would lose the second. The price is that it comes back before any other cost.
+     */
+    private end() {
+        const { keepAs } = this.options;
+        const { words } = this.view;
+        this.forget();
+        const [blanks, ...waiting] = words?.read?.waiting ?? [];
+        if (!keepAs || !words?.read || !blanks) return;
+        const read = { ...words.read, waiting: [] };
+        this.view = { ...this.view, words: { ...words, read } };
+        const key = `card-${randomKey()}`;
+        const next: Kept = {
+            key,
+            blanks,
+            words: { ...words, read: { ...read, waiting } },
+            answers: {},
+            filledFrom: '',
+            isLocked: false,
+            shown: null,
+            at: Date.now(),
+        };
+        // The tab can hold a card of its own behind a save without an answer.
+        if (this.inTab()) phoneStorage.set(`${keepAs}:${key}`, next);
+        else tabStorage.set(keepAs, next);
     }
 
     private start(empty: Filling) {
@@ -588,7 +637,8 @@ export class Act {
     }
 
     private saved(says: Saved) {
-        this.forget();
+        if (isSaveOfTheCard(says)) this.end();
+        else this.forget();
         this.set({ busy: false, shown: null, says });
         this.keepBesideTheReceipt();
     }

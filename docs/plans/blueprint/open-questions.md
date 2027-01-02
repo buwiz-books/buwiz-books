@@ -43,7 +43,7 @@ Nobody has built, run or tested anything of this plan. Beyond that:
 |---|---|
 | If mixed Tagalog and English works by voice. The number keys must be just as easy. | Step 1, on real phones |
 | If the phones of the pilot shop owners hear Tagalog. Until then they type. | Step 1 |
-| If a model passes the exam of 40 sentences. If none does, the boxes stay. | Step 1, pull request 13 |
+| If a model passes the exam of 44 sentences. If none does, the boxes stay. | Step 1, pull request 13 |
 | What the AI costs for one business in a month. | The test month |
 | If handwritten sheets can be read. | Step 3 |
 | If "about" is good enough for rice and gas. | The test month, see [step 5](steps/step-5.md) |

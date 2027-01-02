@@ -189,10 +189,20 @@ pub enum Question {
     Zero,
 }
 
+/// What the answer says about a number that waits. The card shows it for the person to pick, and never saves it alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
+    pub goes_to: GoesTo,
+    pub what: String,
+    pub people: Vec<Person>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Open {
     pub number: NumberName,
     pub why: Question,
+    /// Only when the answer has exactly one line for the number.
+    pub told: Option<Told>,
 }
 
 /// Every number of the sentence, each in exactly one of the lists.
@@ -242,7 +252,17 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
     }
     ask_about_two_for_one_blank(&mut found, &lines);
     ask_about_both_lists(&mut found, &Known::of(lists).people);
-    Ok(Checked::of(answer.action, found))
+    let mut checked = Checked::of(answer.action, found);
+    for open in &mut checked.open {
+        if let Some([line]) = lines.get(&open.number).map(Vec::as_slice) {
+            open.told = Some(Told {
+                goes_to: line.goes_to,
+                what: line.what.clone(),
+                people: line.people.clone(),
+            });
+        }
+    }
+    Ok(checked)
 }
 
 impl Checked {
@@ -258,7 +278,11 @@ impl Checked {
         for (number, found) in found {
             match found {
                 Found::Filled(blank, amount) => checked.filled.push(Filled { number, amount, blank }),
-                Found::Open(why) => checked.open.push(Open { number, why }),
+                Found::Open(why) => checked.open.push(Open {
+                    number,
+                    why,
+                    told: None,
+                }),
                 Found::NotMoney => checked.not_money.push(number),
                 Found::TakenBack => checked.taken_back.push(number),
                 Found::Weak => checked.weak.push(number),

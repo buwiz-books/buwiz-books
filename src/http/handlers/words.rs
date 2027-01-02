@@ -20,7 +20,7 @@ use crate::http::json::parse_json;
 use crate::models::WorkspaceRole;
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
 use crate::words::ask_ai;
-use crate::words::card::{Card, Goes, Who, money_as_typed};
+use crate::words::card::{Card, Goes, money_as_typed};
 use crate::words::names::Names;
 use crate::words::numbers::cut;
 
@@ -249,7 +249,6 @@ fn blanks(card: &Card<Uuid>) -> Value {
                 alone.insert("amount".into(), json!(amount))
             }
             Goes::PaidOut { what, person, from } => {
-                let person = person.as_ref().map(written);
                 add(
                     "paid_out",
                     json!({ "what": what, "amount": amount, "person": person, "from": from }),
@@ -261,13 +260,13 @@ fn blanks(card: &Card<Uuid>) -> Value {
                 None
             }
             Goes::NotPaid { person } => {
-                add("not_paid", json!({ "person": written(person), "amount": amount }));
+                add("not_paid", json!({ "person": person, "amount": amount }));
                 None
             }
             Goes::OldDebtPaid { person, place } => {
                 add(
                     "old_debts_paid",
-                    json!({ "person": written(person), "amount": amount, "place": place }),
+                    json!({ "person": person, "amount": amount, "place": place }),
                 );
                 None
             }
@@ -275,12 +274,4 @@ fn blanks(card: &Card<Uuid>) -> Value {
     }
     blanks.as_object_mut().expect("an object").extend(alone);
     blanks
-}
-
-/// A person as a blank takes one: the ID, or the name of somebody new.
-fn written(who: &Who<Uuid>) -> Value {
-    match who {
-        Who::Known(id) => json!(id),
-        Who::New(name) => json!(name),
-    }
 }

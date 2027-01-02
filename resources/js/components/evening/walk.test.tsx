@@ -11,6 +11,7 @@ import {
     brokenIds,
     CARINDERIA,
     NO_NUMBERS,
+    openNumber,
     PAGE,
     READY,
     SOFTWARE,
@@ -100,7 +101,11 @@ const numberOn = ({ drawer_now, wallet_in }: Blanks) =>
 /** What the server reads in these words. Each text is one number, and the number says what becomes of it. */
 function cardOfWords(text: string, { drawer_id: drawer }: OfferedShop) {
     const nothing = { new_people: [], open: [], not_money: [], taken_back: [], weak: [] };
-    switch (Number(text) % 4) {
+    const numbers = (...known: object[]) =>
+        known.map((one, at) =>
+            openNumber({ name: `n${at + 1}`, number: text, amounts: known.length > 1 ? [] : [text], known: one }),
+        );
+    switch (Number(text) % 6) {
         case 0:
             return { is_read: false };
         case 1:
@@ -109,8 +114,19 @@ function cardOfWords(text: string, { drawer_id: drawer }: OfferedShop) {
                 is_read: true,
                 action: 'day.close',
                 blanks: {},
-                open: [{ number: text, why: 'what', amounts: [text], times: null }],
+                open: numbers({}),
             };
+        case 4:
+            // The same number two times, and the words name places for the second.
+            return {
+                ...nothing,
+                is_read: true,
+                action: 'day.close',
+                blanks: {},
+                open: numbers({}, { goes_to: 'paid_out', what: 'Ice', places: ['gcash', 'box'] }),
+            };
+        case 5:
+            return { ...nothing, is_read: true, action: 'cost.save', blanks: {}, open: numbers({}, { what: 'Ice' }) };
         case 2:
             return {
                 ...nothing,
@@ -414,6 +430,8 @@ const needs = (name: string): Said => ({ answer: 'needs_blank', blanks: [{ name,
 
 /** A request that has no answer on the page yet. */
 interface Pending {
+    /** Of words: the person took the boxes before the answer came. */
+    isGivenUp?: boolean;
     order: number;
     url: string;
     knock?: Knock;
@@ -552,6 +570,8 @@ class Walk {
     private turns = new Map<string, string>();
     /** The words on the card of each day. */
     private keptWords = new Map<string, string>();
+    /** What was typed for each number of the words that waits. */
+    private typedFor = new Map<string, string>();
     /** The last button that could ask was "Say it again". */
     private isAgain = false;
 
@@ -727,6 +747,8 @@ class Walk {
         if (words) this.checkWords(words);
         if (knock?.action === 'day.close' && this.hasOpenNumber())
             this.broken.push('I19: the door was asked while a number of the words waits');
+        if (knock?.action === 'cost.save' && this.openIn(this.keptCost()).length > 0)
+            this.broken.push('I19: the door was asked for a cost while a number of the words waits');
         if (!knock && !words) {
             this.pageAskedAt = this.order;
             const asked = new URLSearchParams(url.split('?')[1]);
@@ -774,7 +796,28 @@ class Walk {
         this.turns.set(turn, what);
     }
 
-    private hasOpenNumber = () => (this.keptHere('day.close')?.words?.read?.open ?? []).length > 0;
+    private openIn = (card: KeptCard | null) =>
+        (card?.words?.read?.open ?? []).map((open) => ({ ...open, id: `${card!.words!.turn_id}.${open.name}` }));
+
+    private hasOpenNumber = () => this.openIn(this.keptHere('day.close')).length > 0;
+
+    private keptCost(): KeptCard | null {
+        const kept = this.tabs[0].get('books.act.1:1:carinderia:cost.save');
+        return kept ? (JSON.parse(kept) as KeptCard) : null;
+    }
+
+    /** The fields for the numbers that wait, in the order of the page. */
+    private openFields = () =>
+        this.inputs().filter((props) => props['aria-label'] === 'How much?' && String(props.id).includes('.'));
+
+    /** What the page shows and what the phone keeps. */
+    private everything = () =>
+        [
+            this.mounted.text(),
+            ...this.inputs().map(({ id, value }) => `${id as string}=${value as string}`),
+            ...this.tabs.flatMap((kept) => [...kept]),
+            ...this.phone,
+        ].join('\n');
 
     /** What every request has to come from, and what the door must have shown before a save. */
     private checkWhy(url: string, knock?: Knock) {
@@ -882,6 +925,13 @@ class Walk {
             this.hear(knock, request.said as Said, order, isSure, request.isPressed);
         } else if (request.words) {
             // A card for words that the person did not wait for is none.
+            if (request.isGivenUp) {
+                const before = this.everything();
+                request.resolve(new Response(JSON.stringify(request.said)));
+                await this.settle();
+                if (this.everything() !== before) this.broken.push('I21: an answer that was given up changed the page');
+                return;
+            }
         } else if ((request.said as { evening: Evening | null }).evening?.state !== 'unknown') {
             this.arrivedAfter = order;
             request.isLate = order < this.newestPage;
@@ -1035,6 +1085,9 @@ class Walk {
                 : [];
         });
         const texts = [...onPage.map(({ value }) => value as string), ...kept];
+        // The words stay on the card, also when the person says that the number in them is none.
+        const { words, key } = this.keptHere('day.close') ?? {};
+        if (words && !this.waiting.includes(key!) && !this.settled.has(words.text)) return true;
         return (
             texts.some((text) => this.unsaved.has(text)) || this.keptHere('day.rest')?.blanks.how_often === 'every_week'
         );
@@ -1079,6 +1132,14 @@ class Walk {
             this.wasFix = false;
         }
         if (asks || label === 'Say it again') this.isAgain = label === 'Say it again';
+        if (label === 'Fill the boxes yourself.')
+            for (const request of this.pending) if (request.words) request.isGivenUp = true;
+        const [ofCost] = this.openIn(this.keptCost());
+        if (/^The (next )?cost/.test(label) && ofCost) {
+            this.changes('cost.save');
+            const waits = this.openFields().find(({ id }) => id === ofCost.id)?.value as string;
+            if (label.startsWith('The next cost') && waits) this.unsaved.add(waits);
+        }
         // The person says that this number is none.
         if (label === 'It is no money') this.said.forEach((text) => this.unsaved.delete(text));
         if (goesTo) this.nextDay = `2027-01-${goesTo}`;
@@ -1383,13 +1444,47 @@ class Walk {
                     5,
                     'answer where a number goes',
                     () => {
-                        if (!this.hasOpenNumber()) return;
-                        const places = ['In the drawer now', 'GCash', 'Paid out', 'It is no money', 'Say it again'];
-                        const label = random.pick(this.labels().filter((one) => places.includes(one)));
+                        if (!this.hasOpenNumber() && this.openIn(this.keptCost()).length === 0) return;
+                        const places =
+                            /^(In the drawer now|GCash|Paid out.*|The (next )?cost.*|Something else|It is no money|Say it again)$/;
+                        const label = random.pick(this.labels().filter((one) => places.test(one)));
                         if (!label) return;
                         this.trace.push(`  "${label}"`);
                         this.press(label);
-                        if (!['It is no money', 'Say it again'].includes(label)) this.changes('day.close');
+                        if (/^(In the drawer now|GCash|Paid out)/.test(label)) this.changes('day.close');
+                    },
+                    true,
+                ],
+                [
+                    5,
+                    'type how much a number is, and answer where it goes',
+                    () => {
+                        const fields = this.openFields();
+                        if (fields.length === 0) return;
+                        const id = (random.chance(0.7) ? fields[0] : random.pick(fields)).id as string;
+                        const value = number();
+                        this.trace.push(`  ${id} = "${value}"`);
+                        this.mounted.enter(id);
+                        this.mounted.change(id, value);
+                        this.typedFor.set(id, value);
+                        this.typing = { id, value };
+                        const label = this.labels().find((one) =>
+                            /^(In the drawer now|GCash|Paid out|The (next )?cost)/.test(one),
+                        );
+                        if (!label || random.chance(0.4)) return;
+                        this.trace.push(`  "${label}"`);
+                        this.typing = null;
+                        this.press(label);
+                        if (!label.startsWith('The ')) this.changes('day.close');
+                    },
+                    true,
+                ],
+                [
+                    4,
+                    'give up the words',
+                    () => {
+                        if (!this.pending.some(({ words }) => words)) return;
+                        if (this.labels().includes('Fill the boxes yourself.')) this.press('Fill the boxes yourself.');
                     },
                     true,
                 ],
@@ -1513,6 +1608,8 @@ class Walk {
         const { words, blanks } = this.keptHere('day.close') ?? {};
         if (words && blanks) this.keptWords.set(blanks.day as string, words.text);
 
+        this.checkOpenNumbers();
+
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
         if (this.typing) {
             const { id, value } = this.typing;
@@ -1521,6 +1618,31 @@ class Walk {
             else if (!this.mounted.hasFocus(id)) fail(`I9: the focus left ${id}`);
         }
         if (this.broken.length > 0) throw new Error(this.broken.join('\n'));
+    }
+
+    /** Each number that waits has a place, and only what was typed for that number. */
+    private checkOpenNumbers() {
+        const open = [...this.openIn(this.keptHere('day.close')), ...this.openIn(this.keptCost())];
+        for (const { id, value } of this.openFields()) {
+            const own = open.find((one) => one.id === id);
+            if (!own) this.broken.push(`I22: ${id as string} is no number that waits`);
+            const isOwn = ['', own?.amounts.length === 1 && own.amounts[0], this.typedFor.get(id as string)].includes(
+                value as string,
+            );
+            if (!isOwn) this.broken.push(`I22: ${value as string} was typed for another number than ${id as string}`);
+        }
+        const buttonsIn = (node: unknown): string[] => {
+            if (Array.isArray(node)) return node.flatMap(buttonsIn);
+            if (!node || typeof node !== 'object' || !('props' in node)) return [];
+            const { props } = node as { props: Record<string, unknown> };
+            const isPlace = 'onClick' in props && props['aria-pressed'] === undefined;
+            return isPlace ? [props.children as string] : buttonsIn(props.children);
+        };
+        for (const { children } of this.tags((props) => props.role === 'group' && 'aria-labelledby' in props)) {
+            if (!buttonsIn(children).includes('It is no money')) continue;
+            if (!buttonsIn(children).some((name) => !['It is no money', 'Something else'].includes(name)))
+                this.broken.push('I23: a number of the words can only be thrown away');
+        }
     }
 
     /** Whether a fix that changes something waits for its turn. */
@@ -1550,7 +1672,7 @@ class Walk {
         const isKnown = (state: Evening['state']) => states.every((known) => known === state);
         const isOnce = this.keptHere('day.rest')?.blanks.how_often !== 'every_week';
         const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
-        if (!/Save(?!d| again)/.test(evening)) return;
+        if (!/Save(?!d| again| the cost below)/.test(evening)) return;
         if (this.hasFix()) {
             if (isKnown('open') || isKnown('rest')) this.broken.push('I10: a Save of a fix on a day that is not saved');
             return;

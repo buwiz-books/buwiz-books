@@ -224,7 +224,10 @@ async fn an_open_number_closes_save(app: Application) -> laravel::Result<()> {
     // The page keeps Save closed while this list has a number.
     assert_eq!(
         card["open"],
-        json!([{ "number": "90", "why": "not_sure", "amounts": ["90"], "times": null }])
+        json!([{
+            "name": "n4", "number": "90", "why": "not_sure", "amounts": ["90"], "times": null,
+            "known": { "goes_to": null, "what": null, "people": [], "places": [] },
+        }])
     );
     let mut answered = blanks(&card, shop_id);
     answered["paid_out"]
