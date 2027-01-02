@@ -4,7 +4,7 @@ import type { Evening, OfferedShop } from '@/components/evening/Boxes';
 import { LOOK_AFTER_MS } from '@/lib/act';
 import { storageOf } from '@/lib/testStorage';
 import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
-import type { Blanks, EveningShown, Receipt } from '@/types/act';
+import type { Blanks, DayNumbers, EveningShown, Receipt } from '@/types/act';
 
 export type Reply = object | 'lost' | 'signed out' | Promise<object>;
 interface Sent {
@@ -93,12 +93,49 @@ export const READY = {
     seen_hash: 'hash-1',
 };
 export const DONE = { answer: 'done', receipt: RECEIPT };
+export const NO_NUMBERS: DayNumbers = {
+    sold: '0',
+    paid_out: '0',
+    i_took: '0',
+    drawer_now: null,
+    stays_for_tomorrow: null,
+    to_box: null,
+    said_total: null,
+    gap: null,
+    costs: [],
+    wallet_in: [],
+    not_paid: [],
+    old_debts_paid: [],
+    money_in_no_sale: [],
+};
+const GCASH = { id: 'gcash', name: 'GCash' };
+const paid = (line: string, what: string, amount: string) => ({
+    line,
+    what,
+    amount,
+    person: null,
+    place: { id: 'drawer', name: 'Cash on Hand' },
+});
+/** What the evening of The Carinderia is once it is saved. */
+export const JANUARY_18: DayNumbers = {
+    ...NO_NUMBERS,
+    sold: '3850',
+    paid_out: '2090',
+    i_took: '300',
+    drawer_now: '3270',
+    stays_for_tomorrow: '2700',
+    to_box: '570',
+    costs: [paid('line-market', 'Market', '1500'), paid('line-helper', 'Helper', '500'), paid('line-ice', 'Ice', '90')],
+    wallet_in: [{ place: GCASH, amount: '780' }],
+    not_paid: [{ line: 'line-dodong', person: { id: 'dodong', name: 'Dodong' }, amount: '260' }],
+    old_debts_paid: [{ line: 'line-tess', person: { id: 'tess', name: 'Tess' }, amount: '150', place: null }],
+};
 export const DAY = {
     answer: 'shown',
     day: '2027-01-18',
     currency: 'PHP',
     state: 'saved',
-    numbers: { sold: '3850', stays_for_tomorrow: '2700', to_box: '570' },
+    numbers: JANUARY_18,
     saved_at: '2027-01-18T12:41:00Z',
     receipt_id: 'receipt-1',
 };

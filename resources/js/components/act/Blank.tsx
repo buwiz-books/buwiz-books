@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useTexts } from '@/lib/texts';
-import type { Card } from '@/lib/act';
+import type { Act } from '@/lib/act';
+import type { ActView } from '@/types/act';
 
 export const LABEL = 'mb-1.5 block text-sm font-semibold text-slate-700 dark:text-slate-300';
 export const BOX =
@@ -12,6 +13,12 @@ const PICKED =
 export const CHIP = `relative flex min-h-11 cursor-pointer items-center justify-center rounded-xl border bg-white px-4 text-base font-medium text-slate-800 has-focus-visible:ring-2 has-focus-visible:ring-[#2a9d8f] has-focus-visible:ring-offset-2 has-disabled:cursor-default has-disabled:not-has-checked:bg-slate-100 dark:bg-slate-950 dark:text-slate-100 dark:has-focus-visible:ring-offset-slate-900 dark:has-disabled:not-has-checked:bg-slate-800 ${PICKED}`;
 /** The browser's own box lies unseen over the whole chip, so it takes the tap and the keyboard. */
 export const CHIP_INPUT = 'absolute inset-0 m-0 size-full cursor-pointer opacity-0 disabled:cursor-default';
+
+/** What the blanks of a card need of it. */
+export interface Card {
+    view: ActView;
+    act: Pick<Act, 'change' | 'hasBox'>;
+}
 
 interface BlankProps {
     card: Card;
@@ -50,9 +57,11 @@ export function Why({ id, why }: { id: string; why?: string }) {
 interface TextBlankProps extends BlankProps {
     kind: 'money' | 'words' | 'day' | 'time';
     isBig?: boolean;
+    /** What counts while the blank is empty. */
+    placeholder?: string;
 }
 
-export function TextBlank({ card, name, label, kind, isBig = false }: TextBlankProps) {
+export function TextBlank({ card, name, label, kind, isBig = false, placeholder }: TextBlankProps) {
     const why = whyOf(card, name);
     return (
         <div>
@@ -64,6 +73,7 @@ export function TextBlank({ card, name, label, kind, isBig = false }: TextBlankP
                 type={kind === 'day' ? 'date' : kind === 'time' ? 'time' : 'text'}
                 inputMode={kind === 'money' ? 'decimal' : undefined}
                 autoComplete="off"
+                placeholder={placeholder}
                 value={card.view.blanks[name] as string}
                 readOnly={card.view.busy}
                 onChange={(event) => card.act.change({ [name]: event.target.value })}

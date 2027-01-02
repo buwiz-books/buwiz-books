@@ -749,6 +749,26 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 - `a_drawer_that_can_not_be_is_a_question`: 100 in the drawer after 2,700 in the morning.
 - `every_entry_balances_and_places_agree`.
 
+**The card of the first numbers.** It stands on the shop page under the card of the shop, for the shop on that card, and for everyone who may book. Who may not change a shop sees one card for each shop. GET /shop gives for each open shop the save that stands, its blanks and the day of the shop. `FirstNumbers.test` walks the rows.
+
+| When | The card |
+|---|---|
+| No first numbers | one box for each place that takes money and for the drawer, and the day of the shop as first day. Who owes the shop, what it owes and deposits open with a tap |
+| First numbers stand | their numbers in the boxes. A number that is not known is an empty box |
+| A place with a number is not offered any more | its box stays as "Not offered any more", and the door says what to do. Cleared, it is no line |
+| A new shop | no card until the shop is saved. Then the card has the places that the save made |
+| ready | the lines that are posted, and "Not known yet: GCash, Tess". Numbers that did not change show no lines |
+| refused, needs_blank, a question | the numbers stay, with the sentence of the door |
+| done, already_done | "First numbers", the shop and the first day, with Undo and "Change these numbers" |
+| The Undo is done, or already_taken_back | "Taken back". "Change these numbers" has what was typed in the boxes again, under a new key |
+| Somebody else saved or took back the first numbers since the card was filled | "These numbers were changed. Load them again." No Save: "Load again" fills the card with what stands |
+
+Every answer that shows first numbers has `start_now`: the receipt of the save that stands, or null. The card compares it with the receipt that it was filled from, as a shop card does with `updated_at`. `the_page_and_the_door_name_the_first_numbers_that_stand`. `first_numbers_that_changed_after_the_look_are_shown_again`.
+
+Decided: first numbers that somebody saved after the card was filled are not saved over. Reason: a save replaces all lines, so the old card would take theirs out. Price: the person types again.
+
+Decided: an empty amount is sent as it is and is never a 0. Reason: a count of 0 is a first number, and "not known yet" is none. Price: a place without money needs a typed 0.
+
 **Tests of the first numbers**
 
 - `the_carinderia_starts_with_its_real_money`: places 67,990, owed to us 795, we owe 1,150, Owner's Capital 67,635.
@@ -803,7 +823,9 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx, RestCard.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day, "We were closed". |
 | resources/js/lib/act.ts, resources/js/types/act.ts, resources/js/components/act/QuestionCard.tsx, SaveCard.tsx | made in 6 | Lists of lines, the questions of a closing, and an action that only shows. |
 | src/http/middleware/handle_inertia_requests.rs, resources/js/types/books.ts | exists | has_shop for each business, for the sidebar. |
-| resources/js/components/evening/Boxes.test.tsx, DayCard.test.tsx, SavedDay.test.tsx | new | Tests. |
+| resources/js/components/evening/FixCard.tsx, fixOf.ts | new | "Fix the day": the boxes with the saved numbers, and what of them goes to the door. |
+| resources/js/components/evening/FirstNumbers.tsx | new | The card of the first numbers on the shop page, by the table in 8. |
+| resources/js/components/evening/Boxes.test.tsx, DayCard.test.tsx, SavedDay.test.tsx, FixCard.test.tsx, FirstNumbers.test.tsx, walk.test.tsx | new | Tests. |
 | resources/js/components/AppSidebar.tsx | exists | One line Today, only when there is a shop. |
 | src/actions/paper_rules.rs | new | A small list: country, rule, the currency of its amount, first day, source. The page shows a line only when the country of the business has one and its books are in that currency. Step 1 converts nothing. The country is a value in the list, never an if in the code. The first line is the amount from which a sale in the Philippines needs its own invoice. |
 | lang/fil.json | made in 2 | The new texts. |
@@ -1049,6 +1071,40 @@ Decided: "We were closed" on empty boxes acts on the newest answer about the day
 
 Decided: only a card that holds something keeps a day: a closing with a box or a line that holds anything, or "We were closed" with "every week". One function, `isEmptyEvening`, says it for both cards, wherever the page asks: what a reload begins with, which card is in work, what follows the day of the shop, what "Go on" and "Load again" ask about, and whether "We were closed" is offered. Reason: a press leaves nothing that the person would miss. Price: "We were closed" for only this day is pressed again after a reload. An empty closing is kept only for the boxes that stay on it, and never for its day.
 
+**Fix the day on the page.** A fix is the third card of the evening, through the same `Act`: what 6 and this section say of a closing holds for it too. Its boxes are the boxes of a closing, filled with the saved day. Its card holds only what the person changes, and the saved day that it was opened over stays under it. `FixCard.test` walks the tables.
+
+| When | The page shows |
+|---|---|
+| The day is saved, and the person may close | "Fix the day" above Undo. It is not there while an Undo waits for its answer |
+| "Fix the day" is pressed | The saved numbers in the boxes, and no look: nothing changed yet. The box for what stays is empty when all of the drawer stays. A day that counted no drawer has no boxes of the drawer. A place or a person that is not offered any more keeps its name |
+| A number is changed | Only that change goes to the door. A saved line goes with its ID. Changed back, it is no change |
+| A box is emptied | The saved number shows in it in grey, because it still counts. "0 takes a line out." |
+| A new line | It comes after the saved lines. A saved line never moves, and the place of a saved number stays |
+| The day counted a drawer | "A sale after the count", with "In the total already?" Yes or No. No answer is filled in. The answer without a sale is no change |
+| ready | Each number that changes, the old one struck through and the new one under it. "Every line" has what is taken back and what is new |
+| done, already_done, already_taken_back, "Nothing is different" | The saved day as it stands. The fix is not kept |
+| refused, needs_blank, a question, signed out | The boxes with the change, and the sentence. "No" to "Is this another one?" keeps the other numbers |
+| No answer | Locked, with "Save again", and without a way back until "Leave this one" |
+| After a reload, something was changed | The fix with the saved day under it, also when the address gives no evening any more |
+| After a reload, nothing was changed | The saved day |
+| Its Undo is done | The day as it was before the fix. What was typed is not kept. The Undo of the closing then brings the numbers of the closing back to the boxes |
+
+| The day under the fix is now | With a change | Without one |
+|---|---|---|
+| the same save, or unknown | "Back to the day". It asks "Your numbers for January 18, 2027 are not saved. Leave them?" | "Back to the day" goes at once |
+| another save | "January 18, 2027 was changed. Load it again." with "Load again", which asks the same. Save stays, because the door can take both changes | the saved day as it is now |
+| open or a rest day | "January 18, 2027 is not saved any more. Nothing was changed." with "Load again", and no Save | the boxes, or "Closed" |
+
+A cost of a saved day and its Undo have the button "Fix the day" beside the sentence of the door, wherever it is said: on the cost card, under Undo, and on the page of an entry. It is a link to `/today?shop=…&day=…#fix`. The page reads that day and opens its fix once. The mark leaves the address, so a reload shows what is kept. On a day that is not saved, and for a person who may not close, it opens nothing.
+
+Decided: the card of a fix holds only what changes, and the boxes show it over the day as it was opened. Reason: two fixes of other numbers then both count, and no line moves under the finger. Price: the boxes can show an older number until "Load again".
+
+Decided: a fix ends with every receipt, and nothing of it is kept after its Undo. Reason: the saved day shows what stands. Price: the change is typed again.
+
+Decided: an emptied box of a fix means "as it was saved", and 0 takes the number or the line out. Reason: the door reads an empty blank so. Price: one sentence under the boxes.
+
+Decided: `#fix` is a mark in the address and no blank for the server. Reason: GET /today takes only the shop and the day, and shows the same to everyone. Price: without JavaScript the mark does nothing, as every card.
+
 **What the page does when the day changes.** The card shows one day, and every button is about that day. An open evening without a number is an untouched card as in 6 and follows the day of the shop. Every other state stays on its day until "Go on to January 19, 2027", which drops all that belonged to the old day and shows the evening of the new one. `DayCard.test: the table of the day that changes` walks each row.
 
 | The shown day | Its buttons, all for the shown day | When the shop has a new day |
@@ -1063,7 +1119,8 @@ Decided: only a card that holds something keeps a day: a closing with a box or a
 | the card of "We were closed" for only this day, also after a press on Save or a refusal | Save. "We were open" opens the boxes | the boxes of the new day, as for empty boxes |
 | the card of "We were closed" with "every week" chosen | the same | and "Go on". It asks first |
 | a rest day | "We were open" opens the boxes | and "Go on" |
-| saved, also after the Undo of a fix | Undo | and "Go on" |
+| saved, also after the Undo of a fix | "Fix the day". Undo | and "Go on" |
+| a fix, with or without a change | Save. "Back to the day", or "Load again" | and "Go on". It asks first when something was changed |
 | taken back | "Close the day" opens the boxes | and "Go on" |
 | after an Undo, not read | "Load again" | and "Go on" |
 | saved or a rest day, seen by a person who may not close | none | "Go on" |
@@ -1101,7 +1158,7 @@ What is typed while the answer is on its way stays on the card too.
 
 Decided: an answer never begins a circle. Reason: a day that the door does not take would else be asked for without end. Price: what nobody asked for comes with the next press, focus or timer.
 
-**The page walked at random.** `walk.test` takes one person with two tabs through seeded steps, in a shop with a drawer, without one, or closed on that weekday: they type and press on the evening and on a cost, load again, and answers arrive late, out of order or never, while another phone changes the day, the shop has a new day, and its first day moves. After each step it checks these rules. A seed that once broke one stays as a row with a name.
+**The page walked at random.** `walk.test` takes one person with two tabs through seeded steps, in a shop with a drawer, without one, or closed on that weekday: they type and press on the evening, on a fix and on a cost, follow "Fix the day" from a cost, load again, and answers arrive late, out of order or never, while another phone changes the day, the shop has a new day, and its first day moves. After each step it checks these rules. A seed that once broke one stays as a row with a name.
 
 | Rule | What holds after every step |
 |---|---|
@@ -1118,6 +1175,9 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
 | 12 | The sentence on a card is the one of the newest answer for that card |
 | 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
+| 14 | A fix says that its day was changed exactly while the newest answer names another save than the one under its boxes |
+
+A second walk goes over the card of the first numbers, with another person who saves and takes back: no typed number goes without a press that leaves it, no save replaces numbers that the person has not seen, a locked card has "Save again", and no Save stands beside "Load again".
 
 **Tests**
 

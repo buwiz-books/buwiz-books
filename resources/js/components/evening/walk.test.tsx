@@ -2,10 +2,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
 import { storageOf } from '@/lib/testStorage';
+import TodayShop, { type LoadedShop, type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow from '@/pages/Today/Show';
-import type { Blanks, Receipt } from '@/types/act';
+import type { Blanks, DayNumbers, Line, Receipt } from '@/types/act';
 import type { Evening, OfferedShop } from './Boxes';
-import { CARINDERIA, PAGE, READY, SOFTWARE, type Mounted } from './testEvening';
+import type { LoadedStart } from './FirstNumbers';
+import { CARINDERIA, NO_NUMBERS, PAGE, READY, SOFTWARE, startServer, type Mounted } from './testEvening';
 
 const page = vi.hoisted(() => ({
     url: '',
@@ -48,18 +50,28 @@ function randomOf(seed: number) {
     return { chance: (of: number) => next() < of, pick: <T,>(all: T[]): T => all[Math.floor(next() * all.length)] };
 }
 
+interface Cost {
+    line: string;
+    what: string;
+    amount: string;
+}
 interface Day {
     state: Evening['state'];
     receipt: string | null;
     sold: string | null;
+    /** What the wallet of a shop with a drawer got. */
+    wallet: string;
+    costs: Cost[];
     before: Day | null;
 }
-const NEVER: Day = { state: 'open', receipt: null, sold: null, before: null };
+const NEVER: Day = { state: 'open', receipt: null, sold: null, wallet: '', costs: [], before: null };
 const dayOn = (date: number) => `2027-01-${String(date).padStart(2, '0')}`;
 const dateOf = (day: string) => Number(day.slice(-2));
 /** What is counted in the shop: the drawer, or the wallet of a shop without one. */
 const numberOn = ({ drawer_now, wallet_in }: Blanks) =>
     (drawer_now as string) || ((wallet_in as Blanks[] | undefined)?.[0]?.amount as string) || '';
+
+const walletIn = ({ wallet_in: lines }: Blanks) => ((lines ?? []) as Line[]).find(({ amount }) => amount)?.amount ?? '';
 
 interface Knock {
     action: string;
@@ -122,13 +134,21 @@ class World {
         return this.takes(asked ?? this.today) ? this.evening(asked ?? undefined) : null;
     }
 
-    write(action: string, blanks: Blanks, state: Day['state'] | null, sold: string | null = null): Receipt {
+    /** The ID of a line is another one after each save, as its row is. */
+    write(
+        action: string,
+        blanks: Blanks,
+        state: Day['state'] | null,
+        sold: string | null = null,
+        { wallet, costs }: Pick<Day, 'wallet' | 'costs'> = NEVER,
+    ): Receipt {
         const id = `receipt-${this.receipts.size + 1}`;
         const ofReceipt = blanks as Receipt['blanks'];
         const receipt = { id, action, blanks: ofReceipt, records: [], created_at: '2027-01-18T12:41:00Z' };
         this.receipts.set(id, { receipt, sold, isBack: false });
         const day = blanks.day as string;
-        if (state) this.days.set(day, { state, receipt: id, sold, before: this.of(day) });
+        const withIds = costs.map((cost, at) => ({ ...cost, line: `${id}-line-${at}` }));
+        if (state) this.days.set(day, { state, receipt: id, sold, wallet, costs: withIds, before: this.of(day) });
         return receipt;
     }
 
@@ -149,7 +169,7 @@ class World {
                 if (now.state !== 'saved') this.write('day.close', blanks, 'saved', sold);
                 return;
             case 'fix':
-                if (now.state === 'saved') this.write('day.fix', blanks, 'saved', sold);
+                if (now.state === 'saved') this.write('day.fix', blanks, 'saved', sold, now);
                 return;
             case 'rest':
                 if (now.state === 'open') this.write('day.rest', blanks, 'rest');
@@ -165,14 +185,14 @@ class World {
         const why = `The first day of this shop is ${this.firstDay}. Choose that day or a later one.`;
         if (action === 'day.show') {
             if (!this.takes(day)) return { answer: 'refused', why };
-            const { state, sold, receipt } = this.of(day);
+            const { state, receipt } = this.of(day);
             const isSaved = state === 'saved';
             return {
                 answer: 'shown',
                 day,
                 currency: 'PHP',
                 state,
-                numbers: isSaved ? { sold, stays_for_tomorrow: null, to_box: null } : null,
+                numbers: isSaved ? this.numbersOf(this.of(day)) : null,
                 ...(isSaved && { saved_at: '2027-01-18T12:41:00Z', receipt_id: receipt }),
             };
         }
@@ -186,6 +206,7 @@ class World {
             return { answer: isBack ? 'already_taken_back' : 'already_done', receipt };
         }
         const now = this.of(day);
+        if (action === 'day.fix') return this.fix(now, { key, save, seen, blanks, what });
         if (action === 'cost.save') {
             if (!blanks.amount) return needs('amount');
             if (day < this.firstDay) return { answer: 'refused', why };
@@ -217,7 +238,71 @@ class World {
         if (!save) return { ...ready, answer: 'ready' };
         if (seen !== ready.seen_hash) return { ...ready, answer: 'question', question: 'look_again', words: 'Look.' };
         const state = { 'day.close': 'saved', 'day.rest': 'rest' }[action] as Day['state'] | undefined;
-        const receipt = this.write(action, blanks, state ?? null, sold);
+        const receipt = this.write(action, blanks, state ?? null, sold, {
+            wallet: this.shop.has_drawer ? walletIn(blanks) : '',
+            costs: ((blanks.paid_out ?? []) as Line[])
+                .filter(({ what }) => what)
+                .map(({ what, amount }) => ({ line: '', what, amount })),
+        });
+        this.keys.set(key, { what, receipt: receipt.id });
+        return { answer: 'done', receipt };
+    }
+
+    numbersOf({ sold, wallet, costs }: Day): DayNumbers {
+        const gcash = { id: 'gcash', name: 'GCash' };
+        const count = sold ?? '0';
+        return {
+            ...NO_NUMBERS,
+            sold: count,
+            drawer_now: this.shop.has_drawer ? count : null,
+            stays_for_tomorrow: this.shop.has_drawer ? count : null,
+            wallet_in: (this.shop.has_drawer ? [wallet] : [count])
+                .filter((amount) => amount !== '')
+                .map((amount) => ({ place: gcash, amount })),
+            costs: costs.map((cost) => ({ ...cost, person: null, place: { id: 'drawer', name: 'Cash on Hand' } })),
+        };
+    }
+
+    /** Only what changes, as `day.fix` takes it. */
+    private fix(
+        now: Day,
+        {
+            key,
+            save,
+            seen,
+            blanks,
+            what,
+        }: { key: string; save: boolean; seen: string | null; blanks: Blanks; what: string },
+    ): Said {
+        if (now.state !== 'saved')
+            return { answer: 'refused', why: 'This day is not saved yet, so there is nothing to fix.' };
+        const lines = ((blanks.paid_out ?? []) as Line[]).filter((line) => Object.values(line).some(Boolean));
+        if (lines.some(({ line, what, amount }) => !line && (!what || !amount)))
+            return { answer: 'needs_blank', blanks: [{ name: 'paid_out', why: 'A new line needs all its blanks.' }] };
+        if (lines.some(({ line }) => line && !now.costs.some((cost) => cost.line === line)))
+            return { answer: 'refused', why: 'This line is not in the saved day any more.' };
+        const fixed = now.costs.map((cost) => {
+            const { what, amount } = lines.find(({ line }) => line === cost.line) ?? {};
+            return { ...cost, what: what || cost.what, amount: amount || cost.amount };
+        });
+        const added = lines.filter(({ line }) => !line).map(({ what, amount }) => ({ line: '', what, amount }));
+        const wallet = walletIn(blanks);
+        const will: Day = {
+            ...now,
+            sold: (this.shop.has_drawer ? (blanks.drawer_now as string) : wallet) || now.sold,
+            wallet: (this.shop.has_drawer && wallet) || now.wallet,
+            costs: [...fixed, ...added],
+        };
+        const [was, willBe] = [now, will].map((day) => this.numbersOf(day));
+        if (JSON.stringify(was) === JSON.stringify(willBe)) {
+            const { receipt } = this.receipts.get(now.receipt!)!;
+            return { answer: 'refused', why: 'Nothing is different. The day stays as it is saved.', receipt };
+        }
+        const shown = { currency: 'PHP', day: blanks.day, was, will_be: willBe, takes_back: [], lines: [] };
+        const ready = { ...shown, seen_hash: `${what} ${now.receipt}` };
+        if (!save) return { ...ready, answer: 'ready' };
+        if (seen !== ready.seen_hash) return { ...ready, answer: 'question', question: 'look_again', words: 'Look.' };
+        const receipt = this.write('day.fix', blanks, 'saved', will.sold, will);
         this.keys.set(key, { what, receipt: receipt.id });
         return { answer: 'done', receipt };
     }
@@ -268,6 +353,14 @@ interface Pending {
     reject: (error: Error) => void;
 }
 
+/** A card as the tab keeps it. */
+interface KeptCard {
+    key: string;
+    blanks: Blanks;
+    isLocked: boolean;
+    under?: { receipt_id?: string };
+}
+
 /** What one answer says about a day. */
 interface Heard {
     order: number;
@@ -282,6 +375,9 @@ function stateOf(all: Heard[]): Evening['state'] | undefined {
     const state = all[at]?.state;
     return state === 'not saved' || (state === 'saved' && at > 0) ? 'open' : state;
 }
+
+/** The day that an address of the page names. */
+const dayIn = (url: string) => new URLSearchParams(url.split('#')[0].split('?')[1]).get('day');
 
 const WEEKDAY = /(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, January (\d+), 2027/;
 const money = (sold: string) => `₱${Number(sold).toLocaleString('en')}`;
@@ -339,8 +435,8 @@ class Walk {
     private pageAskedAt = -1;
     /** The newest answer of the page. It leaves out what it asked before that. */
     private newestPage = -1;
-    /** The card that this tab keeps while the page shows a locked one of another tab. */
-    private waiting = '';
+    /** The cards that this tab keeps while the page shows a locked one of another tab. */
+    private waiting: string[] = [];
     /** Every day that the page heard as the one that the shop has. */
     private todays = new Set<string>();
     /** The newest request of each card. It does not wait for an earlier one. */
@@ -360,6 +456,8 @@ class Walk {
     constructor(
         seed: number,
         private readonly changesDays: boolean,
+        /** Whether the person fixes a day. The rows with a name from before walk without it, so their steps stay the same. */
+        private readonly fixes: boolean,
     ) {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
@@ -406,7 +504,8 @@ class Walk {
             },
             ...listens,
         });
-        vi.stubGlobal('window', listens);
+        const history = { state: null, replaceState: (_state: null, _title: string, url: string) => (page.url = url) };
+        vi.stubGlobal('window', { ...listens, history });
         vi.stubGlobal('fetch', (url: string, init: RequestInit) => this.fetch(url, init));
         page.visit = (url, visit) => {
             this.pending.push({
@@ -433,7 +532,7 @@ class Walk {
         this.mounted?.rerender(null as never);
         this.listeners.clear();
         page.url = url;
-        const asked = new URLSearchParams(url.split('?')[1]).get('day');
+        const asked = dayIn(url);
         const evening = this.eveningOfPage(asked);
         this.heard = new Map();
         this.toldSaved = new Set();
@@ -449,18 +548,21 @@ class Walk {
         if (this.isFocusOwed) this.focused = [];
         this.isFocusOwed = false;
         this.tries = new Map();
-        const name = `day.close:shop-1${asked ? `@${asked}` : ''}:`;
-        const isLockedElsewhere = [...this.phone.keys()].some(
-            (key) => key.includes(name) && !key.endsWith(this.keptHere('day.close')?.key ?? '-'),
-        );
-        this.waiting = isLockedElsewhere ? (this.keptHere('day.close')?.key ?? '') : '';
+        this.waiting = ['day.close', 'day.fix'].flatMap((action) => {
+            const name = `${action}:shop-1${asked ? `@${asked}` : ''}:`;
+            const mine = this.keptHere(action)?.key;
+            const isLockedElsewhere = [...this.phone.keys()].some(
+                (key) => key.includes(name) && !key.endsWith(mine ?? '-'),
+            );
+            return isLockedElsewhere && mine ? [mine] : [];
+        });
         this.newestPage = -1;
         // A kept card looks again for its own day, before the page says which day is shown.
         const ofAddress = `:shop-1${asked ? `@${asked}` : ''}:card-`;
         const lockedHere = [...this.phone].flatMap(([key, card]) =>
             key.includes('day.') && key.includes(ofAddress) ? [(JSON.parse(card) as { blanks: Blanks }).blanks] : [],
         );
-        const keptDays = ['day.close', 'day.rest'].flatMap((action) => {
+        const keptDays = ['day.close', 'day.fix', 'day.rest'].flatMap((action) => {
             const kept = this.keptHere(action);
             return kept && (kept.isLocked || holds(kept.blanks)) ? [kept.blanks] : [];
         });
@@ -498,7 +600,7 @@ class Walk {
             this.pending.some((other) => other.knock?.save && other.knock.repeat_key === knock.repeat_key)
         )
             this.broken.push(`I4: ${knock.action} was sent again before its answer`);
-        if (knock && ['day.close', 'day.rest', 'day.show'].includes(knock.action)) {
+        if (knock && ['day.close', 'day.fix', 'day.rest', 'day.show'].includes(knock.action)) {
             if (knock.blanks.shop !== 'shop-1') this.broken.push('I4: another shop');
             this.sentDays.push(knock.blanks.day as string);
         }
@@ -654,6 +756,9 @@ class Walk {
             if (this.saved?.receipt === blanks.receipt) this.bringBack();
             return;
         }
+        // A fix ends with every receipt.
+        const isEnded = action === 'day.fix' && said.answer === 'already_taken_back';
+        if (isEnded && isSure) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
         if (isDone) textsIn(blanks).forEach((text) => this.settled.add(text));
         if (isDone && (save || isSure)) {
             const texts = textsIn(blanks).filter((text) => this.unsaved.delete(text));
@@ -672,6 +777,8 @@ class Walk {
             this.tell(day, { order, state: said.state as Evening['state'], receipt, isSure: true });
             // Another phone took back what this page saved.
             if (said.state === 'open' && this.saved?.day === day) this.bringBack();
+        } else if (action === 'day.fix' && !said.receipt) {
+            // A saved day is under it, and the answer does not name its save.
         } else if (said.receipt && said.answer !== 'already_taken_back') {
             const state = said.receipt.action === 'day.rest' ? 'rest' : 'saved';
             this.tell(day, { order, state, receipt: said.receipt.id, isSure });
@@ -718,8 +825,12 @@ class Walk {
         return found ? dayOn(Number(found[1])) : '';
     }
 
-    private hasBoxes = () =>
-        this.tags((props) => props['aria-label'] === 'Close the day' && 'onSubmit' in props).length > 0;
+    private hasForm = (title: string) =>
+        this.tags((props) => props['aria-label'] === title && 'onSubmit' in props).length > 0;
+
+    private hasBoxes = () => this.hasForm('Close the day');
+
+    private hasFix = () => this.hasForm('Fix the day');
 
     private inputs = () =>
         this.tags((props) => 'onChange' in props && 'value' in props && typeof props.id === 'string');
@@ -735,7 +846,9 @@ class Walk {
         const labels = this.tags(isFree).map(({ children }) => wordsOf(children).trim());
         // The saved cost holds its Undo back in a fieldset while the next card is on its way.
         const isHeldBack = this.tags(({ disabled, children }) => disabled === true && Boolean(children)).length > 0;
-        return labels.filter((label) => label !== 'Undo' || !isHeldBack);
+        return labels
+            .filter((label) => label !== 'Undo' || !isHeldBack)
+            .filter((label) => label !== 'Fix the day' || this.fixes);
     }
 
     private isHere(text: string): boolean {
@@ -744,23 +857,32 @@ class Walk {
     }
 
     /** The cards of the evening on this address, as this tab keeps them. */
-    private keptHere(action: string): { key: string; blanks: Blanks; isLocked: boolean } | null {
-        const day = new URLSearchParams(page.url.split('?')[1]).get('day');
+    private keptHere(action: string): KeptCard | null {
+        const day = dayIn(page.url);
         const kept = this.tabs[0].get(`books.act.1:1:carinderia:${action}:shop-1${day ? `@${day}` : ''}`);
-        return kept ? (JSON.parse(kept) as { key: string; blanks: Blanks; isLocked: boolean }) : null;
+        return kept ? (JSON.parse(kept) as KeptCard) : null;
     }
 
     private isUnsavedHere(): boolean {
-        const onPage = this.inputs().filter(({ id }) => !['amount', 'what'].includes(id as string));
-        const kept = this.keptHere('day.close');
+        // The boxes of a fix show saved numbers too, and its card keeps what changes.
+        const onPage = this.hasFix()
+            ? []
+            : this.inputs().filter(({ id }) => !['amount', 'what'].includes(id as string));
         // "Go on" does not empty a card that waits in the tab.
-        const texts = [
-            ...onPage.map(({ value }) => value as string),
-            ...(kept?.key === this.waiting ? [] : textsIn(kept?.blanks)),
-        ];
+        const kept = ['day.close', 'day.fix'].flatMap((action) => {
+            const card = this.keptHere(action);
+            return card && !this.waiting.includes(card.key) ? textsIn(card.blanks) : [];
+        });
+        const texts = [...onPage.map(({ value }) => value as string), ...kept];
         return (
             texts.some((text) => this.unsaved.has(text)) || this.keptHere('day.rest')?.blanks.how_often === 'every_week'
         );
+    }
+
+    /** Whether the fix in front changes something. The cards behind it stay when the person leaves it. */
+    private isFixUnsaved(): boolean {
+        const kept = this.keptHere('day.fix');
+        return kept !== null && textsIn(kept.blanks).some((text) => this.unsaved.has(text));
     }
 
     private type(id: string, value: string) {
@@ -771,7 +893,7 @@ class Walk {
         for (const request of this.pending) request.isOvertaken = true;
         // Without its last number the card goes, when the day is closed on another phone.
         if ((now ?? '') !== value || was === value) return;
-        this.changes(id === 'amount' ? 'cost.save' : 'day.close');
+        this.changes(id === 'amount' ? 'cost.save' : this.hasFix() ? 'day.fix' : 'day.close');
         // Without its last number the card can go.
         this.typing = value ? { id, value } : null;
         this.unsaved.delete(was);
@@ -787,10 +909,11 @@ class Walk {
     private press(label: string) {
         const isNote = label === 'Load again' && this.hasBoxes();
         const isChoiceNote = label === 'Load again' && this.evening().includes('How often?');
-        const asks = label.startsWith('Go on to') || isNote || isChoiceNote;
+        const isOfFix = this.hasFix() && /^(Load again|Back to the day)$/.test(label);
+        const asks = label.startsWith('Go on to') || isNote || isChoiceNote || isOfFix;
         const goesTo = /^Go on to January (\d+)/.exec(label)?.[1];
         if (goesTo) this.nextDay = `2027-01-${goesTo}`;
-        const isUnsaved = this.isUnsavedHere();
+        const isUnsaved = isOfFix ? this.isFixUnsaved() : this.isUnsavedHere();
         if (label === 'Leave them' || (label === 'Leave it' && !this.mounted.text().includes('It may be saved.'))) {
             this.leaving = { texts: new Set(this.unsaved), order: this.order - 1 };
         } else if (label === 'Leave it') {
@@ -849,7 +972,7 @@ class Walk {
                 'press what is asked',
                 () => {
                     const asked =
-                        /^(Leave them|Leave it|Keep|Save again|Leave this one|Load again|Go on to .*|Undo|Close the day)$/;
+                        /^(Leave them|Leave it|Keep|Save again|Leave this one|Load again|Go on to .*|Undo|Close the day|Back to the day)$/;
                     const label = random.pick(this.labels().filter((one) => asked.test(one)));
                     if (!label) return;
                     this.trace.push(`  "${label}"`);
@@ -1004,6 +1127,26 @@ class Walk {
                 },
             ],
         ];
+        if (this.fixes)
+            ways.push(
+                [
+                    6,
+                    'fix the day, and press Save when the sum is there',
+                    async () => {
+                        if (this.labels().includes('Fix the day')) this.press('Fix the day');
+                        const boxes = this.hasFix() ? this.inputs().filter(isFree) : [];
+                        const ofTheDay = boxes.filter(({ id }) => id !== 'amount');
+                        if (ofTheDay.length === 0) return;
+                        await this.typeAndSave(random.pick(ofTheDay).id as string, number(), 'Fix the day', isFree);
+                    },
+                    true,
+                ],
+                [
+                    1,
+                    'the button "Fix the day" of a cost',
+                    () => this.open(`/w/carinderia/today?shop=shop-1&day=${this.shownDay() || world.today}#fix`),
+                ],
+            );
         const [, name, go, isPress = false] = random.pick(
             ways.flatMap((way) => Array<(typeof ways)[0]>(way[0]).fill(way)),
         );
@@ -1033,8 +1176,8 @@ class Walk {
             this.unsaved.delete(text);
         }
 
-        const address = new URLSearchParams(page.url.split('?')[1]).get('day');
-        const isOfEvening = (name: string) => /day\.(close|rest):shop-1(@[\d-]+)?:card-/.test(name);
+        const address = dayIn(page.url);
+        const isOfEvening = (name: string) => /day\.(close|fix|rest):shop-1(@[\d-]+)?:card-/.test(name);
         const isOfAddress = (name: string) => name.includes(`shop-1${address ? `@${address}` : ''}:card-`);
         const isOut = this.pending.some(({ knock }) => knock?.save && knock.action.startsWith('day.'));
         const locked = [...this.phone].filter(([name]) => isOfEvening(name) && isOfAddress(name));
@@ -1056,8 +1199,10 @@ class Walk {
                 fail(`I3: "${words}" of ${day}, and the newest answer says ${newest[0]?.state}`);
         };
         const hasBoxes = this.hasBoxes();
+        const hasFix = this.hasFix();
         // A card waits for the answer of its own press.
-        const isHeld = evening.includes('Save again') || (hasBoxes && (isOut || evening.includes('One moment…')));
+        const isHeld =
+            evening.includes('Save again') || ((hasBoxes || hasFix) && (isOut || evening.includes('One moment…')));
         if (!isUndoing && !isHeld) {
             if (evening.includes('Saved at')) {
                 says('Saved at', 'saved');
@@ -1070,6 +1215,18 @@ class Walk {
             }
             if (/is saved already\. Nothing was changed\./.test(evening) && hasBoxes) says('saved already', 'saved');
             else if (hasBoxes && all.some(({ isSure }) => isSure)) says('the boxes', 'open', 'rest', 'not saved');
+            if (evening.includes('is not saved any more')) says('not saved any more', 'open', 'rest', 'not saved');
+            else if (hasFix) {
+                says('the fix', 'saved');
+                // The note is there exactly while the newest answer names another save than the one under the boxes.
+                const under = this.keptHere('day.fix')?.under?.receipt_id;
+                const isOther = newest.length > 0 && newest.every(({ receipt }) => receipt !== under);
+                const hasNote = evening.includes('was changed. Load it again.');
+                if (under && isOther && !hasNote)
+                    fail('I14: the day was changed under the fix, and the card does not say it');
+                if (under && hasNote && !newest.some(({ receipt }) => receipt !== under))
+                    fail('I14: the card says that the day was changed, and it was not');
+            }
             if (/2027Closed/.test(evening)) says('Closed', 'rest', 'not saved');
             if (evening.includes('Not closed yet')) says('Not closed yet', 'open', 'not saved');
             this.checkSentence(evening);
@@ -1107,9 +1264,10 @@ class Walk {
 
     /** The sentence on the card in front is the one of the newest answer to it. */
     private checkSentence(evening: string) {
-        const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
-        if (!isRest && !this.hasBoxes()) return;
-        const newest = this.newestSaid.get(isRest ? 'day.rest' : 'day.close');
+        const titles = { 'day.rest': 'We were closed', 'day.close': 'Close the day', 'day.fix': 'Fix the day' };
+        const inFront = Object.entries(titles).find(([, title]) => this.hasForm(title))?.[0];
+        if (!inFront) return;
+        const newest = this.newestSaid.get(inFront);
         for (const why of this.whys)
             if (evening.includes(why) && newest?.why !== why)
                 this.broken.push(`I12: "${why}", and the newest answer is ${newest?.answer}`);
@@ -1125,15 +1283,19 @@ class Walk {
         const isOnce = this.keptHere('day.rest')?.blanks.how_often !== 'every_week';
         const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
         if (!/Save(?!d| again)/.test(evening)) return;
+        if (this.hasFix()) {
+            if (isKnown('open') || isKnown('rest')) this.broken.push('I10: a Save of a fix on a day that is not saved');
+            return;
+        }
         if (isKnown('saved')) this.broken.push('I10: a Save on a saved day');
         if (isKnown('rest') && isRest && isOnce) this.broken.push('I10: a rest day is offered on a rest day');
     }
 
     /** Only an address whose day the door does not take is without one, and only when nothing is kept for it. */
     private checkWithoutEvening() {
-        const day = new URLSearchParams(page.url.split('?')[1]).get('day');
+        const day = dayIn(page.url);
         if (!day || this.world.takes(day)) this.broken.push('The page has no evening');
-        const kept = ['day.close', 'day.rest'].map((action) => this.keptHere(action));
+        const kept = ['day.close', 'day.fix', 'day.rest'].map((action) => this.keptHere(action));
         if (kept.some((card) => card && (card.isLocked || holds(card.blanks))))
             this.broken.push('A kept evening is not drawn');
     }
@@ -1174,8 +1336,8 @@ class Walk {
     }
 }
 
-async function walk(seed: number, steps: number, changesDays = true) {
-    const one = new Walk(seed, changesDays);
+async function walk(seed: number, steps: number, changesDays = true, fixes = false) {
+    const one = new Walk(seed, changesDays, fixes);
     try {
         await one.start();
         for (let step = 0; step < steps; step++) await one.step();
@@ -1213,7 +1375,7 @@ it.each([
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {
     const failures: string[] = [];
     for (let seed = FROM; seed < FROM + SEEDS; seed++) {
-        await walk(seed, STEPS).catch((error: Error) => failures.push(error.message));
+        await walk(seed, STEPS, true, true).catch((error: Error) => failures.push(error.message));
         vi.clearAllTimers();
     }
     expect(
@@ -1222,4 +1384,301 @@ it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_
             .slice(0, 6)
             .join('\n\n'),
     ).toBe('');
+});
+
+interface StandingStart {
+    id: string;
+    blanks: Blanks;
+}
+const AMOUNTS = ['places.0.amount', 'places.1.amount', 'owed_to_us.0.amount'];
+/** The blanks as the receipt has them: a line without a place or a name is not there. */
+const asSaved = (blanks: Blanks): Blanks =>
+    Object.fromEntries(
+        Object.entries(blanks).map(([name, value]) => [
+            name,
+            Array.isArray(value) ? value.filter((line) => line.place || line.person || line.amount) : value,
+        ]),
+    );
+
+/** The card of the first numbers on the page of the shops, with a second person and a network that answers late. */
+class StartWalk {
+    readonly trace: string[] = [];
+    private readonly random: ReturnType<typeof randomOf>;
+    private standing: StandingStart | null = null;
+    private saves = 0;
+    private readonly keys = new Map<string, string>();
+    /** The saves that an answer of the page or of a press gave to this person. */
+    private readonly known = new Set<string | null>([null]);
+    private pending: Array<{ what: string; go: (isLost: boolean) => void }> = [];
+    private readonly phone = new Map<string, string>();
+    private readonly tab = new Map<string, string>();
+    private becomesVisible = () => {};
+    private mounted!: Mounted;
+    /** What the person typed since the card was filled, by its box. */
+    private typed = new Map<string, string>();
+    private readonly broken: string[] = [];
+
+    constructor(seed: number) {
+        this.random = randomOf(seed);
+    }
+
+    private values() {
+        const start = {
+            shop: 'shop-1',
+            shop_today: '2027-01-18',
+            receipt: this.standing?.id ?? null,
+            blanks: this.standing?.blanks ?? null,
+        } as LoadedStart;
+        const of = { shop: 'shop-1', name: 'The Carinderia', closes_at: '20:30', open_days: '123456' };
+        const shop = { ...of, updated_at: '1' } as LoadedShop;
+        return { shops: [shop], people: [], first: { starts: [start], shops: [CARINDERIA], people: PAGE.people } };
+    }
+
+    private shown = (blanks: Blanks) => ({
+        currency: 'PHP',
+        start_now: this.standing && { receipt: this.standing.id },
+        lines: [],
+        takes_back: [],
+        not_known_yet: [],
+        seen_hash: `${JSON.stringify(blanks)} over ${this.standing?.id}`,
+    });
+
+    private door({ action, repeat_key: key, save, seen_hash: seen, blanks }: Knock): object {
+        const before = this.keys.get(key);
+        if (action === 'undo') {
+            const isLast = this.standing?.id === blanks.receipt;
+            if (!save) return { answer: 'ready', lines: [], seen_hash: 'undo' };
+            if (before) return { answer: 'already_done', receipt: this.receipt(before, 'undo') };
+            if (!isLast) return { answer: 'refused', why: 'Something newer changed the first numbers.' };
+            this.standing = null;
+            return { answer: 'done', receipt: this.receipt(this.writes(key), 'undo') };
+        }
+        if (before) {
+            const answer = this.standing?.id === before ? 'already_done' : 'already_taken_back';
+            return { answer, receipt: this.receipt(before, action) };
+        }
+        const shown = this.shown(blanks);
+        if (!save) return { answer: 'ready', ...shown };
+        if (seen !== shown.seen_hash)
+            return { answer: 'question', question: 'look_again', words: 'Look at it again.', ...shown };
+        if (!this.known.has(this.standing?.id ?? null))
+            this.broken.push(`S1: saved over ${this.standing?.id}, which the person has not seen`);
+        this.standing = { id: this.writes(key), blanks: asSaved(blanks) };
+        return { answer: 'done', receipt: this.receipt(this.standing.id, action) };
+    }
+
+    private writes(key: string): string {
+        const id = `start-${++this.saves}`;
+        this.keys.set(key, id);
+        return id;
+    }
+
+    private receipt = (id: string, action: string) => ({
+        id,
+        action,
+        blanks: { shop: 'shop-1', first_day: '2027-01-18' },
+        records: [],
+        created_at: '2027-01-18T12:41:00Z',
+    });
+
+    private arrive(url: string, body?: string): object {
+        if (!url.endsWith('/act')) return { day_ends_in: 86_400, ...this.values() };
+        return this.door(JSON.parse(body!) as Knock);
+    }
+
+    /** The page asks at a random moment, and its answer says what was true when the server read it. */
+    private fetch = (url: string, init: RequestInit) =>
+        new Promise<Response>((answer, fail) => {
+            const said = this.arrive(url, init.body as string | undefined);
+            const go = (isLost: boolean) => {
+                if (isLost) return fail(new TypeError('Failed to fetch'));
+                const first = (said as { first?: { starts: LoadedStart[] } }).first;
+                const receipt = (said as { receipt?: { id: string } }).receipt?.id;
+                const isStart = (said as { receipt?: { action: string } }).receipt?.action === 'start.numbers';
+                if (first) this.known.add(first.starts[0].receipt);
+                if (receipt && isStart) this.known.add(receipt);
+                answer(new Response(JSON.stringify(said)));
+            };
+            const what = url.endsWith('/act') ? (JSON.parse(init.body as string) as Knock).action : 'the page';
+            this.pending.push({ what, go });
+        });
+
+    async start() {
+        startServer();
+        vi.stubGlobal(
+            'localStorage',
+            storageOf(() => this.phone),
+        );
+        vi.stubGlobal(
+            'sessionStorage',
+            storageOf(() => this.tab),
+        );
+        vi.stubGlobal('document', {
+            querySelector: () => null,
+            cookie: '',
+            visibilityState: 'visible',
+            addEventListener: (_name: string, listener: () => void) => (this.becomesVisible = listener),
+            removeEventListener: () => {},
+        });
+        vi.stubGlobal('fetch', this.fetch);
+        await this.open();
+    }
+
+    private async open() {
+        this.known.add(this.standing?.id ?? null);
+        const props: TodayShopProps = { canSave: false, canStart: true, ...this.values() };
+        this.mounted = mount(<TodayShop {...props} />);
+        await this.settle();
+    }
+
+    private async settle() {
+        for (let round = 0; round < 4; round++) {
+            this.mounted.text();
+            await vi.advanceTimersByTimeAsync(0);
+        }
+    }
+
+    private valueOf(id: string): string | undefined {
+        try {
+            return this.mounted.find((props) => props.id === id).value as string;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private hasButton = (label: string) => this.mounted.text().includes(label);
+
+    private type() {
+        const id = this.random.pick(AMOUNTS);
+        if (this.valueOf(id) === undefined) {
+            if (!this.hasButton('Who owes you?')) return 'nothing';
+            this.mounted.click('Who owes you?');
+            return 'a line';
+        }
+        const field = this.mounted.find((props) => props.id === id);
+        const isLocked = this.mounted.find((props) => 'disabled' in props).disabled as boolean;
+        if (field.readOnly || isLocked) return 'nothing';
+        const value = String(1 + Math.floor(this.random.pick([1, 2, 3, 4, 5]) * 100));
+        this.mounted.change(id, value);
+        this.typed.set(id, value);
+        return `${value} in ${id}`;
+    }
+
+    private press(label: string): boolean {
+        if (!this.hasButton(label)) return false;
+        this.mounted.click(label);
+        return true;
+    }
+
+    /** Somebody else saves, changes or takes back the first numbers. */
+    private other() {
+        if (this.standing && this.random.chance(0.4)) this.standing = null;
+        else
+            this.standing = {
+                id: `start-${++this.saves}`,
+                blanks: { first_day: '2027-01-10', places: [{ place: 'drawer', amount: '7' }] },
+            };
+        return this.standing?.id ?? 'no start';
+    }
+
+    async step() {
+        const steps: Record<string, () => unknown> = {
+            type: () => this.type(),
+            waits: () => vi.advanceTimersByTimeAsync(600),
+            save: () => {
+                if (this.valueOf('first_day') === undefined) return 'nothing';
+                const form = this.mounted.find((props) => 'onSubmit' in props);
+                (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+            },
+            answer: () => this.answer(false),
+            lost: () => this.answer(true),
+            undo: () => this.hasButton('UndoChange') && this.press('Undo'),
+            next: () => {
+                // The saved card goes, and the boxes hold what stands.
+                const isBack = this.hasButton('Taken back');
+                if (this.press('Change these numbers') && !isBack) this.typed.clear();
+            },
+            'load again': () => {
+                if (this.press('Load again')) this.typed.clear();
+            },
+            leave: () => {
+                if (this.press('Leave this one') && this.press('Leave it')) this.typed.clear();
+            },
+            'seen again': () => this.becomesVisible(),
+            other: () => this.other(),
+            reload: async () => {
+                // The taken back numbers stay only while the page is open.
+                if (this.valueOf('first_day') === undefined) this.typed.clear();
+                this.pending = [];
+                this.mounted.rerender(null as never);
+                await this.open();
+            },
+        };
+        const often = [
+            'type',
+            'type',
+            'type',
+            'waits',
+            'waits',
+            'save',
+            'save',
+            'answer',
+            'answer',
+            'answer',
+            'answer',
+        ];
+        const name = this.random.pick([...often, ...Object.keys(steps)]);
+        const said = await steps[name]();
+        this.trace.push(typeof said === 'string' ? `${name}: ${said}` : name);
+        await this.settle();
+        this.check();
+    }
+
+    private answer(isLost: boolean) {
+        if (this.pending.length === 0) return 'nothing';
+        const at = Math.floor(this.random.pick([0, 0.3, 0.6, 0.9]) * this.pending.length);
+        const [request] = this.pending.splice(at, 1);
+        request.go(isLost);
+        return request.what;
+    }
+
+    private check() {
+        const text = this.mounted.text();
+        const isSavedCard = this.valueOf('first_day') === undefined;
+        if (isSavedCard) {
+            if (![...this.known].some(Boolean)) this.broken.push('S2: the card says saved, and no answer said it');
+        } else {
+            for (const [id, value] of this.typed)
+                if (this.valueOf(id) !== value) this.broken.push(`S3: ${value} is not in ${id} any more`);
+        }
+        const isOut = this.pending.some(({ what }) => what === 'start.numbers');
+        const isLocked = [...this.phone.keys()].some((name) => name.includes('start.numbers'));
+        if (isLocked && !isOut && !text.includes('Save again')) this.broken.push('S4: a locked card is not drawn');
+        if (text.includes('Load again') && /Save(?!d)/.test(text)) this.broken.push('S5: a Save beside "Load again"');
+        if (this.broken.length > 0) throw new Error(this.broken.join('\n'));
+    }
+
+    state = () => [this.mounted.text(), ...this.tab, ...this.phone].join('\n');
+
+    end() {
+        this.pending = [];
+        this.mounted.rerender(null as never);
+    }
+}
+
+it(`${SEEDS} walks over the first numbers lose no number and save over none`, { timeout: 600_000 }, async () => {
+    const failures: string[] = [];
+    for (let seed = FROM; seed < FROM + SEEDS; seed++) {
+        const one = new StartWalk(seed);
+        await one.start();
+        try {
+            for (let step = 0; step < STEPS; step++) await one.step();
+        } catch (error) {
+            failures.push(`seed ${seed}:\n${(error as Error).message}\n${one.trace.join('\n')}\n${one.state()}`);
+        }
+        one.end();
+        vi.clearAllTimers();
+    }
+    const shortest = failures.toSorted((one, other) => one.length - other.length).slice(0, 4);
+    expect(shortest.join('\n\n')).toBe('');
 });

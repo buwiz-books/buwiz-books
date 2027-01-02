@@ -4,6 +4,7 @@ import { BOX, EDGE } from '@/components/act/Blank';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
 import type { Question, Says } from '@/types/act';
+import { workspacePath, type SharedProps } from '@/types/books';
 
 export const BIG_BUTTON =
     'flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-lg font-bold text-white hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60';
@@ -147,6 +148,7 @@ export function Note({
     isLocked = false,
     isKept = false,
     isUndo = false,
+    whenChanged,
 }: {
     says: Says | null;
     isLocked?: boolean;
@@ -154,9 +156,12 @@ export function Note({
     isKept?: boolean;
     /** An Undo has no numbers of its own. */
     isUndo?: boolean;
+    /** What was changed by somebody else, when it is not the shop. */
+    whenChanged?: string;
 }) {
     const { t, said } = useTexts();
-    const { url } = usePage();
+    const { url, props } = usePage<SharedProps>();
+    const { workspace } = props;
     const words = () => {
         switch (says?.kind) {
             case undefined:
@@ -170,7 +175,7 @@ export function Note({
             case 'refused':
                 return said(says.why);
             case 'changed':
-                return t('This shop was changed. Load it again.');
+                return whenChanged ?? t('This shop was changed. Load it again.');
             case 'no_answer':
                 if (isUndo) return t('No answer yet. Press Undo again.');
                 if (isLocked) return t('No answer yet. Save again.');
@@ -187,6 +192,14 @@ export function Note({
     return (
         <div role="status">
             {line && <Line words={line} />}
+            {says?.kind === 'refused' && says.fixDay && (
+                <Link
+                    href={`${workspacePath(workspace?.slug ?? '', '/today')}?${new URLSearchParams({ ...says.fixDay }).toString()}#fix`}
+                    className={`${QUIET_BUTTON} mt-3`}
+                >
+                    {t('Fix the day')}
+                </Link>
+            )}
             {says?.kind === 'signed_out' && (
                 <Link href={url} className={`${QUIET_BUTTON} mt-3`}>
                     {t('Sign in')}

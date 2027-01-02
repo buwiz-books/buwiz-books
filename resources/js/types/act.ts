@@ -41,13 +41,56 @@ export interface EveningShown {
     saved_earlier: Array<{ what: string; amount: string }>;
 }
 
+interface NamedOne {
+    id: string | null;
+    name: string;
+}
+
+interface LineOfDay {
+    /** What `day.fix` takes for this line. A line that is not saved yet has none. */
+    line: string | null;
+    why?: string;
+    person: NamedOne | null;
+    amount: string;
+    place?: NamedOne | null;
+}
+
+/** The numbers of a saved day, as `DayNumbers` in `src/actions/day_show.rs`. */
+export interface DayNumbers {
+    sold: string;
+    paid_out: string;
+    i_took: string;
+    drawer_now: string | null;
+    stays_for_tomorrow: string | null;
+    to_box: string | null;
+    said_total: string | null;
+    gap: string | null;
+    costs: Array<{ line: string | null; what: string; amount: string; person: NamedOne | null; place: NamedOne }>;
+    wallet_in: Array<{ place: NamedOne; amount: string }>;
+    not_paid: LineOfDay[];
+    old_debts_paid: LineOfDay[];
+    money_in_no_sale: LineOfDay[];
+}
+
+/** What only a fix shows: the day as it is saved and as it will be, and the lines that are taken back. */
+export interface FixShown {
+    day: string;
+    was: DayNumbers;
+    will_be: DayNumbers;
+    takes_back: ShownLine[];
+}
+
 /** What the door shows before a save. A shop has places and no lines. */
-export interface Shown extends Partial<EveningShown> {
+export interface Shown extends Partial<EveningShown>, Partial<FixShown> {
     currency?: string;
     lines: ShownLine[];
     places?: Array<{ place: string; name: string; is_new: boolean }>;
+    /** The places and the people whose first number is left empty. */
+    not_known_yet?: string[];
     /** The shop as it is, for a card of a shop that is there already. */
     shop_now?: { updated_at: string } | null;
+    /** The save of the first numbers that stands, for a card of these numbers. */
+    start_now?: { receipt: string } | null;
     seen_hash: string;
 }
 
@@ -56,7 +99,7 @@ export interface DayShown {
     day: string;
     currency: string;
     state: 'open' | 'saved' | 'rest';
-    numbers: { sold: string; stays_for_tomorrow: string | null; to_box: string | null } | null;
+    numbers: DayNumbers | null;
     /** Only of a saved day. */
     saved_at?: string;
     receipt_id?: string;
@@ -78,6 +121,12 @@ export type Question =
     | { question: 'owed_before'; words: string; person: string }
     | { question: 'check_numbers'; words: string };
 
+/** A saved day that has to be fixed before the door takes something. */
+export interface DayToFix {
+    shop: string;
+    day: string;
+}
+
 /** The answers of the door, as `Answer` in `src/actions/door.rs`. */
 export type Answer =
     | ({ answer: 'ready' } & Shown)
@@ -87,7 +136,7 @@ export type Answer =
     | { answer: 'already_taken_back'; receipt: Receipt }
     | { answer: 'needs_blank'; blanks: NeedsBlank[] }
     | ({ answer: 'question' } & Question)
-    | { answer: 'refused'; why: string; receipt?: Receipt; fix_day?: { shop: string; day: string } };
+    | { answer: 'refused'; why: string; receipt?: Receipt; fix_day?: DayToFix };
 
 export type Outcome =
     | Answer
@@ -111,8 +160,9 @@ export type Says =
     | { kind: 'check' }
     | { kind: 'needs_blank'; blanks: NeedsBlank[] }
     | { kind: 'question'; question: Question }
-    | { kind: 'refused'; why: string }
-    /** Somebody saved this shop after the card was filled. */
+    /** `fixDay` is the saved day that has to be fixed instead. */
+    | { kind: 'refused'; why: string; fixDay?: DayToFix }
+    /** Somebody saved this shop, or its first numbers, after the card was filled. */
     | { kind: 'changed' }
     | { kind: 'no_answer' }
     | { kind: 'signed_out' }
@@ -131,6 +181,8 @@ export interface ActView {
     /** The day that a card of `day.show` asked for. */
     day?: DayShown;
     says: Says | null;
+    /** The saved day under a fix, as it was when the person opened the fix. */
+    under?: DayShown;
     /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
     heard?: Heard;
 }
