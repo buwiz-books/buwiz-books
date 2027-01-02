@@ -5,12 +5,15 @@ import { BookOpen, Menu, X } from 'lucide-react';
 import { LanguageButtons } from '@/components/LanguageButtons';
 import { PracticeLine } from '@/components/PracticeLine';
 import { SimpleMenu } from '@/components/SimpleMenu';
+import { WaitingLine } from '@/components/WaitingLine';
+import { useAtHand } from '@/lib/atHand';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
 
 export function SimpleLayout({ title, children }: { title: string; children: ReactNode }) {
     const { locale_chosen: localeChosen } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
+    const atHand = useAtHand();
     const [menuOpen, setMenuOpen] = useState(false);
     const MenuIcon = menuOpen ? X : Menu;
 
@@ -50,15 +53,16 @@ export function SimpleLayout({ title, children }: { title: string; children: Rea
                         hidden={!menuOpen}
                         className="absolute inset-x-0 top-full max-h-[calc(100dvh-3.5rem-env(safe-area-inset-top))] overflow-y-auto overscroll-contain border-b border-slate-200 bg-white p-4 shadow-lg lg:hidden dark:border-slate-800 dark:bg-slate-900"
                     >
-                        <SimpleMenu onNavigate={() => setMenuOpen(false)} />
+                        <SimpleMenu atHand={atHand} onNavigate={() => setMenuOpen(false)} />
                     </div>
                 )}
             </header>
             <PracticeLine />
+            {localeChosen && <WaitingLine waiting={atHand.waiting} />}
             {localeChosen ? (
                 <div className="mx-auto grid max-w-5xl gap-6 px-4 py-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
                     <aside className="hidden lg:block">
-                        <SimpleMenu />
+                        <SimpleMenu atHand={atHand} />
                     </aside>
                     <main className="min-w-0 space-y-6">
                         <h1 className="text-2xl font-bold">{title}</h1>

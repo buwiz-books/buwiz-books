@@ -7,6 +7,7 @@ use laravel::str::Uuid;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
+use crate::actions::answers;
 use crate::assistant;
 use crate::migration;
 use crate::models::User;
@@ -134,6 +135,11 @@ impl inertia::Middleware for HandleInertiaRequests {
             None => false,
         };
 
+        let at_hand = match user.as_ref() {
+            Some(user) => Some(answers::at_hand(user.id as i64).await?),
+            None => None,
+        };
+
         Ok(props! {
             name => laravel::config().app.name.clone(),
             status => request.session().ok().and_then(|session| session.get::<String>("status")),
@@ -147,6 +153,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             can_open_migration => can_open_migration,
             chat_open => assistant::chat_is_open(),
             sign_up_open => sign_up::is_open(),
+            at_hand => at_hand,
             can_create_workspace => user.as_ref().is_some_and(sign_up::may_create_workspace),
         })
     }

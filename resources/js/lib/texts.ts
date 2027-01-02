@@ -20,6 +20,6 @@ export function useTexts() {
     const { locale } = usePage<SharedProps>().props;
     const t = textsFor(locale);
     /** For a sentence of the server. One with a name or a number in it has no translation yet and shows in English. */
-    const said: (words: string) => string = t;
+    const said: Translate = t;
     return { t, said, locale };
 }

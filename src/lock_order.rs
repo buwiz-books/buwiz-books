@@ -110,7 +110,11 @@
 //! cost has no receipt of its own, so no Undo of a cost waits for it. A fix of a day, and its Undo, also write the costs
 //! with a receipt of their own that the drawer paid on that day, while they hold the row of the day. No other writer takes the row of a cost that is
 //! saved. A look at the door writes nothing and takes no lock on the workspace row, no token and no exclusive lock. A
-//! look of a day (`day.show`) takes only the member row. A look of a cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then
+//! look of a day (`day.show`) takes only the member row. An answer (`question.answer`) takes the row of its question `FOR
+//! UPDATE` after its action-key token, and after that no lock that another writer waits for. A save with words that nobody
+//! taught the app takes the rows of their questions in the same way after everything else, in the order of their keys,
+//! and an Undo of an answer takes the one of its question right after the level-5 workspace row `FOR SHARE`. The nightly
+//! check of the receipts takes only rows of questions about receipts. A look of a cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then
 //! the row of its income account `FOR SHARE`.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`

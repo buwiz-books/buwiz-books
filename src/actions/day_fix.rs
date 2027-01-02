@@ -9,9 +9,10 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::answers::{UnknownWord, ask_about, cost_account};
 use super::books::{self, Part, PlannedLine, Record};
 use super::cost_save;
-use super::cost_words::{CostAccount, account_for};
+use super::cost_words::CostAccount;
 use super::day_close::{
     Again, DayClose, DayPlan, DayRow, DebtLine, MoneyInLine, NAME_THE_PERSON, NotPaidLine, OfTheDay, PaidLine, WhyIn,
     as_it_was, day_record, debt_record, saved_again, words_of,
@@ -300,6 +301,7 @@ struct Fixed {
 struct ChangedCost {
     old: EarlierCost,
     new: Option<EarlierCost>,
+    unknown: Option<UnknownWord>,
 }
 
 fn line_is_gone() -> laravel::Error {
@@ -507,6 +509,7 @@ async fn earlier_costs(
             changes.push(ChangedCost {
                 old: old.clone(),
                 new: None,
+                unknown: None,
             });
             continue;
         }
@@ -521,14 +524,16 @@ async fn earlier_costs(
         if let Some(who) = &fix.who {
             new.person = Some(people.find(who)?);
         }
+        let mut unknown = None;
         if name_key(&new.what) != name_key(&old.what) {
-            new.account = account_for(workspace_id, &new.what).await?;
+            (new.account, unknown) = cost_account(workspace_id, &new.what).await?;
         }
         let person = |cost: &EarlierCost| cost.person.as_ref().map(|person| person.id);
         if new.what != old.what || new.amount != old.amount || person(&new) != person(old) {
             changes.push(ChangedCost {
                 old: old.clone(),
                 new: Some(new.clone()),
+                unknown,
             });
         }
         earlier.push(new);
@@ -556,7 +561,7 @@ impl FixPlan {
 
     /// The entries of each changed cost, as they will be.
     fn cost_parts(&self) -> impl Iterator<Item = (Record<'_>, i32, Vec<Part>)> {
-        self.changes.iter().map(|ChangedCost { old, new }| {
+        self.changes.iter().map(|ChangedCost { old, new, .. }| {
             let cost = new.as_ref().unwrap_or(old);
             let parts = new.iter().zip(self.drawer_account_id).map(|(cost, drawer_account_id)| {
                 cost_save::part(
@@ -596,7 +601,7 @@ impl FixPlan {
     async fn write_changed_costs(&self, save: &Save) -> laravel::Result<(Vec<Value>, Vec<Uuid>)> {
         let workspace_id = save.workspace_id;
         let (mut before, mut replaced_money) = (Vec::new(), Vec::new());
-        for ChangedCost { old, new } in &self.changes {
+        for ChangedCost { old, new, .. } in &self.changes {
             let (id, version) = (old.id, old.rev + 1);
             before.push(json!({
                 "id": id,
@@ -770,6 +775,8 @@ impl Plan for FixPlan {
                 "type": record.kind, "id": record.id, "version": version, "entries": entries.len(),
             }));
         }
+        let of_earlier = self.changes.iter().filter_map(|change| change.unknown.as_ref());
+        ask_about(workspace_id, self.evening.unknown_words().chain(of_earlier)).await?;
         let version = version_that_counts(workspace_id, "shop_day", day.id, saved_row.rev).await?;
         let mut before = as_it_was(saved_row, version);
         before["replaced"] = json!({ "sales": sales, "costs": costs, "money_lines": money_lines });
