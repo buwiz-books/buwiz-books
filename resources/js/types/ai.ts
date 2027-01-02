@@ -104,7 +104,10 @@ export const AI_PROVIDER_LABELS: Record<AiProviderKind, string> = {
 };
 
 export const AI_SWITCH_META: Record<AiSwitchName, { label: string; sends: string }> = {
-    chat: { label: 'Chat', sends: 'Your question, the last chat replies, anything you attach, and what you say about an evening' },
+    chat: {
+        label: 'Chat',
+        sends: 'Your question, the last chat replies, anything you attach, and what you say about an evening',
+    },
     statements: { label: 'Reading bank statements', sends: 'Pictures of the statement pages' },
     bank_categories: {
         label: 'Suggesting categories for bank lines',

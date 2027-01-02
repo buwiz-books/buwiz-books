@@ -35,6 +35,7 @@ const TODAY: TodayShowProps = {
     canSave: true,
     canClose: true,
     canSetUpShops: true,
+    canSay: false,
     evening: null,
     today: '2027-01-18',
     shops: [

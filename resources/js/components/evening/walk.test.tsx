@@ -4,7 +4,7 @@ import { mount } from '@/components/reconciliations/testMount';
 import { storageOf } from '@/lib/testStorage';
 import TodayShop, { type LoadedShop, type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow from '@/pages/Today/Show';
-import type { Blanks, DayNumbers, DayShown, Line, Receipt } from '@/types/act';
+import type { Blanks, DayNumbers, DayShown, Line, Receipt, Words } from '@/types/act';
 import type { Evening, Named, OfferedShop } from './Boxes';
 import type { FirstValues, LoadedStart } from './FirstNumbers';
 import {
@@ -96,6 +96,34 @@ const dateOf = (day: string) => Number(day.slice(-2));
 /** What is counted in the shop: the drawer, or the wallet of a shop without one. */
 const numberOn = ({ drawer_now, wallet_in }: Blanks) =>
     (drawer_now as string) || ((wallet_in as Blanks[] | undefined)?.[0]?.amount as string) || '';
+
+/** What the server reads in these words. Each text is one number, and the number says what becomes of it. */
+function cardOfWords(text: string, { drawer_id: drawer }: OfferedShop) {
+    const nothing = { new_people: [], open: [], not_money: [], taken_back: [], weak: [] };
+    switch (Number(text) % 4) {
+        case 0:
+            return { is_read: false };
+        case 1:
+            return {
+                ...nothing,
+                is_read: true,
+                action: 'day.close',
+                blanks: {},
+                open: [{ number: text, why: 'what', amounts: [text], times: null }],
+            };
+        case 2:
+            return {
+                ...nothing,
+                is_read: true,
+                action: 'cost.save',
+                blanks: { what: 'Ice', amount: text, paid_from: drawer ?? 'gcash', who_got_it: null },
+            };
+        default: {
+            const blanks = drawer ? { drawer_now: text } : { wallet_in: [{ place: 'gcash', amount: text }] };
+            return { ...nothing, is_read: true, action: 'day.close', blanks };
+        }
+    }
+}
 
 const walletIn = ({ wallet_in: lines }: Blanks) => ((lines ?? []) as Line[]).find(({ amount }) => amount)?.amount ?? '';
 
@@ -389,6 +417,8 @@ interface Pending {
     order: number;
     url: string;
     knock?: Knock;
+    /** The words that it brings for a card. */
+    words?: Sentence;
     visit?: VisitOptions;
     /** What the server said, once the request was there. */
     said?: unknown;
@@ -404,13 +434,23 @@ interface Pending {
     reject: (error: Error) => void;
 }
 
+interface Sentence {
+    text: string;
+    day: string;
+    shop: string;
+    turn_id: string;
+}
+
 /** A card as the tab keeps it. */
 interface KeptCard {
     key: string;
     blanks: Blanks;
     isLocked: boolean;
     under?: DayShown;
+    words?: Words;
 }
+/** Whether a kept card has something that the person would miss. */
+const isWorthKeeping = ({ isLocked, blanks, words }: KeptCard) => isLocked || words !== undefined || holds(blanks);
 
 /** What one answer says about a day. */
 interface Heard {
@@ -507,12 +547,21 @@ class Walk {
     private sentToSave = new Set<string>();
     /** The field that the person types in, until the next press. */
     private typing: { id: string; value: string } | null = null;
+    /** The numbers that the person said, and what each turn brought to the server. */
+    private said = new Set<string>();
+    private turns = new Map<string, string>();
+    /** The words on the card of each day. */
+    private keptWords = new Map<string, string>();
+    /** The last button that could ask was "Say it again". */
+    private isAgain = false;
 
     constructor(
         seed: number,
         private readonly changesDays: boolean,
         /** Whether the person fixes a day. The rows with a name from before walk without it, so their steps stay the same. */
         private readonly fixes: boolean,
+        /** Whether the page has the box for the words. */
+        private readonly says: boolean,
     ) {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
@@ -625,13 +674,19 @@ class Walk {
         );
         const keptDays = ['day.close', 'day.fix', 'day.rest'].flatMap((action) => {
             const kept = this.keptHere(action);
-            return kept && (kept.isLocked || holds(kept.blanks)) ? [kept.blanks] : [];
+            return kept && isWorthKeeping(kept) ? [kept.blanks] : [];
         });
         const pins = [...lockedHere, ...keptDays];
         for (const { day } of pins) this.shownDays.add(day as string);
         this.isOpening = true;
         this.mounted = mount(
-            <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} />,
+            <TodayShow
+                {...PAGE}
+                canSay={this.says}
+                shops={[this.world.shop]}
+                today={this.world.today}
+                evening={evening}
+            />,
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         this.isOpening = false;
@@ -667,7 +722,11 @@ class Walk {
             if (knock.blanks.shop !== 'shop-1') this.broken.push('I4: another shop');
             this.sentDays.push(knock.blanks.day as string);
         }
-        if (!knock) {
+        const words = url.endsWith('/words') ? (JSON.parse(init.body as string) as Sentence) : undefined;
+        if (words) this.checkWords(words);
+        if (knock?.action === 'day.close' && this.hasOpenNumber())
+            this.broken.push('I19: the door was asked while a number of the words waits');
+        if (!knock && !words) {
             this.pageAskedAt = this.order;
             const asked = new URLSearchParams(url.split('?')[1]);
             if (asked.get('shop') !== 'shop-1') this.broken.push(`I4: no shop in ${url}`);
@@ -683,6 +742,7 @@ class Walk {
                 order: this.order++,
                 url,
                 knock,
+                words,
                 because: this.cause,
                 isPressed: this.isPressing && !this.cause,
                 isOvertaken: false,
@@ -700,6 +760,18 @@ class Walk {
             });
         });
     }
+
+    /** Words go only with a press, for the day on the card, and one turn is one text. */
+    private checkWords({ text, day, shop, turn_id: turn }: Sentence) {
+        if (this.cause || !this.isPressing) this.broken.push('I18: words were sent without a press');
+        if (day !== this.keptHere('day.close')?.blanks.day || shop !== 'shop-1')
+            this.broken.push(`I18: words for ${day} on another card`);
+        const what = `${text} ${day}`;
+        if ((this.turns.get(turn) ?? what) !== what) this.broken.push('I18: one turn has two texts');
+        this.turns.set(turn, what);
+    }
+
+    private hasOpenNumber = () => (this.keptHere('day.close')?.words?.read?.open ?? []).length > 0;
 
     /** What every request has to come from, and what the door must have shown before a save. */
     private checkWhy(url: string, knock?: Knock) {
@@ -767,9 +839,11 @@ class Walk {
         }
         const asked = new URLSearchParams(request.url.split('?')[1]).get('day');
         const { today, shop } = this.world;
-        request.said = request.knock
-            ? this.world.door(request.knock)
-            : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.eveningOfPage(asked) };
+        request.said = request.words
+            ? cardOfWords(request.words.text, shop)
+            : request.knock
+              ? this.world.door(request.knock)
+              : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.eveningOfPage(asked) };
     }
 
     private lose(request: Pending) {
@@ -803,6 +877,8 @@ class Walk {
         if (knock) {
             const isSure = !isOvertaken && order === this.newestOf.get(cardOf(knock));
             this.hear(knock, request.said as Said, order, isSure, request.isPressed);
+        } else if (request.words) {
+            // A card for words that the person did not wait for is none.
         } else if ((request.said as { evening: Evening | null }).evening?.state !== 'unknown') {
             this.arrivedAfter = order;
             request.isLate = order < this.newestPage;
@@ -841,6 +917,14 @@ class Walk {
         const isEnded = action === 'day.fix' && said.answer === 'already_taken_back';
         if (isEnded && isSure) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
         if (isDone) textsIn(blanks).forEach((text) => this.settled.add(text));
+        // What was said is saved with its evening, also a number that the person left out.
+        if (isDone && action === 'day.close') {
+            const words = this.keptWords.get(blanks.day as string);
+            if (words) {
+                this.unsaved.delete(words);
+                this.settled.add(words);
+            }
+        }
         if (isDone && (save || isSure)) {
             const texts = textsIn(blanks).filter((text) => this.unsaved.delete(text));
             if (action === 'day.close') this.saved = { receipt: said.receipt!.id, day: blanks.day as string, texts };
@@ -943,7 +1027,9 @@ class Walk {
         // "Go on" does not empty a card that waits in the tab.
         const kept = ['day.close', 'day.fix'].flatMap((action) => {
             const card = this.keptHere(action);
-            return card && !this.waiting.includes(card.key) ? textsIn(card.blanks) : [];
+            return card && !this.waiting.includes(card.key)
+                ? [...textsIn(card.blanks), ...(card.words ? [card.words.text] : [])]
+                : [];
         });
         const texts = [...onPage.map(({ value }) => value as string), ...kept];
         return (
@@ -965,6 +1051,7 @@ class Walk {
         for (const request of this.pending) request.isOvertaken = true;
         // Without its last number the card goes, when the day is closed on another phone.
         if ((now ?? '') !== value || was === value) return;
+        if (id === 'say' && value) this.said.add(value);
         this.changes(id === 'amount' ? 'cost.save' : this.hasFix() ? 'day.fix' : 'day.close');
         // Without its last number the card can go.
         this.typing = value ? { id, value } : null;
@@ -988,10 +1075,14 @@ class Walk {
             this.isFixOver = false;
             this.wasFix = false;
         }
+        if (asks || label === 'Say it again') this.isAgain = label === 'Say it again';
+        // The person says that this number is none.
+        if (label === 'It is no money') this.said.forEach((text) => this.unsaved.delete(text));
         if (goesTo) this.nextDay = `2027-01-${goesTo}`;
         const isUnsaved = isOfFix ? this.isFixUnsaved() : this.isUnsavedHere();
         if (label === 'Leave them' || (label === 'Leave it' && !this.mounted.text().includes('It may be saved.'))) {
-            this.leaving = { texts: new Set(this.unsaved), order: this.order - 1 };
+            // Words go back into their box at once, and everything else waits for what takes its place.
+            this.leaving = { texts: new Set(this.unsaved), order: this.isAgain ? -2 : this.order - 1 };
         } else if (label === 'Leave it') {
             this.leaving = { texts: new Set(this.unsaved), order: -2 };
         }
@@ -1017,7 +1108,7 @@ class Walk {
         this.sentInStep = 0;
         const number = () => String(1000 + ++this.typedCount);
         const isFree = ({ readOnly, id }: Record<string, unknown>) =>
-            !readOnly && /^(drawer_now|amount|paid_out\.\d+\.(what|amount)|wallet-gcash)$/.test(id as string);
+            !readOnly && /^(drawer_now|amount|paid_out\.\d+\.(what|amount)|wallet-gcash|say)$/.test(id as string);
         const ways: Array<[number, string, () => unknown, boolean?]> = [
             [
                 6,
@@ -1048,7 +1139,7 @@ class Walk {
                 'press what is asked',
                 () => {
                     const asked =
-                        /^(Leave them|Leave it|Keep|Save again|Leave this one|Load again|Go on to .*|Undo|Close the day|Back to the day)$/;
+                        /^(Leave them|Leave it|Keep|Save again|Leave this one|Load again|Go on to .*|Undo|Close the day|Back to the day|Fill the boxes yourself\.|Say it)$/;
                     const label = random.pick(this.labels().filter((one) => asked.test(one)));
                     if (!label) return;
                     this.trace.push(`  "${label}"`);
@@ -1252,6 +1343,38 @@ class Walk {
                     },
                 ],
             );
+        if (this.says)
+            ways.push(
+                [
+                    8,
+                    'say a number, and press',
+                    async () => {
+                        if (!this.inputs().some((props) => props.id === 'say' && isFree(props))) return;
+                        const text = number();
+                        this.type('say', text);
+                        const [form] = this.tags((props) => props['aria-label'] === 'Say your day');
+                        this.submit(form);
+                        this.typing = null;
+                        if (random.chance(0.5)) await this.answerAll();
+                        this.trace.push(`  ${text}`);
+                    },
+                    true,
+                ],
+                [
+                    5,
+                    'answer where a number goes',
+                    () => {
+                        if (!this.hasOpenNumber()) return;
+                        const places = ['In the drawer now', 'GCash', 'Paid out', 'It is no money', 'Say it again'];
+                        const label = random.pick(this.labels().filter((one) => places.includes(one)));
+                        if (!label) return;
+                        this.trace.push(`  "${label}"`);
+                        this.press(label);
+                        if (!['It is no money', 'Say it again'].includes(label)) this.changes('day.close');
+                    },
+                    true,
+                ],
+            );
         const [, name, go, isPress = false] = random.pick(
             ways.flatMap((way) => Array<(typeof ways)[0]>(way[0]).fill(way)),
         );
@@ -1285,7 +1408,9 @@ class Walk {
         const isOfEvening = (name: string) => /day\.(close|fix|rest):shop-1(@[\d-]+)?:card-/.test(name);
         const isOfAddress = (name: string) => name.includes(`shop-1${address ? `@${address}` : ''}:card-`);
         const isOut = this.pending.some(({ knock }) => knock?.save && knock.action.startsWith('day.'));
-        const locked = [...this.phone].filter(([name]) => isOfEvening(name) && isOfAddress(name));
+        const locked = [...this.phone].filter(
+            ([name, card]) => isOfEvening(name) && isOfAddress(name) && (JSON.parse(card) as KeptCard).isLocked,
+        );
         if (locked.length > 0 && !isOut) {
             if (!evening.includes('Save again')) fail('I2: a locked card is not drawn');
             const isTriedAgain = locked.every(([, card]) => {
@@ -1363,6 +1488,12 @@ class Walk {
 
         if (this.focused.length > 0 && !isPress && !this.isFocusOwed) fail(`I6: the focus went to ${this.focused[0]}`);
 
+        if (this.tags(({ id }) => id === 'say').length > 0 && this.hasBoxes())
+            fail('I20: the box for the words is beside the boxes');
+        if (this.hasOpenNumber() && evening.includes('Sold')) fail('I19: a sum without a number of the words');
+        const { words, blanks } = this.keptHere('day.close') ?? {};
+        if (words && blanks) this.keptWords.set(blanks.day as string, words.text);
+
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
         if (this.typing) {
             const { id, value } = this.typing;
@@ -1414,8 +1545,7 @@ class Walk {
         const day = dayIn(page.url);
         if (!day || this.world.takes(day)) this.broken.push('The page has no evening');
         const kept = ['day.close', 'day.fix', 'day.rest'].map((action) => this.keptHere(action));
-        if (kept.some((card) => card && (card.isLocked || holds(card.blanks))))
-            this.broken.push('A kept evening is not drawn');
+        if (kept.some((card) => card && isWorthKeeping(card))) this.broken.push('A kept evening is not drawn');
     }
 
     private async answerAll() {
@@ -1454,8 +1584,8 @@ class Walk {
     }
 }
 
-async function walk(seed: number, steps: number, changesDays = true, fixes = false) {
-    const one = new Walk(seed, changesDays, fixes);
+async function walk(seed: number, steps: number, changesDays = true, fixes = false, says = false) {
+    const one = new Walk(seed, changesDays, fixes, says);
     try {
         await one.start();
         for (let step = 0; step < steps; step++) await one.step();
@@ -1493,8 +1623,10 @@ it.each([
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {
     const failures: string[] = [];
     for (let seed = FROM; seed < FROM + SEEDS; seed++) {
-        await walk(seed, STEPS, true, true).catch((error: Error) => failures.push(error.message));
-        vi.clearAllTimers();
+        for (const says of [false, true]) {
+            await walk(seed, STEPS, true, true, says).catch((error: Error) => failures.push(error.message));
+            vi.clearAllTimers();
+        }
     }
     expect(
         failures

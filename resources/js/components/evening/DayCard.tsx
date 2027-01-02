@@ -5,6 +5,7 @@ import { Boxes, type NamedPerson, type OfferedShop } from '@/components/evening/
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
+import { SaidWords, usePlacesOfDay } from '@/components/evening/SaidWords';
 import { AskFirst, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
@@ -18,6 +19,8 @@ export function DayCard({
     empty,
     isRefused,
     here,
+    onAgain,
+    unsaved,
 }: {
     card: Card;
     shop: OfferedShop;
@@ -25,8 +28,14 @@ export function DayCard({
     empty: Filling;
     isRefused: boolean;
     here: FocusAfterPress['here'];
+    /** Takes the words back into their box. It is for a card that they filled. */
+    onAgain: () => void;
+    /** What that press would take away. */
+    unsaved?: Unsaved;
 }) {
     const { t } = useTexts();
+    const { blanks, words } = card.view;
+    const places = usePlacesOfDay(blanks, shop);
     return (
         <SaveCard
             card={card}
@@ -35,7 +44,8 @@ export function DayCard({
             isRefused={isRefused}
             drawShown={(shown) => <DaySum shown={shown} shopId={shop.id} />}
         >
-            <ShopAndDay name={shop.name} day={card.view.blanks.day as string} here={here} />
+            <ShopAndDay name={shop.name} day={blanks.day as string} here={here} />
+            {words && <SaidWords card={card} words={words} places={places} onAgain={onAgain} unsaved={unsaved} />}
             <Boxes card={card} shop={shop} people={people} />
         </SaveCard>
     );

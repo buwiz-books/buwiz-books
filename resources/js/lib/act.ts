@@ -5,8 +5,22 @@ import { tellSaved } from '@/lib/atHand';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
-import { randomKey } from '@/lib/randomKey';
-import type { ActView, Answer, Answers, Blanks, DayShown, Heard, Outcome, Saved, Says, Shown } from '@/types/act';
+import { randomKey, turnId } from '@/lib/randomKey';
+import type {
+    ActView,
+    Answer,
+    Answers,
+    AnswerToWords,
+    Blanks,
+    CardOfWords,
+    DayShown,
+    Heard,
+    Outcome,
+    Saved,
+    Says,
+    Shown,
+    Words,
+} from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long a person stops typing before the card looks. */
@@ -32,6 +46,8 @@ export interface Filling {
     filledFrom: string;
     /** The saved day under a fix. */
     under?: DayShown;
+    /** The words that the card was filled from, or that wait to fill it. */
+    words?: Words;
 }
 
 interface Kept extends Filling {
@@ -189,10 +205,66 @@ export class Act {
     }
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
-    load({ blanks, filledFrom, under }: Filling) {
+    load({ blanks, filledFrom, under, words }: Filling) {
         if (this.isGone || this.view.busy || this.view.isLocked) return;
         this.forget();
-        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under });
+        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under, words });
+        if (words) this.touch();
+    }
+
+    /**
+     * The person says or types what was on this day. Other words are a turn of their own.
+     *
+     * Decided: the words are a part of the card, because then they keep its day, and go and stay with it. The price is that
+     * the card of a cost takes them along when they name only a cost.
+     */
+    say(text: string) {
+        const { busy, isLocked } = this.view;
+        if (busy || isLocked) return;
+        this.set({ words: text === '' ? undefined : { turn_id: turnId(), text }, says: null });
+        this.touch();
+        this.isTouched = text !== '';
+    }
+
+    /** The card for the words, when one came. The caller puts it where it belongs. */
+    async read(ask: (words: Words, blanks: Blanks) => Promise<AnswerToWords>): Promise<CardOfWords | null> {
+        const { words, blanks, busy } = this.view;
+        if (!words || words.read || busy) return null;
+        const mine = ++this.newest;
+        this.set({ busy: true, says: null });
+        const answer = await ask(words, blanks);
+        if (mine !== this.newest) return null;
+        this.set({ busy: false, says: answer.kind === 'card' ? null : answer });
+        return answer.kind === 'card' ? answer.card : null;
+    }
+
+    /** The person does not wait for the card any more, and its answer counts no more. */
+    stopReading() {
+        if (!this.view.words || this.view.words.read) return;
+        this.newest++;
+        this.set({ busy: false });
+    }
+
+    /** The person says where a number of the words goes. */
+    answerNumber(at: number, blanks: Partial<Blanks>) {
+        const { words, busy, isLocked } = this.view;
+        if (!words?.read || busy || isLocked) return;
+        const read = { ...words.read, open: words.read.open.filter((_, position) => position !== at) };
+        this.refill({ blanks: { ...this.view.blanks, ...blanks } as Blanks, words: { ...words, read } });
+        this.touch();
+    }
+
+    private touch() {
+        this.isTouched = true;
+        this.keep(false);
+    }
+
+    /**
+     * Decided: a card with a number that waits for the person asks nothing at the door, because a sum without that number
+     * is not the day. The price is that the sum comes after the last answer.
+     */
+    private get hasOpenNumber(): boolean {
+        return (this.view.words?.read?.open ?? []).length > 0;
     }
 
     /**
@@ -201,7 +273,7 @@ export class Act {
      */
     async press() {
         const kind = this.view.says?.kind;
-        if (this.view.busy || kind === 'saved' || kind === 'changed') return;
+        if (this.view.busy || this.hasOpenNumber || kind === 'saved' || kind === 'changed') return;
         clearTimeout(this.timer);
         this.isTouched = true;
         // A reload before the answer finds the card locked, when this press saves.
@@ -229,7 +301,7 @@ export class Act {
     private lookByItself(isTelling = false) {
         // "We were closed" begins with a choice, so the door has something to show.
         const isNothing = this.options.action !== 'day.rest' && this.options.isEmpty?.(this.view.blanks);
-        if (!this.view.isLocked && isNothing) return;
+        if (!this.view.isLocked && (isNothing || this.hasOpenNumber)) return;
         void this.send(isTelling ? 'telling look' : 'look');
     }
 
@@ -302,7 +374,8 @@ export class Act {
         if (this.isSaved) return this.start(empty);
         this.forget();
         const typed = { ...this.view.blanks, ...saved.blanks };
-        this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom });
+        const { words } = this.view;
+        this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom, words });
         this.isTouched = true;
         this.keepInTab();
     }
@@ -323,8 +396,8 @@ export class Act {
      * taken back are typed again.
      */
     private keepBesideTheReceipt() {
-        const { blanks } = this.view;
-        const isEmpty = this.options.isEmpty?.(blanks) ?? true;
+        const { blanks, words } = this.view;
+        const isEmpty = !words && (this.options.isEmpty?.(blanks) ?? true);
         if (!this.isOfTheEvening || this.options.action === 'day.fix' || this.isSaved || isEmpty) return;
         this.forget();
         this.key = `card-${randomKey()}`;
@@ -364,7 +437,8 @@ export class Act {
         this.isTouched = false;
         const { blanks, isLocked = false, shown = null, says = null } = card;
         const under = card.key === undefined ? this.view.under : card.under;
-        this.set({ blanks, isLocked, canLeave: false, shown, says, under });
+        const words = card.key === undefined ? (card.words ?? this.view.words) : card.words;
+        this.set({ blanks, isLocked, canLeave: false, shown, says, under, words });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -552,11 +626,12 @@ export class Act {
     private keepInTab(isLocked = false): Kept {
         const { keepAs } = this.options;
         const { key, answers, filledFrom } = this;
-        const { blanks, shown, under } = this.view;
+        const { blanks, shown, under, words } = this.view;
         const card: Kept = {
             key,
             blanks,
             under,
+            words,
             answers,
             filledFrom,
             isLocked,
@@ -569,7 +644,7 @@ export class Act {
         // An empty card is kept only for the boxes that stay on it.
         const filled = filledBlanks(blanks);
         const isWorthIt =
-            isLocked || !this.options.isEmpty?.(blanks) || card.boxes?.some((name) => !filled.includes(name));
+            isLocked || words || !this.options.isEmpty?.(blanks) || card.boxes?.some((name) => !filled.includes(name));
         // Without the newest numbers a reload would bring back older ones.
         if (keepAs && !isWaiting && !(isWorthIt && tabStorage.set(keepAs, card))) tabStorage.remove(keepAs);
         return card;
@@ -731,7 +806,8 @@ export function isAnyKept(
     const keepAs = keptAs(userId, slug, action, of);
     const inTab = tabStorage.get<Kept>(keepAs);
     return (
-        (inTab !== null && (inTab.isLocked || !isEmpty(inTab.blanks))) || phoneStorage.names(`${keepAs}:`).length > 0
+        (inTab !== null && (inTab.isLocked || inTab.words !== undefined || !isEmpty(inTab.blanks))) ||
+        phoneStorage.names(`${keepAs}:`).length > 0
     );
 }
 

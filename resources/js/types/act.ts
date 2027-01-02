@@ -171,6 +171,46 @@ export type Says =
     | { kind: 'stopped'; why: string | null }
     | Saved;
 
+/** What the server read in the words, as `src/http/handlers/words.rs` gives it. */
+export interface ReadOfWords {
+    /** Without it the boxes are empty: no model is there, or nobody could read the words. */
+    is_read: boolean;
+    new_people: string[];
+    /** The numbers that wait for the person. */
+    open: OpenNumber[];
+    not_money: string[];
+    taken_back: string[];
+    /** Words for "one" that are most likely no number. */
+    weak: string[];
+}
+
+export interface OpenNumber {
+    /** As the sentence has it. */
+    number: string;
+    amounts: string[];
+    times: { count: number; each: string; total: string } | null;
+}
+
+/** What the person said or typed about the day on the card. */
+export interface Words {
+    /** Made once for each text, so that the same text costs one call. */
+    turn_id: string;
+    text: string;
+    /** Nothing until there is an answer. */
+    read?: ReadOfWords;
+}
+
+/** The card for some words: which one it is, and its blanks. */
+export interface CardOfWords {
+    action: 'day.close' | 'cost.save';
+    blanks: Blanks;
+    read: ReadOfWords;
+}
+
+export type AnswerToWords =
+    | { kind: 'card'; card: CardOfWords }
+    | Extract<Says, { kind: 'no_answer' | 'signed_out' | 'stopped' }>;
+
 export interface ActView {
     blanks: Blanks;
     busy: boolean;
@@ -185,6 +225,7 @@ export interface ActView {
     says: Says | null;
     /** The saved day under a fix, as it was when the person opened the fix. */
     under?: DayShown;
+    words?: Words;
     /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
     heard?: Heard;
 }

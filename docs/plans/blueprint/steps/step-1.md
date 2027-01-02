@@ -1006,7 +1006,7 @@ Every request of an open page for its newest values names the shop and the day o
 
 | When | The page shows | Key and numbers |
 |---|---|---|
-| The day is open | The boxes of this shop: the drawer and what was taken only with a drawer, what stays only with a box too, one box for each wallet. What is rare opens with a tap | none |
+| The day is open | With a model that reads words, first the box of 13. Else, or after "Fill the boxes yourself.", the boxes of this shop: the drawer and what was taken only with a drawer, what stays only with a box too, one box for each wallet. What is rare opens with a tap | none |
 | The day is saved, and the boxes are empty | The saved day, as `day.show` gives it now | none |
 | It is a rest day, and the boxes are empty | "Closed", and "We were open" for the boxes | none |
 | The person may not close | The saved day without Undo, "Closed", or "Not closed yet" | none |
@@ -1220,6 +1220,11 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 15 | Every choice of a place on a fix says what is sent for it |
 | 16 | A fix that was saved or left never opens again by itself, and the address has no `#fix` once an evening is shown |
 | 17 | An ID stands once on the page, and every label, list and description names one that is there |
+| 18 | Words go out only with a press, with the shop and the day of their card, and one turn is one text |
+| 19 | While a number of the words waits, the door is not asked and there is no sum |
+| 20 | The box for the words is never beside the boxes for the numbers |
+
+Half of the walks have the box for the words. What is said there counts as typed in rules 1, 5 and 9.
 
 A reload in this walk opens the address that the router has, as Back does, so rule 16 holds for both.
 
@@ -1762,6 +1767,7 @@ Nothing is saved from a sentence without the card: the person sees every number 
 | src/http/handlers/words.rs | new | Takes the sentence, prepares one row in questions, gives the card back. It books nothing. |
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and one route. |
 | resources/js/components/evening/SayBox.tsx, SayBox.test.tsx | new | One box to say it or type it. Under it: "Fill the boxes yourself." |
+| resources/js/components/evening/askWords.ts, SaidWords.tsx, resources/js/lib/act.ts | new, new, made before | Sends the words. The words on their card, and the numbers that wait. The words are a part of the card. |
 | resources/js/components/evening/unsent.ts, unsent.test.ts, NotSaved.tsx | new | Without internet the words stay on the phone, for each person, with the day they were said. "Not saved yet." |
 | resources/js/pages/Today/Show.tsx, resources/js/components/SimpleMenu.tsx, public/offline.html, lang/fil.json | made before | The box comes first. Sign out says that a day is not saved yet. |
 | resources/js/components/assistant/speech.ts, resources/js/components/assistant/speech.test.ts | exists | listen() takes a language: fil-PH or en-PH. The old chat works as today. |
@@ -1843,6 +1849,25 @@ To run it, copy exam/evening/config.example.json, set the keys that it names in 
 | A person who may not save | 403 | Nothing |
 
 The row in questions has the kind evening_words, the person, the card and a fingerprint of the words. It never has the sentence. Its state is later while the AI reads, and done with the card: nothing in it waits for an answer, so no page lists it. Decided: the row stands before the call, so that the same words cost one call. The price is an empty card when the server stops in between.
+
+**What the page does with the words** (`SayBox.test`, and rules 18 to 20 of the walk in 9)
+
+| When | The page shows | The words |
+|---|---|---|
+| No model reads words | The boxes, as in 9 | There is no box for them |
+| The evening is open and nothing is on it | The box, "Fill the card" and "Fill the boxes yourself." | none |
+| The person writes | The same, for the day on which they began | On the card, with a new turn for each text |
+| "Fill the card" | "One moment…", and nothing can be changed | They are sent |
+| The card comes | The words, and under them the boxes with what was read. The sum comes from the door, as for typed numbers | On the card until it is saved or left |
+| `is_read: false`, or the person presses "Fill the boxes yourself." | The words, and under them empty boxes | the same |
+| A number waits | "I heard “90”. Where does it go?" with the amounts that our code read, and the places that are free. No sum, and Save is closed | the same |
+| The person taps a place | The amount is in that box, or in a new line under the others. "It is no money" leaves it out | the same |
+| The card is for one cost | The card of a cost is filled, and the box of the evening is empty | On the card of the cost |
+| The same, and somebody types a cost already | "Save the cost below first. Then press again." | In the box |
+| No answer, signed out, or the server takes nothing | What happened | In the box. The next press sends the same turn |
+| "Say it again" | The box with the words. It asks first when a number would go | A new turn |
+
+Decided: the words are a part of the card in `act.ts`, because then they keep its day, its reload and its end. The price is that a card with only words counts as a card with something on it. Decided: the box and the boxes are never there together, because what fills the card would land on typed numbers. The price is one tap for a person who types the numbers.
 
 **Tests**
 

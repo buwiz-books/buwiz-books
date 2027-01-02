@@ -59,6 +59,8 @@ export function SaveCard({
     const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
     const form = useRef<HTMLFormElement>(null);
     const focus = useFocusAfterPress();
+    /** The door is not asked while a number of the words waits. */
+    const open = view.words?.read?.open.at(0);
 
     useEffect(forget, [view.says]);
 
@@ -109,9 +111,21 @@ export function SaveCard({
                     {t('Load again')}
                 </button>
             ) : (
-                <button ref={focus.here} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
-                    {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
-                </button>
+                <>
+                    {open && (
+                        <p className="text-base font-medium">
+                            {t('Say first where “:number” goes.', { number: open.number })}
+                        </p>
+                    )}
+                    <button
+                        ref={focus.here}
+                        type="submit"
+                        aria-disabled={view.busy || open !== undefined}
+                        className={BIG_BUTTON}
+                    >
+                        {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
+                    </button>
+                </>
             )}
             {view.canLeave && !view.busy && (
                 <LeaveCard

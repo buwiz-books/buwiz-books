@@ -7,6 +7,12 @@ import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
 import type { Blanks, DayNumbers, EveningShown, Receipt } from '@/types/act';
 
 export type Reply = object | 'lost' | 'signed out' | Promise<object>;
+interface Said {
+    text: string;
+    day: string;
+    shop: string;
+    turn_id: string;
+}
 interface Sent {
     action: string;
     repeat_key: string;
@@ -55,6 +61,7 @@ export const PAGE: TodayShowProps = {
     canSave: true,
     canClose: true,
     canSetUpShops: true,
+    canSay: false,
     today: '2027-01-18',
     shops: [CARINDERIA],
     people: [
@@ -144,6 +151,9 @@ export const DAY = {
 export const server = {
     sent: [] as Sent[],
     replies: [] as Reply[],
+    /** The words that the page sent, and what they get. */
+    said: [] as Said[],
+    cards: [] as Reply[],
     /** What the address of the page answers. Nothing is no answer. */
     page: null as Partial<TodayShowProps> | null,
     /** How long an answer of the address is on its way. */
@@ -167,6 +177,8 @@ export function startServer() {
     Object.assign(server, {
         sent: [],
         replies: [],
+        said: [],
+        cards: [],
         page: null,
         pageAfter: 0,
         days: {},
@@ -206,6 +218,14 @@ export function startServer() {
     vi.stubGlobal('window', { ...listens, location: { hash: '' } });
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
+        if (url.endsWith('/words')) {
+            server.said.push(JSON.parse(init.body as string) as Said);
+            const card = await server.cards.shift();
+            if (!card) throw new Error(`Words too many: ${init.body as string}`);
+            if (card === 'lost') throw new TypeError('Failed to fetch');
+            if (card === 'signed out') return new Response('{}', { status: 401 });
+            return card instanceof Response ? card : new Response(JSON.stringify(card));
+        }
         if (!url.endsWith('/act')) {
             server.asked.push(url);
             if (server.pageAfter) await new Promise((come) => setTimeout(come, server.pageAfter));
@@ -245,6 +265,7 @@ function remember({ blanks }: Sent, reply: object) {
 
 export function stopServer() {
     expect(server.replies).toEqual([]);
+    expect(server.cards).toEqual([]);
     vi.useRealTimers();
     vi.unstubAllGlobals();
 }
@@ -318,6 +339,38 @@ export async function tap(mounted: Mounted, label: string, ...replies: Reply[]) 
     server.replies.push(...replies);
     mounted.click(label);
     await settle(mounted);
+}
+
+/** What the server read in the words of January 18. */
+export const CARD_OF_WORDS = {
+    is_read: true,
+    action: 'day.close',
+    blanks: {
+        drawer_now: '3,270',
+        paid_out: [
+            { what: 'Market', amount: '1,500', person: null, from: null },
+            { what: 'helper', amount: '500', person: null, from: null },
+            { what: 'ice', amount: '90', person: null, from: null },
+        ],
+        wallet_in: [{ place: 'gcash', amount: '780' }],
+        not_paid: [{ person: 'dodong', amount: '260' }],
+        old_debts_paid: [{ person: 'tess', amount: '150', place: null }],
+        i_took: '300',
+    },
+    new_people: [],
+    open: [],
+    not_money: [],
+    taken_back: [],
+    weak: [],
+};
+export const SENTENCE =
+    'Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150.';
+
+/** The person writes the words and presses. */
+export async function say(mounted: Mounted, words: string, ...cards: Reply[]) {
+    mounted.change('say', words);
+    server.cards.push(...cards);
+    await save(mounted);
 }
 
 /** A card with the count on it, as the door showed it. */
