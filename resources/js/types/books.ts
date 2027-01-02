@@ -26,8 +26,11 @@ export interface WorkspaceSummary {
     /** The month in which the business year starts, 1 to 12. */
     fiscal_year_start_month: number;
     role: WorkspaceRole;
+    is_practice?: boolean;
     closed_through: string | null;
     has_accounts: boolean;
+    /** Whether it has an open shop. Only `workspaces` has it. */
+    has_shop?: boolean;
 }
 
 export type RealtimeEventName =
@@ -60,6 +63,14 @@ declare module '@inertiajs/core' {
     }
 }
 
+/** What waits on the page of all businesses for the person. */
+export interface AtHand {
+    /** Questions without an answer. */
+    waiting: number;
+    /** Answers that hold always and can be forgotten. */
+    standing: number;
+}
+
 export interface SharedProps {
     [key: string]: unknown;
     auth: {
@@ -79,6 +90,7 @@ export interface SharedProps {
     chat_open?: boolean;
     sign_up_open?: boolean;
     can_create_workspace?: boolean;
+    at_hand?: AtHand | null;
 }
 
 export interface WorkspaceMember {

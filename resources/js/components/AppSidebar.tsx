@@ -1,8 +1,9 @@
 import { useContext, useState } from 'react';
 import type { ComponentType } from 'react';
-import { Link, router, usePage } from '@inertiajs/react';
+import { Link, usePage } from '@inertiajs/react';
 import {
     BookOpen,
+    CalendarDays,
     ClipboardCheck,
     ChevronLeft,
     ChevronRight,
@@ -22,6 +23,7 @@ import {
     Scale,
     Settings,
     ShieldCheck,
+    Store,
     Sun,
     UserRound,
     Users,
@@ -33,7 +35,9 @@ import { useStagedCommitPermitted } from '@/components/review/stagedCommit';
 import { useSidebar } from '@/components/SidebarContext';
 import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
+import { hasAllBusinesses } from '@/lib/atHand';
 import { isPhilippineWorkspace } from '@/lib/country';
+import { signOut } from '@/lib/signOut';
 import { canDraftJournals, workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -47,7 +51,7 @@ interface NavItem {
 
 export function AppSidebar() {
     const page = usePage<SharedProps>();
-    const { auth, workspace, workspaces, can_open_migration } = page.props;
+    const { auth, workspace, workspaces, can_open_migration, at_hand: atHand } = page.props;
     const currentUrl = page.url ?? '';
     const { collapsed, toggle } = useSidebar();
     const { mode, cycle } = useTheme();
@@ -56,11 +60,18 @@ export function AppSidebar() {
     const [mobileOpen, setMobileOpen] = useState(false);
 
     const slug = workspace?.slug ?? '';
+    const hasShop = workspaces.some((business) => business.slug === slug && business.has_shop);
     const canCreateEntry = workspace ? canDraftJournals(workspace.role) : false;
     const stagedCommitPermitted = useStagedCommitPermitted(slug);
 
     const accountingItems: NavItem[] = slug
         ? [
+              ...(hasShop
+                  ? [{ key: 'today', label: 'Today', href: workspacePath(slug, '/today'), icon: CalendarDays }]
+                  : []),
+              ...(atHand && hasAllBusinesses(workspaces.length, atHand)
+                  ? [{ key: 'all-businesses', label: 'All my businesses', href: '/today', icon: Store }]
+                  : []),
               {
                   key: 'dashboard',
                   label: 'Overview',
@@ -172,7 +183,7 @@ export function AppSidebar() {
     };
 
     const handleLogout = () => {
-        router.post('/logout');
+        signOut(auth.user?.id);
     };
 
     const ThemeIcon = mode === 'dark' ? Moon : mode === 'system' ? Monitor : Sun;

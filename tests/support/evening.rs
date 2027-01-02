@@ -84,6 +84,7 @@ impl Business {
     ///   same as in the books;
     /// - no day begins with less than 0 in its drawer, and none leaves less than 0 for tomorrow;
     /// - a saved day has one total and a day that is not saved has none;
+    /// - a rest day has no entry that stands, no cost and no money line, except a first number;
     /// - a counted drawer ends with what was counted, or with what stays;
     /// - the account of a drawer holds what the last saved day says stays, or else the first number, and what moved since.
     pub async fn assert_the_evenings_fit(&self) -> laravel::Result<()> {
@@ -168,6 +169,21 @@ impl Business {
                 assert_eq!(moved_to, ends_with, "the drawer of {day}");
             }
         }
+        let busy_rest_days: Vec<String> = db::query!(
+            "SELECT d.day::text FROM shop_days d
+             WHERE d.workspace_id = {id} AND d.state = 'rest' AND (
+                 EXISTS (SELECT 1 FROM money_lines m
+                         WHERE m.shop_id = d.shop_id AND m.day = d.day AND m.state = 'counted' AND m.why <> 'start')
+                 OR EXISTS (SELECT 1 FROM costs c
+                            WHERE c.shop_id = d.shop_id AND c.day = d.day AND c.state = 'counted'
+                              AND c.came_from <> 'start')
+                 OR EXISTS (SELECT 1 FROM entry_sources e JOIN journal_headers h ON h.id = e.journal_id
+                            WHERE e.record_id = d.id AND NOT e.takes_back AND h.reversed_by_journal_id IS NULL)
+             )"
+        )
+        .select_as()
+        .await?;
+        assert!(busy_rest_days.is_empty(), "rest days with money: {busy_rest_days:?}");
         let below_zero: Vec<String> = db::query!(
             "SELECT day::text FROM shop_days
              WHERE workspace_id = {id} AND LEAST(start_amount, stays_for_tomorrow, counted_amount) < 0"

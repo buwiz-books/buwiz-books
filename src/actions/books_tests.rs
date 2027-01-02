@@ -9,7 +9,7 @@ use laravel::testing::MakesHttpRequests;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
-use super::books::{Part, Record, show};
+use super::books::{Part, Record, planned_lines, show};
 use crate::accounting::bank_reference::{RepeatCandidate, find_possible_duplicates_except};
 use crate::accounting::journal::DoorLine;
 use crate::accounting::{
@@ -121,6 +121,7 @@ impl Carinderia {
                 self.line(debit, sum, None).await?,
                 self.line(credit, &format!("-{sum}"), None).await?,
             ],
+            entry_day: None,
         })
     }
 
@@ -174,19 +175,25 @@ impl Carinderia {
                 self.line(COSTS, cost, shop).await?,
                 self.line(DRAWER, &format!("-{from_drawer}"), shop).await?,
             ],
+            entry_day: None,
         })
+    }
+
+    fn record(&self) -> Record<'static> {
+        Record {
+            kind: "cost",
+            id: self.cost,
+            day: self.day,
+            entry_day: None,
+            words: "Rice".into(),
+            keeps: &[],
+        }
     }
 
     /// Saves a version of the cost the way the door does: the books, and then the receipt.
     async fn save(&self, version: i32, parts: Vec<Part>) -> laravel::Result<Vec<Uuid>> {
         let (owner, receipt) = (self.owner, str::uuid());
-        let record = Record {
-            kind: "cost",
-            id: self.cost,
-            day: self.day,
-            entry_day: None,
-            words: "Rice",
-        };
+        let record = self.record();
         self.run(async |id| {
             let posted = show(id, owner, receipt, &record, version, parts).await?;
             let (key, hash) = (receipt.to_string(), "a".repeat(64));
@@ -669,21 +676,28 @@ async fn a_corrected_tax_without_a_tax_code_ends_at_nothing(_app: Application) -
 }
 
 #[laravel::test(app = crate::testing::create)]
-async fn an_entry_on_an_inactive_account_is_still_taken_back(_app: Application) -> laravel::Result<()> {
+async fn a_record_keeps_an_account_that_is_inactive_by_now(_app: Application) -> laravel::Result<()> {
     let books = Carinderia::open("2027-01-18").await?;
-    let saved = books.save(1, vec![books.between(RENT, DRAWER, "90").await?]).await?[0];
+    books.save(1, vec![books.between(COSTS, DRAWER, "90").await?]).await?;
     let rent = books.line(RENT, "0", None).await?.account_id;
     books.run(async |id| AccountService::deactivate(id, rent).await).await?;
-
+    let before = books.counts().await?;
     let refused = books
         .save(2, vec![books.between(RENT, DRAWER, "95").await?])
         .await
-        .expect_err("a new entry needs active accounts");
-    assert!(refused.to_string().contains("inactive"), "{refused}");
-    assert_eq!(books.counts().await?, (Some(1), Some(1)));
+        .expect_err("the record did not have this account yet");
+    let sentence = refused.to_string();
+    assert!(sentence.starts_with("The account '60200 ") && sentence.ends_with("' is not active. Activate it first."));
+    assert!(!sentence.contains(&rent.to_string()), "{sentence}");
+    assert_eq!(books.counts().await?, before);
 
-    let back = books.save(2, Vec::new()).await?;
-    assert_eq!(books.entry(back[0]).await?.reverses_journal_id, Some(saved));
+    books.run(async |id| AccountService::activate(id, rent).await).await?;
+    books.save(2, vec![books.between(RENT, DRAWER, "95").await?]).await?;
+    books.run(async |id| AccountService::deactivate(id, rent).await).await?;
+    let changed = books.save(3, vec![books.between(RENT, DRAWER, "100").await?]).await?;
+    assert_eq!(books.balance(RENT, None).await?, amount("100"));
+    let back = books.save(4, Vec::new()).await?;
+    assert_eq!(books.entry(back[0]).await?.reverses_journal_id, Some(changed[1]));
     assert_eq!(books.balance(RENT, None).await?, amount("0"));
     Ok(())
 }
@@ -929,6 +943,16 @@ impl Payment {
         );
         let refused = self.corrected(on, new).await.expect_err("it is refused");
         assert_eq!(refused.to_string(), sentence, "{:?}", self.by);
+        if let By::Card = self.by {
+            let parts = match new {
+                Some((account, sum)) => vec![self.books.between(account, BANK, sum).await?],
+                None => Vec::new(),
+            };
+            let record = self.books.record();
+            let looked = self.books.run(async |id| planned_lines(id, &record, parts).await).await;
+            let refused = looked.err().expect("the look refuses it too");
+            assert_eq!(refused.to_string(), sentence);
+        }
         let after = (
             self.books.counts().await?,
             self.books.matched(self.check.id).await?,

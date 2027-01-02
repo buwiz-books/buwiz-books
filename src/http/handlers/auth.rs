@@ -243,10 +243,14 @@ pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<R
     Ok(see_other(start_page(user.id as i64).await?))
 }
 
+/// Decided: a person with two or more businesses opens the page of all of them, also when one is only for practice, because
+/// no business is the first one there. The price is one tap more for who works in only one of them.
 async fn start_page(user_id: i64) -> laravel::Result<String> {
-    Ok(match workspace_to_open(user_id).await? {
-        Some(slug) => format!("/w/{slug}"),
-        None => "/workspaces/create".to_string(),
+    Ok(match first_two_businesses(user_id).await?.as_slice() {
+        [] => "/workspaces/create".to_string(),
+        [(slug, true)] => format!("/w/{slug}/today"),
+        [(slug, false)] => format!("/w/{slug}"),
+        [_, _, ..] => "/today".to_string(),
     })
 }
 
@@ -254,19 +258,17 @@ pub(crate) fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
-/// The business that the person opened last, or the oldest one when there is none or the person left it.
-async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
+/// The slugs of two businesses of the person at most, and whether each has an open shop.
+async fn first_two_businesses(user_id: i64) -> laravel::Result<Vec<(String, bool)>> {
     with_admin_context(async move || {
         db::query!(
-            "SELECT w.slug
+            "SELECT w.slug, EXISTS(SELECT 1 FROM shops s WHERE s.workspace_id = w.id AND s.closed_on IS NULL)
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
-             INNER JOIN users u ON u.id = wm.user_id
              WHERE wm.user_id = {user_id}
-             ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC, wm.created_at ASC, wm.id ASC
-             LIMIT 1"
+             LIMIT 2"
         )
-        .scalar()
+        .select_as()
         .await
     })
     .await

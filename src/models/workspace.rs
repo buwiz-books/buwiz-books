@@ -125,6 +125,8 @@ pub struct Workspace {
     pub fiscal_year_start_month: i16,
     pub coa_preset: Option<String>,
     pub tax_id: Option<String>,
+    /// A practice business sends nothing out. It is said only when the business is made.
+    pub is_practice: bool,
     pub books_closed_through: Option<Date>,
     pub created_by: Option<i64>,
     pub created_at: Timestamp,
@@ -141,7 +143,40 @@ pub struct WorkspaceMember {
     pub updated_at: Timestamp,
 }
 
+/// What leaves a business for somebody, or for another program.
+#[derive(Clone, Copy)]
+pub enum GoesOut {
+    /// A key or an address for another program.
+    Connection,
+    /// A key for an AI provider, or the address of one.
+    AiConnection,
+    Invitation,
+}
+
 impl Workspace {
+    /// Decided: this is the one place that says what a practice business may not send, so nothing that is made up in it
+    /// goes out. The price is that a connection or an invitation can only be tried in a real business.
+    pub async fn assert_may_send(workspace_id: Uuid, what: GoesOut) -> laravel::Result<()> {
+        let is_practice: Option<bool> = db::query!("SELECT is_practice FROM workspaces WHERE id = {workspace_id}")
+            .scalar()
+            .await?;
+        match (is_practice, what) {
+            (Some(false), _) => Ok(()),
+            (Some(true), GoesOut::Connection) => {
+                laravel::abort!(422, "This business is only for practice. Nothing goes out.")
+            }
+            (Some(true), GoesOut::AiConnection) => laravel::abort!(
+                422,
+                "This business is only for practice. Nothing goes out, so no AI connection can be added."
+            ),
+            (Some(true), GoesOut::Invitation) => laravel::abort!(
+                422,
+                "This business is only for practice. Nothing goes out, so nobody can be invited."
+            ),
+            (None, _) => Err(laravel::Error::msg("Workspace not found")),
+        }
+    }
+
     pub fn is_philippine(&self) -> bool {
         self.country_code.as_deref() == Some(PHILIPPINES)
     }

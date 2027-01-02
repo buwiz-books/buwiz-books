@@ -15,6 +15,7 @@ use crate::models::User;
 pub struct LanguageInput {
     #[validate(required, one_of(["en", "fil"]))]
     pub locale: String,
+    pub back: Option<String>,
 }
 
 pub async fn show(inertia: Inertia) -> Page {
@@ -33,9 +34,19 @@ pub async fn update(
         .update()
         .await?;
 
+    let next_page = input.back.as_deref().filter(|path| is_path_of_this_app(path));
     Ok(saved(
         is_inertia(input.request()),
-        Redirect::to("/account"),
+        Redirect::to(next_page.unwrap_or("/account")),
         Json(json!({ "locale": locale })),
     ))
+}
+
+/// Decided: only a path of this app is opened after the save, because the form could name any address. A browser sends
+/// every other letter in its % form, so the price is that a path with a space or an accent written out goes to /account.
+fn is_path_of_this_app(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.contains("//")
+        && !path.contains('\\')
+        && path.bytes().all(|byte| byte.is_ascii_graphic())
 }

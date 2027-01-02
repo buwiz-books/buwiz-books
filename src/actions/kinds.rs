@@ -26,6 +26,8 @@ pub enum Kind {
     Person,
     /// A place of money, such as the drawer.
     Place,
+    /// An account of the books.
+    Account,
     /// Something the app made itself, such as a receipt or a question, by its ID.
     Record,
     Choice(&'static [&'static str]),
@@ -74,7 +76,7 @@ impl Kind {
             };
         }
         if let Self::Lines(blanks) = self {
-            return lines(blanks, raw);
+            return lines(blanks, raw).map_err(|needs| needs.why);
         }
         let text = match raw {
             Value::Null => return Ok(None),
@@ -100,6 +102,7 @@ impl Kind {
             Self::Shop => Filled::Id(id(text).ok_or("Choose a shop.")?),
             Self::Person => Filled::Id(id(text).ok_or("Choose a person.")?),
             Self::Place => Filled::Id(id(text).ok_or("Choose a place of money.")?),
+            Self::Account => Filled::Id(id(text).ok_or("Choose an account.")?),
             Self::Record => Filled::Id(id(text).ok_or("Choose a receipt or a question.")?),
             Self::Choice(choices) => Filled::Words(
                 choices
@@ -120,18 +123,21 @@ impl Kind {
 
 /// Decided: a line with all its blanks empty is no line, because a page shows an empty line to type in. The price is that
 /// nobody is told about it.
-fn lines(blanks: &'static [Blank], raw: &Value) -> Result<Option<Filled>, String> {
+fn lines(blanks: &'static [Blank], raw: &Value) -> Result<Option<Filled>, NeedsLines> {
     let raw = match raw {
         Value::Null => return Ok(None),
-        Value::Array(lines) if lines.len() > MOST_LINES => return Err(format!("Write at most {MOST_LINES} lines.")),
+        Value::Array(lines) if lines.len() > MOST_LINES => {
+            return Err(NeedsLines::as_a_list(format!("Write at most {MOST_LINES} lines.")));
+        }
         Value::Array(lines) => lines,
-        _ => return Err("Send this as a list.".into()),
+        _ => return Err(NeedsLines::as_a_list("Send this as a list.")),
     };
     let mut filled = Vec::new();
     let mut wrong = Vec::new();
+    let mut needs_lines = Vec::new();
     for (position, line) in (1..).zip(raw) {
         let Value::Object(line) = line else {
-            return Err("Send each line with its blanks.".into());
+            return Err(NeedsLines::as_a_list("Send each line with its blanks."));
         };
         if let Some(unknown) = line.keys().find(|name| blanks.iter().all(|blank| blank.name != *name)) {
             wrong.push(format!("Line {position} has no blank '{unknown}'."));
@@ -143,15 +149,22 @@ fn lines(blanks: &'static [Blank], raw: &Value) -> Result<Option<Filled>, String
         }
         match Blanks::fill(blanks, line) {
             Ok(line) => filled.push(line),
-            Err(needs) => wrong.extend(
-                needs
-                    .into_iter()
-                    .map(|need| format!("Line {position}, {}: {}", need.name, need.why)),
-            ),
+            Err(needs) => needs_lines.extend(needs.into_iter().map(|need| {
+                wrong.push(format!("Line {position}, {}: {}", need.name, need.why));
+                NeedsLine {
+                    line: position,
+                    blank: need.name,
+                    why: need.why,
+                }
+            })),
         }
     }
     if !wrong.is_empty() {
-        return Err(wrong.join(" "));
+        let has_each = needs_lines.len() == wrong.len();
+        return Err(NeedsLines {
+            why: wrong.join(" "),
+            lines: if has_each { needs_lines } else { Vec::new() },
+        });
     }
     Ok((!filled.is_empty()).then_some(Filled::Lines(filled)))
 }
@@ -266,11 +279,42 @@ pub struct Blank {
 pub struct NeedsBlank {
     pub name: &'static str,
     pub why: String,
+    /// What `why` says about the lines of a list, with the place of each. Empty when it is about the list as a whole.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<NeedsLine>,
+}
+
+/// What one blank of a line needs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NeedsLine {
+    /// The position among the lines that were sent, from 1 on, as the sentence says it.
+    pub line: usize,
+    pub blank: &'static str,
+    pub why: String,
+}
+
+/// What a list needs. `lines` is everything that `why` says, or empty.
+struct NeedsLines {
+    why: String,
+    lines: Vec<NeedsLine>,
+}
+
+impl NeedsLines {
+    fn as_a_list(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            lines: Vec::new(),
+        }
+    }
 }
 
 impl NeedsBlank {
     pub fn new(name: &'static str, why: impl Into<String>) -> Self {
-        Self { name, why: why.into() }
+        Self {
+            name,
+            why: why.into(),
+            lines: Vec::new(),
+        }
     }
 }
 
@@ -285,13 +329,22 @@ impl Blanks {
         let mut filled = BTreeMap::new();
         let mut needs = Vec::new();
         for blank in blanks {
-            match blank.kind.check(raw.get(blank.name).unwrap_or(&Value::Null)) {
+            let raw = raw.get(blank.name).unwrap_or(&Value::Null);
+            let checked = match blank.kind {
+                Kind::Lines(blanks) => lines(blanks, raw),
+                kind => kind.check(raw).map_err(NeedsLines::as_a_list),
+            };
+            match checked {
                 Ok(Some(value)) => {
                     filled.insert(blank.name, value);
                 }
                 Ok(None) if blank.is_needed => needs.push(NeedsBlank::new(blank.name, "Fill this in.")),
                 Ok(None) => {}
-                Err(why) => needs.push(NeedsBlank::new(blank.name, why)),
+                Err(NeedsLines { why, lines }) => needs.push(NeedsBlank {
+                    name: blank.name,
+                    why,
+                    lines,
+                }),
             }
         }
         if needs.is_empty() { Ok(Self(filled)) } else { Err(needs) }

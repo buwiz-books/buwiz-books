@@ -102,6 +102,7 @@ impl Business {
         self.app
             .post(format!("/w/{}/act", self.slug))
             .acting_as(user)
+            .header("X-Books-Person", user.id.to_string())
             .json(body)
             .await
     }
@@ -124,7 +125,7 @@ impl Business {
     }
 
     /// Looks and then saves with nothing changed in between. The save is done when the look was ready, and else it gives
-    /// the same answer as the look.
+    /// the same answer as the look. What a fix, a rest day or an Undo posts is what its card said.
     pub async fn look_then_save(&self, mut body: Value) -> Value {
         body["save"] = json!(false);
         let look = self.knock(&self.owner, body.clone()).await;
@@ -132,15 +133,159 @@ impl Business {
         let look = look.json();
         body["save"] = json!(true);
         body["seen_hash"] = look["seen_hash"].clone();
+        let (blanks, before) = (body["blanks"].clone(), self.parts().await);
+        let fix = blanks["receipt"].as_str().and_then(|receipt| receipt.parse().ok());
+        let before_the_fix = self.standing_entries(fix).await;
         let saved = self.knock(&self.owner, body).await;
         saved.assert_status(200);
         let saved = saved.json();
         if look["answer"] == "ready" {
             assert_eq!(saved["answer"], "done", "{look} {saved}");
+            if let Some("day.fix" | "day.rest" | "undo") = saved["receipt"]["action"].as_str() {
+                self.assert_the_card_was_true(&look, &saved).await;
+            }
+            if saved["receipt"]["action"] == "day.fix" {
+                self.assert_other_parts_stay(&blanks, &before, &saved).await;
+            }
+            if saved["receipt"]["action"] == "undo" && self.is_a_fix(fix).await {
+                assert_eq!(self.standing_entries(None).await, before_the_fix, "{blanks}");
+            }
         } else {
             assert_eq!(saved, look);
         }
         saved
+    }
+
+    async fn is_a_fix(&self, receipt: Option<Uuid>) -> bool {
+        let action: Option<String> = db::query!("SELECT action FROM action_receipts WHERE id = {receipt}::uuid")
+            .scalar()
+            .await
+            .expect("the receipt");
+        action.as_deref() == Some("day.fix")
+    }
+
+    /// Every line of the entries that stand, with the words of its entry, or that stood before this newest fix.
+    async fn standing_entries(&self, before_fix: Option<Uuid>) -> Vec<(String, String, String, String, String)> {
+        let id = self.id;
+        db::query!(
+            "SELECT s.record_type || ' ' || s.record_id || ' ' || s.part, h.description, a.account_number,
+                    COALESCE(l.party_id::text, ''), trim_scale(l.debit - l.credit)::text
+             FROM entry_sources s
+             JOIN journal_headers h ON h.id = s.journal_id
+             JOIN journal_lines l ON l.journal_header_id = h.id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.workspace_id = {id} AND NOT s.takes_back AND (
+                 (h.reversed_by_journal_id IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM entry_sources f
+                     WHERE f.receipt_id = {before_fix}::uuid AND f.record_type = s.record_type
+                       AND f.record_id = s.record_id AND f.part = s.part
+                 ))
+                 OR h.reversed_by_journal_id IN (
+                     SELECT journal_id FROM entry_sources WHERE receipt_id = {before_fix}::uuid AND takes_back
+                 )
+             )
+             ORDER BY 1, 2, 3, 4, 5"
+        )
+        .select_as()
+        .await
+        .expect("the entries")
+    }
+
+    /// What each account holds in each part of the cards, for each person.
+    async fn parts(&self) -> Vec<(String, String, String, Decimal)> {
+        let id = self.id;
+        db::query!(
+            "SELECT s.part, a.account_number, COALESCE(l.party_id::text, ''), SUM(l.debit - l.credit)
+             FROM entry_sources s
+             JOIN journal_lines l ON l.journal_header_id = s.journal_id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.workspace_id = {id}
+             GROUP BY 1, 2, 3
+             HAVING SUM(l.debit - l.credit) <> 0
+             ORDER BY 1, 2, 3"
+        )
+        .select_as()
+        .await
+        .expect("the parts")
+    }
+
+    /// A part that a fix did not name holds what it held before, account by account, and the fix posts nothing for it. The
+    /// sales follow every change.
+    async fn assert_other_parts_stay(
+        &self,
+        blanks: &Value,
+        before: &[(String, String, String, Decimal)],
+        saved: &Value,
+    ) {
+        let mut may_change = vec!["sales"];
+        for (blank, parts) in [
+            ("drawer_now", &["to_box"][..]),
+            ("stays_for_tomorrow", &["to_box"]),
+            ("sale_after", &["to_box"]),
+            ("i_took", &["owner"]),
+            ("wallet_in", &["paid_into"]),
+            ("paid_out", &["costs", "cost"]),
+            ("old_debts_paid", &["old_debts", "old_debt", "paid_into"]),
+            ("money_in_no_sale", &["other_in"]),
+        ] {
+            if blanks[blank]
+                .as_array()
+                .map_or(!blanks[blank].is_null(), |lines| !lines.is_empty())
+            {
+                may_change.extend(parts);
+            }
+        }
+        let others = |parts: &[(String, String, String, Decimal)]| {
+            let mut parts = parts.to_vec();
+            parts.retain(|(part, ..)| !may_change.contains(&part.as_str()));
+            parts
+        };
+        assert_eq!(others(&self.parts().await), others(before), "{blanks}");
+        let receipt = id_of(&saved["receipt"]["id"]);
+        let posted: Vec<String> = db::query!("SELECT DISTINCT part FROM entry_sources WHERE receipt_id = {receipt}")
+            .select_as()
+            .await
+            .expect("the parts of the receipt");
+        assert!(
+            posted.iter().all(|part| may_change.contains(&part.as_str())),
+            "{blanks}: {posted:?}"
+        );
+    }
+
+    /// The card had every line that the save posted, with the same account, amount and days, and no other line.
+    async fn assert_the_card_was_true(&self, look: &Value, saved: &Value) {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let lines = [&look["takes_back"], &look["lines"]]
+            .into_iter()
+            .filter_map(Value::as_array);
+        let mut seen: Vec<[String; 5]> = lines
+            .flatten()
+            .map(|line| ["account", "side", "amount", "day", "tax_day"].map(|name| text(&line[name])))
+            .collect();
+        let receipt = id_of(&saved["receipt"]["id"]);
+        let posted: Vec<(String, String, String, String, String)> = db::query!(
+            "SELECT a.name, CASE WHEN l.debit > 0 THEN 'debit' ELSE 'credit' END,
+                    trim_scale(l.debit + l.credit)::text, h.entry_date::text, COALESCE(h.tax_day::text, '')
+             FROM entry_sources s
+             JOIN journal_headers h ON h.id = s.journal_id
+             JOIN journal_lines l ON l.journal_header_id = h.id
+             JOIN accounts a ON a.id = l.account_id
+             WHERE s.receipt_id = {receipt}"
+        )
+        .select_as()
+        .await
+        .expect("the entries of the receipt");
+        let mut posted: Vec<[String; 5]> = posted
+            .into_iter()
+            .map(|(account, side, amount, day, tax_day)| [account, side, amount, day, tax_day])
+            .collect();
+        seen.sort();
+        posted.sort();
+        assert_eq!(
+            seen, posted,
+            "the card and the entries of {}",
+            saved["receipt"]["action"]
+        );
     }
 
     /// Looks and saves as the owner, and gives the answer of the door.

@@ -31,4 +31,6 @@ pub use proposal::{
 };
 pub use user::{User, UserFactory};
 pub use webhook::{WebhookDelivery, WebhookEndpoint};
-pub use workspace::{Workspace, WorkspaceInvitation, WorkspaceMember, WorkspacePolicy, WorkspaceRole, WorkspaceSecret};
+pub use workspace::{
+    GoesOut, Workspace, WorkspaceInvitation, WorkspaceMember, WorkspacePolicy, WorkspaceRole, WorkspaceSecret,
+};

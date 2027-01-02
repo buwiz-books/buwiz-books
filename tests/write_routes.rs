@@ -154,6 +154,8 @@ async fn every_write_address_refuses_a_viewer_and_a_stranger(app: Application) -
                 let answer = app
                     .request(method.clone(), &path)
                     .acting_as(user)
+                    // The addresses of the cards answer only the person that the page was made for.
+                    .header("X-Books-Person", user.id.to_string())
                     .json(body(&version_id))
                     .await;
                 if answer.status() != 403 {

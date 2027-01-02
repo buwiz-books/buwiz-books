@@ -40,6 +40,8 @@ pub struct CreateWorkspaceInput {
     pub coa_preset: Option<String>,
     #[serde(default)]
     pub blank_for_migration: bool,
+    #[serde(default)]
+    pub is_practice: bool,
 }
 
 #[derive(Deserialize, Validate)]
@@ -188,13 +190,16 @@ pub async fn store(auth: Auth<User>, input: ValidRequest<CreateWorkspaceInput>) 
     let member_id = str::uuid();
     let user_id = user.id as i64;
     let name = input.name.trim().to_string();
+    let is_practice = input.is_practice;
 
     let workspace_res: laravel::Result<Workspace> = with_admin_context(async move || {
         let ws: Workspace = db::query!(
-            "INSERT INTO workspaces (id, name, slug, functional_currency, country_code, timezone, created_by)
-             VALUES ({ws_id}, {name}, {slug}, {currency}, {country}, {timezone}, {user_id})
+            "INSERT INTO workspaces (
+                 id, name, slug, functional_currency, country_code, timezone, is_practice, created_by
+             )
+             VALUES ({ws_id}, {name}, {slug}, {currency}, {country}, {timezone}, {is_practice}, {user_id})
              RETURNING id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
-                       coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at"
+                       coa_preset, tax_id, is_practice, books_closed_through, created_by, created_at, updated_at"
         )
         .insert_returning_as()
         .await?
@@ -267,6 +272,7 @@ pub fn shared_workspace_props(current: &CurrentWorkspace) -> (Value, Value) {
         "timezone": current.workspace.timezone,
         "fiscal_year_start_month": current.workspace.fiscal_year_start_month,
         "role": current.role,
+        "is_practice": current.workspace.is_practice,
         "closed_through": current.workspace.books_closed_through,
         "has_accounts": true,
     });
@@ -791,7 +797,7 @@ pub async fn update_settings(
                      updated_at = now()
                  WHERE id = {ws_id}
                  RETURNING id, name, slug, functional_currency, country_code, timezone, fiscal_year_start_month,
-                           coa_preset, tax_id, books_closed_through, created_by, created_at, updated_at"
+                           coa_preset, tax_id, is_practice, books_closed_through, created_by, created_at, updated_at"
         )
         .update_returning_as()
         .await?

@@ -7,6 +7,11 @@ export function getCsrfHeaders(): Record<string, string> {
     return {};
 }
 
+/** The person that the page was made for. The server answers 401 when somebody else is signed in by now. */
+export function getPersonHeader(userId: string | undefined): Record<string, string> {
+    return userId ? { 'X-Books-Person': userId } : {};
+}
+
 export function getJsonHeaders(): Record<string, string> {
     return {
         ...getCsrfHeaders(),

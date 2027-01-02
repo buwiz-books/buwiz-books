@@ -87,14 +87,15 @@
 //!
 //! The door (`actions::door`) takes the level-0 guard, then the member row `FOR SHARE`, so that the role stays as it is
 //! until the save ends, then the action-key token of the action and its repeat key, then the row of a shop day `FOR
-//! UPDATE`, and then the levels above. A closing of a day, an Undo of a day, a cost that the drawer of its shop paid
-//! and an Undo of such a cost take that row. A save makes it when it is not there yet, so that two people who close the
+//! UPDATE`, and then the levels above. A closing of a day, a fix of a day, a rest day, an Undo of a closing or of a
+//! fix, a cost, and an Undo of a cost that the drawer of its shop paid take that row. A save makes it when it is not there yet, so that two people who close the
 //! same day at the same moment see each other. A cost takes the row of its shop `FOR NO KEY UPDATE` right after these,
 //! so that two people who save the same cost at the same moment see each other, and then the level-2 token of the place
-//! that it was paid from. A closing of a day, the first numbers of a shop and an Undo of either take the row of the
-//! shop there in the same way, then the level-2 tokens of the places that they name, then the level-5 workspace mutex,
+//! that it was paid from. A closing of a day, a fix of a day, the first numbers of a shop and an Undo of one of
+//! these take the row of the shop there in the same way, then the level-2 tokens of the places that they name, then the level-5 workspace mutex,
 //! because they can make accounts and read what a person owes in every shop, and then the level-9 token, because they
-//! can make people. A shop takes the token `shops` of the workspace there, then its own row when it is changed, then
+//! can make people. A fix also takes the tokens of the places that the saved day names, and then the entries that it
+//! takes back. A rest day takes the row of the shop there too, and nothing after it. A shop takes the token `shops` of the workspace there, then its own row when it is changed, then
 //! the level-2 tokens of all places of the workspace, then the level-5 workspace mutex, because it can make accounts,
 //! and then the row of its income account `FOR SHARE`, so that the account stays active until the save ends. It uses a
 //! place only while it holds its token: when a place that it would use was made before it got the workspace row, it
@@ -106,9 +107,14 @@
 //! SHARE`, and reads only after that. It takes no lock on the receipt. A late repeat of the save takes the token of its
 //! own key and only reads, so it does not wait for the Undo. An Undo of a day marks the costs that were saved with that
 //! day, and a change or an Undo of the first numbers marks the old bills, while they hold the row of the shop. Such a
-//! cost has no receipt of its own, so no Undo of a cost waits for it. No other writer takes the row of a cost that is
+//! cost has no receipt of its own, so no Undo of a cost waits for it. A fix of a day, and its Undo, also write the costs
+//! with a receipt of their own that the drawer paid on that day, while they hold the row of the day. No other writer takes the row of a cost that is
 //! saved. A look at the door writes nothing and takes no lock on the workspace row, no token and no exclusive lock. A
-//! look of a cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then
+//! look of a day (`day.show`) takes only the member row. An answer (`question.answer`) takes the row of its question `FOR
+//! UPDATE` after its action-key token, and after that no lock that another writer waits for. A save with words that nobody
+//! taught the app takes the rows of their questions in the same way after everything else, in the order of their keys,
+//! and an Undo of an answer takes the one of its question right after the level-5 workspace row `FOR SHARE`. The nightly
+//! check of the receipts takes only rows of questions about receipts. A look of a cost takes the level-0 guard and the member row `FOR SHARE`, and a look of a shop takes these two and then
 //! the row of its income account `FOR SHARE`.
 //!
 //! Statement reads have two advisory tokens for each file. An upload takes `statement-upload:{workspace}:{file hash}`

@@ -10,7 +10,7 @@ use crate::ai::providers::validate_systemone_base_url;
 use crate::http::handlers::ai_models::{Prune, prune_from_chains};
 use crate::http::handlers::ai_settings::{AiAdmin, parse_json, settings_payload};
 use crate::http::outbound::validate_outbound_url;
-use crate::models::{AiConnection, AiProviderKind, User, encrypt_api_key, mask_api_key};
+use crate::models::{AiConnection, AiProviderKind, GoesOut, User, Workspace, encrypt_api_key, mask_api_key};
 
 const MAX_CONNECTIONS: i64 = 20;
 
@@ -134,6 +134,7 @@ pub async fn store(auth: Auth<User>, request: Request) -> laravel::Result<(Statu
 
     let payload = admin
         .run(async move || {
+            Workspace::assert_may_send(ws_id, GoesOut::AiConnection).await?;
             let connections: Option<i64> =
                 db::query!("SELECT COUNT(*) FROM ai_connections WHERE workspace_id = {ws_id}")
                     .scalar()
@@ -170,6 +171,7 @@ pub async fn update(
 
     let payload = admin
         .run(async move || {
+            Workspace::assert_may_send(ws_id, GoesOut::AiConnection).await?;
             let connection = find_connection(ws_id, id).await?;
             let Some(kind) = connection.provider_kind() else {
                 laravel::abort!(422, "Unknown provider kind.");

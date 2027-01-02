@@ -6,18 +6,18 @@ use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
     account_activity, accounts, acts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications,
-    ai_models, ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes,
-    email_verifications, ingestion, invitations, language, ledger_batch, ledger_transfer, manifest,
-    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
-    migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
-    migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
-    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback,
-    statement_extractions, statement_proof_pages, transactions, two_factor, two_factor_challenges, two_factor_setups,
-    webhooks, welcome, workspaces,
+    ai_models, ai_settings, ai_switches, ai_task_overrides, all_businesses, auth, business_rules,
+    email_verification_codes, email_verifications, ingestion, invitations, language, ledger_batch, ledger_transfer,
+    manifest, migration_bank_staging, migration_batches, migration_cutover, migration_imports,
+    migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
+    migration_reference_data, migration_remediation, migration_verification, password_confirmations, password_links,
+    passwords, periods, proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports,
+    rule_feedback, shops, statement_extractions, statement_proof_pages, today, transactions, two_factor,
+    two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
-    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_quickbooks_migration,
-    require_verified_email, resolve_workspace,
+    enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_person_of_page,
+    require_quickbooks_migration, require_verified_email, resolve_workspace,
 };
 
 /// Outside the web group, because a phone asks for it without cookies, and each such request would start a session.
@@ -107,6 +107,12 @@ pub fn routes(route: &mut Router) {
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/home", auth::home);
+            route
+                .get("/today", all_businesses::index)
+                .middleware(require_person_of_page);
+            route
+                .get("/today/at-hand", all_businesses::at_hand)
+                .middleware(require_person_of_page);
             route.get("/verify-email", email_verifications::create);
             route
                 .post("/verify-email", email_verifications::store)
@@ -149,13 +155,25 @@ pub fn routes(route: &mut Router) {
         .prefix("/w/{slug}")
         .middleware(normalize_machine_action_json)
         .middleware(Authenticate)
+        .middleware(require_person_of_page)
+        .middleware(resolve_workspace)
+        .middleware(enforce_json_content_contract)
+        .group(|route| {
+            route.post("/act", acts::store);
+            route.get("/today", today::show);
+            route.get("/shop", shops::show);
+        });
+
+    route
+        .prefix("/w/{slug}")
+        .middleware(normalize_machine_action_json)
+        .middleware(Authenticate)
         .middleware(resolve_workspace)
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/", workspaces::show);
             route.get("/settings", workspaces::settings);
             route.patch("/settings", workspaces::update_settings);
-            route.post("/act", acts::store);
             route.get("/ai", ai_settings::show);
             route.prefix("/assistant").group(assistant_routes);
             route.patch("/ai", ai_settings::update);

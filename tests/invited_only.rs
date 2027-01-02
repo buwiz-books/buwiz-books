@@ -245,7 +245,7 @@ async fn an_address_taken_at_the_same_moment_gets_the_same_refusal(_app: Applica
 }
 
 #[laravel::test(app = invited_only)]
-async fn a_code_sign_in_can_be_remembered_and_opens_the_last_business(app: Application) -> laravel::Result<()> {
+async fn a_code_sign_in_can_be_remembered_and_opens_all_businesses(app: Application) -> laravel::Result<()> {
     let mail = mail::fake();
     let founder = founder_with_workspace(&app).await?;
     create_workspace(&app, &founder, "bakery").await.assert_status(201);
@@ -271,7 +271,7 @@ async fn a_code_sign_in_can_be_remembered_and_opens_the_last_business(app: Appli
         app.get("/home")
             .with_cookies_from(&signed_in)
             .await
-            .assert_redirect_to("/w/bakery");
+            .assert_redirect_to("/today");
     }
     Ok(())
 }

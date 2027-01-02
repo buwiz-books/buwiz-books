@@ -215,6 +215,21 @@ fn lines() {
         PAID.check(&two_wrong),
         Err("Line 1, amount: Write an amount, such as 1,500 or 90.50. Line 3, what: Fill this in.".into())
     );
+    static EVENING: [Blank; 1] = [Blank {
+        name: "paid_out",
+        kind: PAID,
+        is_needed: false,
+    }];
+    let named = |lines: Value| {
+        let needs =
+            Blanks::fill(&EVENING, json!({ "paid_out": lines }).as_object().unwrap()).expect_err("a wrong line");
+        let places = needs[0].lines.iter().map(|need| (need.line, need.blank));
+        places.collect::<Vec<_>>()
+    };
+    assert_eq!(named(two_wrong), [(1, "amount"), (3, "what")]);
+    // The sentence says more than the lines could.
+    assert_eq!(named(json!([{ "amount": "90" }, { "from": "box" }])), []);
+    assert_eq!(named(json!("Ice")), []);
 }
 
 #[test]
