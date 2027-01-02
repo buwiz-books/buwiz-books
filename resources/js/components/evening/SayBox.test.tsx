@@ -21,6 +21,7 @@ import {
     type Mounted,
     type Reply,
 } from './testEvening';
+import type { Recognition } from '@/components/assistant/speech';
 import { emptyEvening } from './Boxes';
 import type { Line } from '@/types/act';
 
@@ -379,6 +380,91 @@ it('a cost that somebody types is not written over', async () => {
     expect(valueOf(mounted, 'amount')).toBe('40');
     expect(valueOf(mounted, 'say')).toBe('Bought ice 90 from the drawer');
     expect(mounted.text()).toContain('Save the cost below first. Then press again.');
+});
+
+/** A browser with speech. `hears` is what it understood so far, and `ends` a silence. */
+function withSpeech() {
+    const sessions: Recognition[] = [];
+    class Speech {
+        lang?: string;
+        start = () => void sessions.push(this as unknown as Recognition);
+        stop = () => (this as unknown as Recognition).onend();
+        abort = () => (this as unknown as Recognition).onend();
+    }
+    vi.stubGlobal('window', {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        location: { hash: '' },
+        isSecureContext: true,
+        webkitSpeechRecognition: Speech,
+    });
+    return {
+        sessions,
+        hears: (...words: string[]) =>
+            sessions.at(-1)!.onresult({ results: words.map((transcript) => [{ transcript }]) }),
+        ends: () => sessions.at(-1)!.onend(),
+    };
+}
+
+it('spoken_text_is_never_sent_alone', async () => {
+    const speech = withSpeech();
+    const mounted = await openToSay();
+    mounted.change('say', 'Closed.');
+    await tap(mounted, 'Speak');
+    expect(speech.sessions[0].lang).toBe('en-PH');
+    speech.hears('Drawer 3,270', 'GCash 780');
+    expect(valueOf(mounted, 'say')).toBe('Closed. Drawer 3,270 GCash 780');
+    speech.ends();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    await settle(mounted);
+    expect(server.said).toEqual([]);
+    expect(speech.sessions).toHaveLength(1);
+    expect(mounted.text()).toContain('Speak');
+
+    // The press ends the microphone, and what it hears after that changes nothing.
+    await tap(mounted, 'Speak');
+    speech.hears('ice 90');
+    server.cards.push({ is_read: false });
+    await save(mounted);
+    speech.hears('ice 90 and more');
+    expect(server.said.map(({ text }) => text)).toEqual(['Closed. Drawer 3,270 GCash 780 ice 90']);
+    expect(mounted.text()).not.toContain('and more');
+});
+
+it('what the person types ends the microphone, and stays', async () => {
+    const speech = withSpeech();
+    const mounted = await openToSay();
+    await tap(mounted, 'Speak');
+    speech.hears('Drawer 3,270');
+    expect(mounted.text()).toContain('Listening…');
+    mounted.change('say', 'Drawer 3,280');
+    expect(mounted.text()).not.toContain('Listening…');
+    speech.hears('Drawer 3,270 GCash 780');
+    expect(valueOf(mounted, 'say')).toBe('Drawer 3,280');
+});
+
+it('the microphone listens in the language of the page, and says what is wrong', async () => {
+    page.locale = 'fil';
+    const speech = withSpeech();
+    const mounted = await openToSay();
+    await tap(mounted, 'Magsalita');
+    expect(speech.sessions[0].lang).toBe('fil-PH');
+    speech.sessions[0].onerror({ error: 'not-allowed' });
+    expect(mounted.text()).toContain('Naka-block ang mikropono.');
+    expect(mounted.text()).toContain('Magsalita');
+});
+
+it('home_screen_app_on_iphone_has_no_button', async () => {
+    withSpeech();
+    vi.stubGlobal('navigator', { standalone: true });
+    const line = 'Tap the microphone on your keyboard, or type.';
+    const mounted = await openToSay();
+    expect(mounted.text()).toContain(line);
+    expect(mounted.text()).not.toContain('Speak');
+    vi.stubGlobal('navigator', { standalone: false });
+    const inBrowser = await openToSay();
+    expect(inBrowser.text()).not.toContain(line);
+    expect(inBrowser.text()).toContain('Speak');
 });
 
 it('the words speak Tagalog too', async () => {

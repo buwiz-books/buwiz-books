@@ -1,4 +1,5 @@
 export interface Recognition {
+    lang?: string;
     continuous: boolean;
     interimResults: boolean;
     onresult: (event: { results: ArrayLike<{ 0: { transcript: string } }> }) => void;
@@ -233,11 +234,15 @@ export function speakFirstLine(
     };
 }
 
+export type SpokenLanguage = 'fil-PH' | 'en-PH';
+
 export function listen(
     Speech: new () => Recognition,
     live: boolean,
     transcript: (text: string) => void,
     end: (error: string) => void,
+    /** Without one the browser takes its own. */
+    language?: SpokenLanguage,
 ) {
     let active: Recognition | undefined;
     let restart: ReturnType<typeof setTimeout> | undefined;
@@ -256,6 +261,7 @@ export function listen(
         try {
             const mic = new Speech();
             active = mic;
+            if (language) mic.lang = language;
             mic.continuous = live;
             mic.interimResults = true;
             mic.onresult = ({ results }) => {

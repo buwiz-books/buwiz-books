@@ -1767,7 +1767,7 @@ Nothing is saved from a sentence without the card: the person sees every number 
 | src/http/handlers/words.rs | new | Takes the sentence, prepares one row in questions, gives the card back. It books nothing. |
 | src/http/handlers/mod.rs, src/routes/web.rs | exists | Module and one route. |
 | resources/js/components/evening/SayBox.tsx, SayBox.test.tsx | new | One box to say it or type it. Under it: "Fill the boxes yourself." |
-| resources/js/components/evening/askWords.ts, SaidWords.tsx, resources/js/lib/act.ts | new, new, made before | Sends the words. The words on their card, and the numbers that wait. The words are a part of the card. |
+| resources/js/components/evening/askWords.ts, SaidWords.tsx, Microphone.tsx, resources/js/lib/act.ts | new, new, new, made before | Sends the words. The words on their card, and the numbers that wait. The words are a part of the card. |
 | resources/js/components/evening/unsent.ts, unsent.test.ts, NotSaved.tsx | new | Without internet the words stay on the phone, for each person, with the day they were said. "Not saved yet." |
 | resources/js/pages/Today/Show.tsx, resources/js/components/SimpleMenu.tsx, public/offline.html, lang/fil.json | made before | The box comes first. Sign out says that a day is not saved yet. |
 | resources/js/components/assistant/speech.ts, resources/js/components/assistant/speech.test.ts | exists | listen() takes a language: fil-PH or en-PH. The old chat works as today. |
@@ -1781,6 +1781,14 @@ Nothing is saved from a sentence without the card: the person sees every number 
 **What is kept.** The sentence is one turn of the speaker in one new thread for each evening, with a fixed title. It goes after 30 days. The card and the receipt keep only numbers, where they went, and short words such as "ice" and "Dodong".
 
 **The microphone.** In a browser tab with speech there is a button. In the Home Screen app of an iPhone there is no button and one line: "Tap the microphone on your keyboard, or type." Spoken text is never sent alone.
+
+| Where the page is open | What is there |
+|---|---|
+| A browser tab with speech | "Speak", and "Stop" while it listens: fil-PH on a page in Tagalog, else en-PH. The words go into the box after what is there |
+| The Home Screen app of an iPhone | The line |
+| A browser without speech | Only the box |
+
+The press "Fill the card" ends the listening, and so does typing. Decided: a silence ends it too and sends nothing, because the person reads the words first. The price is one press more than in the chat.
 
 **Who and what the sentence names** (`tests/words_names.rs` walks this table)
 

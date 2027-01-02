@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { BOX, EDGE, LABEL } from '@/components/act/Blank';
 import { BIG_BUTTON, QUIET_BUTTON, type FocusAfterPress } from '@/components/act/QuestionCard';
 import { CARD } from '@/components/act/SaveCard';
+import { Microphone } from '@/components/evening/Microphone';
 import { NotSaved } from '@/components/evening/NotSaved';
 import { ShopAndDay } from '@/components/evening/RestCard';
 import type { Card } from '@/lib/act';
@@ -65,6 +66,9 @@ export function SayBox({
                     className={`${BOX} ${EDGE} py-3 text-lg`}
                 />
             </div>
+            {!isRefused && (
+                <Microphone text={text} longest={LONGEST} isBusy={view.busy} onText={(words) => act.say(words)} />
+            )}
             {view.words && !view.busy && <NotSaved says={view.says} isKept={act.isKept} />}
             {!isRefused && (
                 <>

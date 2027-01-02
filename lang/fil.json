@@ -279,7 +279,7 @@
     "How was the day?": "Kumusta ang araw?",
     "3,270 in the drawer, GCash 780, I took 300.": "3,270 sa kaha, GCash 780, kinuha ko 300.",
     "Fill the card": "Punan ang card",
-    "Fill the boxes yourself.": "Ikaw ang magpuno ng mga kahon.",
+    "Fill the boxes yourself.": "Punan mo ang mga kahon.",
     "Say it": "Sabihin",
     "Say it again": "Sabihin ulit",
     "What you said": "Ang sinabi mo",
@@ -297,5 +297,18 @@
     "No answer yet. Press again.": "Wala pang sagot. Pindutin ulit.",
     "Your words stay on this phone.": "Nasa phone na ito ang sinabi mo.",
     "Reload the page and try again.": "I-reload ang page at subukan ulit.",
-    "A day is not saved yet. It goes from this phone. Sign out?": "May araw na hindi pa na-save. Mawawala ito sa phone na ito. Mag-sign out?"
+    "A day is not saved yet. It goes from this phone. Sign out?": "May araw na hindi pa na-save. Mawawala ito sa phone na ito. Mag-sign out?",
+    "Tap the microphone on your keyboard, or type.": "I-tap ang mikropono sa keyboard mo, o mag-type.",
+    "Speak": "Magsalita",
+    "Stop": "Tigil",
+    "Listening…": "Nakikinig…",
+    "Microphone blocked. Allow microphone access in site settings and retry.": "Naka-block ang mikropono. Payagan ito sa settings ng site at subukan ulit.",
+    "Speech recognition is blocked. Check browser privacy settings.": "Naka-block ang pagkilala ng boses. Tingnan ang privacy settings ng browser.",
+    "No microphone available. Connect one or close other recording apps.": "Walang mikropono. Magkabit ng isa o isara ang ibang app na nagre-record.",
+    "Speech service unreachable. Check your connection and retry.": "Hindi maabot ang serbisyo ng boses. Tingnan ang internet at subukan ulit.",
+    "No speech detected. Move closer to your microphone and retry.": "Walang narinig. Lumapit sa mikropono at subukan ulit.",
+    "Speech recognition does not support your browser language.": "Hindi kaya ng browser ang wikang ito.",
+    "Recording interrupted. Retry when ready.": "Naputol ang pag-record. Subukan ulit.",
+    "Speech recognition failed. Retry or type your message.": "Hindi nakuha ang boses. Subukan ulit o mag-type.",
+    "Could not start the microphone. Close other voice sessions and retry.": "Hindi nabuksan ang mikropono. Isara ang ibang gumagamit ng boses at subukan ulit."
 }
