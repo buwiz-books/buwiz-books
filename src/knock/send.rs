@@ -10,7 +10,7 @@ use laravel::time::civil::Date;
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
-use super::{Knock, Message, ShopClock, Way, shop_that_asks};
+use super::{Knock, Message, ShopClock, Way, shops_that_ask};
 use crate::actions::day_rest::missing_days;
 use crate::mail::KnockMailable;
 use crate::models::WorkspaceRole;
@@ -163,8 +163,8 @@ impl SendMessageJob {
             let Some(claimed) = claimed else {
                 return Ok(None);
             };
-            let shop = shop_that_asks(workspace_id, claimed.shop_id, user_id).await?;
-            let needed = match shop {
+            let asking = shops_that_ask(workspace_id, user_id).await?;
+            let needed = match asking.into_iter().find(|shop| shop.id == claimed.shop_id) {
                 Some(shop) => {
                     let clock = ShopClock {
                         closes_at: shop.closes_at,
@@ -172,10 +172,8 @@ impl SendMessageJob {
                         timezone: claimed.timezone.clone(),
                         missing: missing_days(workspace_id, &shop, claimed.day, claimed.day).await?,
                     };
-                    let next_knock = clock.next_knock(claimed.day, claimed.no_use_after);
-                    next_knock
-                        .filter(|_| !clock.missing.is_empty())
-                        .map(|next_knock| (shop.name, next_knock))
+                    let is_missing = !clock.missing.is_empty();
+                    is_missing.then(|| (shop.name, clock.next_knock(claimed.no_use_after)))
                 }
                 None => None,
             };

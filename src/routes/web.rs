@@ -134,6 +134,7 @@ pub fn routes(route: &mut Router) {
                 .middleware(Throttle::per_minute(20).bucket("phones"))
                 .group(|route| {
                     route.post("/", phones::store);
+                    route.post("/this", phones::this_phone);
                     route.delete("/{id}", phones::destroy);
                     route.post("/{id}/try", phones::knock);
                 });

@@ -78,7 +78,7 @@ pub struct Due {
     pub next_knock: Timestamp,
 }
 
-/// Whether a shop asks at this moment, and for which day.
+/// Whether a shop asks at this moment, and for which day. The evening goes before the morning.
 ///
 /// Decided: the clock and the missing days alone say it, and the unique key of the message says what was asked already, so
 /// nothing is remembered here. The price is that a knock later than two hours is left out: the morning asks, or nobody.
@@ -87,55 +87,62 @@ pub struct Due {
 /// shop without knocks until its zone is right.
 pub fn due_knock(shop: &ShopClock, now: Timestamp) -> Option<Due> {
     now.in_tz(shop.timezone.trim()).ok()?;
-    let today = shop_day_at(now, &shop.timezone, shop.day_ends_at);
-    let yesterday = today.yesterday().ok()?;
-    [
-        (Knock::Evening, today),
-        // A shop that closes near the end of its day still asks for it in the next one.
-        (Knock::Evening, yesterday),
-        (Knock::Morning, yesterday),
-    ]
-    .into_iter()
-    .filter(|(_, day)| shop.missing.contains(day))
-    .find_map(|(knock, day)| {
-        let from = shop.moment_of(knock, day)?;
-        let no_use_after = from.checked_add(HOURS_OF_USE.hours()).ok()?;
-        (from..no_use_after).contains(&now).then_some(Due {
-            knock,
-            day,
-            no_use_after,
-            next_knock: shop.next_knock(day, no_use_after)?,
+    let days = shop.days_near(now);
+    Knock::ALL
+        .into_iter()
+        .flat_map(|knock| days.iter().map(move |day| (knock, *day)))
+        .filter(|(_, day)| shop.missing.contains(day))
+        .find_map(|(knock, day)| {
+            let from = shop.moment_of(knock, day)?;
+            let no_use_after = from.checked_add(HOURS_OF_USE.hours()).ok()?;
+            (from..no_use_after).contains(&now).then(|| Due {
+                knock,
+                day,
+                no_use_after,
+                next_knock: shop.next_knock(no_use_after),
+            })
         })
-    })
 }
 
 impl ShopClock {
-    /// A shop that closes at or before the end of its day closes after midnight.
+    /// The days whose knocks can have their moment now, the newest first. A knock that comes near the end of a day is still
+    /// of use in the next one.
+    fn days_near(&self, now: Timestamp) -> Vec<Date> {
+        let today = shop_day_at(now, &self.timezone, self.day_ends_at);
+        (0..3).filter_map(|days| today.checked_sub(days.days()).ok()).collect()
+    }
+
+    /// A shop that closes at or before the end of its day closes after midnight. Its morning is the first 8:00 at which the
+    /// day is over.
     fn moment_of(&self, knock: Knock, day: Date) -> Option<Timestamp> {
         let (date, time) = match knock {
             Knock::Evening if self.closes_at <= self.day_ends_at => (day.tomorrow().ok()?, self.closes_at),
             Knock::Evening => (day, self.closes_at),
+            Knock::Morning if self.day_ends_at > MORNING => (day.tomorrow().ok()?.tomorrow().ok()?, MORNING),
             Knock::Morning => (day.tomorrow().ok()?, MORNING),
         };
         let moment = date.to_datetime(time).in_tz(self.timezone.trim()).ok()?;
         Some(moment.timestamp())
     }
 
-    /// The first moment after `after` at which this shop can ask for a day near `day`.
-    fn next_knock(&self, day: Date, after: Timestamp) -> Option<Timestamp> {
-        let days = [day.yesterday().ok(), Some(day), day.tomorrow().ok()]
-            .into_iter()
-            .flatten();
-        days.flat_map(|day| Knock::ALL.map(|knock| self.moment_of(knock, day)))
-            .flatten()
-            .filter(|moment| *moment > after)
-            .min()
+    /// The first moment after `after` at which this shop has a knock, for any day, missing or not.
+    ///
+    /// Decided: it goes forward day by day from one whose knocks are over, so that it needs no list of cases. The price is
+    /// an end far beyond every clock: after two weeks without a knock it is one day after `after`.
+    pub fn next_knock(&self, after: Timestamp) -> Timestamp {
+        let today = shop_day_at(after, &self.timezone, self.day_ends_at);
+        let first_of = |knock| {
+            (-3..14)
+                .filter_map(|days: i64| self.moment_of(knock, today.checked_add(days.days()).ok()?))
+                .find(|moment| *moment > after)
+        };
+        let next = Knock::ALL.into_iter().filter_map(first_of).min();
+        next.unwrap_or_else(|| after.checked_add(24.hours()).unwrap_or(after))
     }
 
-    /// The same shop with both of its last days missing. When it does not ask either, no day has to be looked up.
+    /// The same shop with each of its last days missing. When it does not ask either, no day has to be looked up.
     fn at_most(mut self, now: Timestamp) -> Self {
-        let today = shop_day_at(now, &self.timezone, self.day_ends_at);
-        self.missing = [Some(today), today.yesterday().ok()].into_iter().flatten().collect();
+        self.missing = self.days_near(now);
         self
     }
 }
@@ -152,13 +159,12 @@ fn question_key(shop_id: Uuid, day: Date) -> String {
 /// while its moment lasts.
 pub async fn ask_for_the_day() -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    // A practice business sends nothing out.
     let shops: Vec<(Uuid, Uuid, i64, Time, Time, String)> = with_admin_context(async || {
         db::query!(
             "SELECT s.workspace_id, s.id, s.asks_user_id, s.closes_at, s.day_ends_at, w.timezone
              FROM shops s
              JOIN workspaces w ON w.id = s.workspace_id
-             WHERE s.closed_on IS NULL AND s.asks_user_id IS NOT NULL AND NOT w.is_practice
+             WHERE s.closed_on IS NULL AND s.asks_user_id IS NOT NULL
              ORDER BY s.workspace_id, s.id"
         )
         .select_as()
@@ -189,16 +195,19 @@ async fn ask(workspace_id: Uuid, shop_id: Uuid, user_id: i64, timezone: String, 
         db::query!("SELECT id FROM shops WHERE workspace_id = {workspace_id} AND id = {shop_id} FOR SHARE")
             .statement()
             .await?;
-        let Some(shop) = shop_that_asks(workspace_id, shop_id, user_id).await? else {
+        let asking = shops_that_ask(workspace_id, user_id).await?;
+        let Some(shop) = asking.into_iter().find(|shop| shop.id == shop_id) else {
             return Ok(());
         };
-        let today = shop_day_at(now, &timezone, shop.day_ends_at);
-        let clock = ShopClock {
+        let mut clock = ShopClock {
             closes_at: shop.closes_at,
             day_ends_at: shop.day_ends_at,
             timezone,
-            missing: missing_days(workspace_id, &shop, today.yesterday()?, today).await?,
+            missing: Vec::new(),
         };
+        if let [newest, .., oldest] = clock.days_near(now)[..] {
+            clock.missing = missing_days(workspace_id, &shop, oldest, newest).await?;
+        }
         let Some(due) = due_knock(&clock, now) else {
             return Ok(());
         };
@@ -223,31 +232,33 @@ async fn ask(workspace_id: Uuid, shop_id: Uuid, user_id: i64, timezone: String, 
     .await
 }
 
-/// The open shop, when it asks this person and they may still close it.
+/// The open shops of a business that ask this person at closing time. A practice business sends nothing out, and a shop
+/// whose time zone nobody knows never asks.
 ///
-/// Decided: the knock and its sending ask the same rule, so a person without the right is not asked either. The price is
-/// that a shop can ask nobody until the owner names somebody else.
-async fn shop_that_asks(workspace_id: Uuid, shop_id: Uuid, user_id: i64) -> laravel::Result<Option<Shop>> {
-    let role: Option<String> =
-        db::query!("SELECT role FROM workspace_members WHERE workspace_id = {workspace_id} AND user_id = {user_id}")
-            .scalar()
-            .await?;
-    let may_close = match role {
-        Some(role) => Action::DayClose
-            .listed()
-            .who
-            .includes(role.parse().map_err(laravel::Error::msg)?),
-        None => false,
+/// Decided: the knock, its sending and the page that offers it ask this one rule, so a page offers a knock exactly to who
+/// gets one. The price is that a shop can ask nobody until the owner names somebody else.
+pub(crate) async fn shops_that_ask(workspace_id: Uuid, user_id: i64) -> laravel::Result<Vec<Shop>> {
+    let member: Option<(String, bool, String)> = db::query!(
+        "SELECT wm.role, w.is_practice, w.timezone
+         FROM workspace_members wm
+         JOIN workspaces w ON w.id = wm.workspace_id
+         WHERE wm.workspace_id = {workspace_id} AND wm.user_id = {user_id}"
+    )
+    .select_one_as()
+    .await?;
+    let Some((role, is_practice, timezone)) = member else {
+        return Ok(Vec::new());
     };
-    if !may_close {
-        return Ok(None);
+    let role: WorkspaceRole = role.parse().map_err(laravel::Error::msg)?;
+    let has_clock = laravel::now().timestamp().in_tz(timezone.trim()).is_ok();
+    if is_practice || !has_clock || !Action::DayClose.listed().who.includes(role) {
+        return Ok(Vec::new());
     }
     Shop::query()
         .filter(Shop::workspace_id.eq(workspace_id))
-        .filter(Shop::id.eq(shop_id))
         .filter(Shop::closed_on.is_null())
         .filter(Shop::asks_user_id.eq(user_id))
-        .first()
+        .get()
         .await
 }
 

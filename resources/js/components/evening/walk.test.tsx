@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
 import { storageOf } from '@/lib/testStorage';
+import { checkThisPhone } from '@/lib/thisPhone';
 import TodayShop, { type LoadedShop, type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow from '@/pages/Today/Show';
 import type { Blanks, DayNumbers, DayShown, Line, Receipt } from '@/types/act';
@@ -27,6 +28,8 @@ const page = vi.hoisted(() => ({
     mark: null as string | null,
     /** The phones of the person, by the server. */
     marks: [] as string[],
+    /** The phones of another person who can use this phone. */
+    others: [] as string[],
     visit: (() => {}) as (url: string, options: VisitOptions) => void,
 }));
 
@@ -551,6 +554,8 @@ class Walk {
         this.changing = randomOf(-seed);
         this.knocking = randomOf(seed + 0.5e9);
         [page.mark, page.marks] = this.knocking.pick(PHONES);
+        page.others = [];
+        page.knocks = 0;
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -600,6 +605,16 @@ class Walk {
             },
         };
         vi.stubGlobal('window', { ...listens, location });
+        const held = () =>
+            page.mark && {
+                endpoint: page.mark,
+                unsubscribe: () => {
+                    page.mark = null;
+                    return Promise.resolve(true);
+                },
+            };
+        const pushManager = { getSubscription: () => Promise.resolve(held()) };
+        vi.stubGlobal('navigator', { serviceWorker: { getRegistration: () => Promise.resolve({ pushManager }) } });
         vi.stubGlobal('fetch', (url: string, init: RequestInit) => this.fetch(url, init));
         page.visit = (url, visit) => {
             this.pending.push({
@@ -678,7 +693,10 @@ class Walk {
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         this.isOpening = false;
+        // Every page that opens checks the phone.
+        void checkThisPhone('1');
         await this.settle();
+        this.checkThePhone('1');
         const first = this.shownDay();
         const expected = pins.length > 0 ? pins.map(({ day }) => day as string) : [evening?.day ?? ''];
         if (!expected.includes(first)) this.broken.push(`I11: it begins on ${first}, and not on ${expected.join()}`);
@@ -694,12 +712,42 @@ class Walk {
         }
     }
 
+    /** What the server says of the address that this phone holds. */
+    private whoseIs(init: RequestInit): Promise<Response> {
+        const { address } = JSON.parse(init.body as string) as { address: string };
+        const isOfFirst = (init.headers as Record<string, string>)['X-Books-Person'] === '1';
+        const isMine = (isOfFirst ? page.marks : page.others).includes(address);
+        const without = (marks: string[]) => marks.filter((mark) => mark !== address);
+        if (!isMine) [page.marks, page.others] = [without(page.marks), without(page.others)];
+        return Promise.resolve(new Response(JSON.stringify({ is_mine: isMine })));
+    }
+
+    private checkThePhone(userId: '1' | '2') {
+        const [mine, others] = userId === '1' ? [page.marks, page.others] : [page.others, page.marks];
+        if (page.mark !== null && (!mine.includes(page.mark) || others.includes(page.mark)))
+            this.broken.push(`I19: ${page.mark} knocks on the phone of ${userId}, and it is not theirs`);
+    }
+
+    /** Another person is signed in on this phone without a sign-out, and can add it. Then the first one is back. */
+    private async otherPerson() {
+        const before = page.mark;
+        await checkThisPhone('2');
+        this.checkThePhone('2');
+        if (before !== null && page.marks.includes(before)) this.broken.push(`I19: ${before} still rings for 1`);
+        if (this.knocking.chance(0.5)) {
+            page.mark = `address-of-2-${page.knocks++}`;
+            page.others = [page.mark];
+        }
+        await this.open(page.url);
+    }
+
     private tell(day: string, heard: Heard) {
         if (heard.state === 'saved') this.toldSaved.add(day);
         this.heard.set(day, [...(this.heard.get(day) ?? []), heard]);
     }
 
     private fetch(url: string, init: RequestInit): Promise<Response> {
+        if (url === '/account/phones/this') return this.whoseIs(init);
         const knock = url.endsWith('/act') ? (JSON.parse(init.body as string) as Knock) : undefined;
         if (
             knock?.save &&
@@ -1015,12 +1063,13 @@ class Walk {
 
     private type(id: string, value: string) {
         const was = this.inputs().find((props) => props.id === id)?.value as string;
+        const sentBefore = [...this.pending];
         this.mounted.enter(id);
         this.mounted.change(id, value);
         const now = this.inputs().find((props) => props.id === id)?.value as string;
-        for (const request of this.pending) request.isOvertaken = true;
-        // Without its last number the card goes, when the day is closed on another phone.
+        // Without its last number the card goes, when the day is closed on another phone. A locked card takes no number.
         if ((now ?? '') !== value || was === value) return;
+        for (const request of sentBefore) request.isOvertaken = true;
         this.changes(id === 'amount' ? 'cost.save' : this.hasFix() ? 'day.fix' : 'day.close');
         // Without its last number the card can go.
         this.typing = value ? { id, value } : null;
@@ -1321,6 +1370,10 @@ class Walk {
         await this.settle();
         // Somebody removes the phones, or the server gets another key. The page hears of it with its next answer.
         if (this.fixes && this.knocking.chance(0.02)) page.marks = [];
+        if (this.fixes && this.knocking.chance(0.04)) {
+            this.trace.push('another person is signed in on this phone');
+            await this.otherPerson();
+        }
         if (this.fixes && this.mounted.text().includes(KNOCK) && this.knocking.chance(0.2)) {
             this.trace.push(`  "${KNOCK}"`);
             this.typing = null;

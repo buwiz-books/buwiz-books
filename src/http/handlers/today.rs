@@ -21,6 +21,7 @@ use crate::actions::kinds::{Filled, Kind, name_key};
 use crate::actions::{Action, paper_rules};
 use crate::http::handlers::phones::knock_offer;
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::knock::shops_that_ask;
 use crate::models::{PlaceKind, Shop, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
 
@@ -116,12 +117,8 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             } else {
                 Vec::new()
             };
-            // A knock asks only who may close.
-            let asks_me = if can_close {
-                shops_that_ask(&open_shops, user_id)
-            } else {
-                Vec::new()
-            };
+            let asks_me = shops_that_ask(ws_id, user_id).await?;
+            let asks_me = asks_me.into_iter().map(|shop| shop.id).collect();
             Ok((day, asked_for, offered_shops(ws_id).await?, people, asks_me))
         })
         .await?;
@@ -190,11 +187,6 @@ pub(super) async fn open_shops(workspace_id: Uuid) -> laravel::Result<Vec<Shop>>
         .filter(Shop::closed_on.is_null())
         .get()
         .await
-}
-
-fn shops_that_ask(shops: &[Shop], user_id: i64) -> Vec<Uuid> {
-    let asking = shops.iter().filter(|shop| shop.asks_user_id == Some(user_id));
-    asking.map(|shop| shop.id).collect()
 }
 
 /// An evening that the door can show.

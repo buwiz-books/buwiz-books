@@ -62,6 +62,18 @@ pub async fn add_phone(app: &Application, person: &User, phone: Value) -> TestRe
         .await
 }
 
+/// What a page asks when it opens for this person in a browser that holds this address: whether the phone is on their list.
+pub async fn is_phone_of(app: &Application, person: &User, address: &str) -> bool {
+    let answer = app
+        .post("/account/phones/this")
+        .acting_as(person)
+        .header("X-Books-Person", person.id.to_string())
+        .json(json!({ "address": address }))
+        .await;
+    answer.assert_status(200);
+    answer.json()["is_mine"].as_bool().expect("yes or no")
+}
+
 struct Bytes(usize);
 
 impl KeyType for Bytes {

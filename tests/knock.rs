@@ -18,7 +18,8 @@ use laravel::time::Timestamp;
 use laravel::time::civil::{Date, Time};
 use outside::{Happens, Knocked, MAIL_OVER_HTTP, Outside, Random, Shared, assert_everybody_is_asked, listen, look};
 use phone::{
-    ANDROID, IPHONE, PUSH_IS_ON, SERVER_PUBLIC, add_phone, assert_the_knocks_fit, mixed_keys, phone, shown, taken,
+    ANDROID, IPHONE, PUSH_IS_ON, SERVER_PUBLIC, add_phone, assert_the_knocks_fit, is_phone_of, mixed_keys, phone,
+    shown, taken,
 };
 use serde_json::Value;
 use shop::{Business, with};
@@ -165,6 +166,7 @@ fn every_moment_of_the_table() {
         ("closes at 3:30 am, asked after the day ended", "03:30", MANILA, vec![mon, tue], "2027-01-18T20:30:00Z", Some((Evening, mon))),
         ("closes at 9 am: the evening goes first", "09:00", MANILA, vec![tue], "2027-01-19T01:00:00Z", Some((Evening, tue))),
         ("closes at 9 am, and both days miss", "09:00", MANILA, vec![mon, tue], "2027-01-19T00:30:00Z", Some((Morning, mon))),
+        ("closes at 8:30 am, and both days miss", "08:30", MANILA, vec![mon, tue], "2027-01-19T00:29:00Z", Some((Morning, mon))),
         ("another day for a server in UTC", "20:30", NEW_YORK, vec![mon, tue], "2027-01-19T01:30:00Z", Some((Evening, mon))),
         ("clocks go forward", "20:30", NEW_YORK, vec!["2027-03-14"], "2027-03-15T00:30:00Z", Some((Evening, "2027-03-14"))),
         ("clocks go back", "20:30", NEW_YORK, vec!["2027-11-07"], "2027-11-08T01:30:00Z", Some((Evening, "2027-11-07"))),
@@ -202,6 +204,68 @@ fn every_moment_of_the_table() {
                 no_use_after < next_knock && next_knock <= now.checked_add(24.hours()).expect("a moment"),
                 "{name}: a mail has until {next_knock}"
             );
+        }
+    }
+}
+
+/// The knocks that a shop has on 12 days, written out one after the other.
+fn knocks_around(shop: &ShopClock, middle: Date) -> Vec<Timestamp> {
+    let eight = Time::constant(8, 0, 0, 0);
+    let mut knocks = Vec::new();
+    for days in -5..7_i64 {
+        let day = middle.checked_add(days.days()).expect("a day");
+        let over = i64::from(shop.closes_at <= shop.day_ends_at);
+        let morning = 1 + i64::from(shop.day_ends_at > eight);
+        for (later, time) in [(over, shop.closes_at), (morning, eight)] {
+            let date = day.checked_add(later.days()).expect("a day");
+            let moment = date.to_datetime(time).in_tz(&shop.timezone).expect("a moment");
+            knocks.push(moment.timestamp());
+        }
+    }
+    knocks
+}
+
+fn half_hour(of_48: usize) -> Time {
+    let minutes = i64::try_from(30 * of_48).expect("minutes");
+    Time::midnight().checked_add(minutes.minutes()).expect("a time")
+}
+
+/// Whatever the hours of a shop are, its next knock is later than `after`, is the earliest such one of the list, and is a
+/// moment at which the shop asks when its days are missing.
+#[test]
+fn the_next_knock_is_the_earliest_one_after() {
+    let mut random = Random(1);
+    for closes_at in 0..48 {
+        for day_ends_at in 0..48 {
+            for (timezone, middle) in [
+                ("Asia/Manila", "2027-01-18"),
+                ("America/New_York", "2027-03-14"),
+                ("America/New_York", "2027-11-07"),
+            ] {
+                let middle = day(middle);
+                let mut clock = ShopClock {
+                    closes_at: half_hour(closes_at),
+                    day_ends_at: half_hour(day_ends_at),
+                    timezone: timezone.into(),
+                    missing: (-5..7_i64)
+                        .map(|days| middle.checked_add(days.days()).expect("a day"))
+                        .collect(),
+                };
+                let minutes = i64::try_from(random.below(2 * 24 * 60)).expect("minutes");
+                let noon = at(&format!("{middle}T12:00:00Z"));
+                let knocks = knocks_around(&clock, middle);
+                // Any moment, and the moment of a knock itself.
+                let any = noon.checked_add((minutes - 24 * 60).minutes()).expect("a moment");
+                let of_a_knock = knocks[8 + random.below(6)];
+                for after in [any, of_a_knock] {
+                    let next = clock.next_knock(after);
+                    let earliest = knocks.iter().filter(|moment| **moment > after).min();
+                    assert_eq!(Some(&next), earliest, "{clock:?} after {after}");
+                    assert!(due_knock(&clock, next).is_some(), "{clock:?} at {next}");
+                }
+                clock.timezone = "Mars/Base".into();
+                assert!(clock.next_knock(any) > any);
+            }
         }
     }
 }
@@ -1081,6 +1145,111 @@ async fn a_practice_business_is_quiet(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// A shop that closes at 9 in the morning. Its person has no phone, so a mail asks, also when the day after is done.
+#[laravel::test(app = with_push)]
+async fn a_shop_that_closes_in_the_morning(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    db::query!("UPDATE shops SET closes_at = '09:00' WHERE id = {shop_id}")
+        .update()
+        .await?;
+    let mails = mail::fake();
+    for (is_done, mailed) in [(false, 1), (true, 2)] {
+        db::query!("DELETE FROM messages_out").delete().await?;
+        // Tuesday began at 4:00.
+        app.travel_to(at("2027-01-18T23:00:00Z"));
+        if is_done {
+            rest(&jen, shop_id, "2027-01-19").await?;
+        }
+        minute(&app, EIGHT).await?;
+        mails.assert_sent_times::<KnockMailable>(mailed);
+        assert_eq!(messages(&jen).await?, [message("2027-01-18:morning", "mail", "sent")]);
+    }
+    Ok(())
+}
+
+/// The rule "Who is asked, and how" in every combination: the page offers the knock exactly to who gets one.
+async fn assert_the_page_offers_what_is_sent(app: Application, push_is_on: bool) -> laravel::Result<()> {
+    let (jen, shop_id) = carinderia(&app).await?;
+    let person = jen.member("admin").await?;
+    let (id, person_id) = (jen.id, person.id as i64);
+    let _mails = mail::fake();
+    let mut asked_times = 0;
+    for role in ["owner", "admin", "accountant", "viewer"] {
+        set_role(id, person_id, role).await?;
+        for names in [Some(person_id), Some(jen.owner.id as i64), None] {
+            name_closer(shop_id, names).await?;
+            for (is_practice, is_closed, timezone) in [
+                (false, false, "Asia/Manila"),
+                (true, false, "Asia/Manila"),
+                (false, true, "Asia/Manila"),
+                (true, true, "Asia/Manila"),
+                (false, false, "Mars/Base"),
+            ] {
+                db::query!("DELETE FROM messages_out").delete().await?;
+                db::query!("UPDATE workspaces SET is_practice = {is_practice}, timezone = {timezone} WHERE id = {id}")
+                    .update()
+                    .await?;
+                db::query!(
+                    "UPDATE shops SET closed_on = CASE WHEN {is_closed} THEN '2027-01-18'::date END WHERE id = {shop_id}"
+                )
+                .update()
+                .await?;
+                minute(&app, CLOSING_TIME).await?;
+                let asked: Option<bool> =
+                    db::query!("SELECT EXISTS (SELECT 1 FROM messages_out WHERE to_user_id = {person_id})")
+                        .scalar()
+                        .await?;
+                let is_asked = asked == Some(true);
+                asked_times += usize::from(is_asked);
+                let offered = offer(&app, &person).await;
+                let expected = if is_asked && push_is_on {
+                    json!([shop_id])
+                } else {
+                    Value::Null
+                };
+                assert_eq!(
+                    offered["shops"], expected,
+                    "{role} {names:?} practice {is_practice} closed {is_closed} {timezone}"
+                );
+            }
+        }
+    }
+    // The roles that may close a day, once each.
+    assert_eq!(asked_times, 3);
+    Ok(())
+}
+
+#[laravel::test(app = with_push)]
+async fn the_page_offers_a_knock_to_who_gets_one(app: Application) -> laravel::Result<()> {
+    assert_the_page_offers_what_is_sent(app, true).await
+}
+
+#[laravel::test(app = without_push)]
+async fn the_page_offers_no_knock_while_push_is_off(app: Application) -> laravel::Result<()> {
+    assert_the_page_offers_what_is_sent(app, false).await
+}
+
+/// The keeper opens a page on the phone of Jen. From then on a mail asks Jen, until she adds the phone again.
+#[laravel::test(app = with_push)]
+async fn a_phone_knocks_only_for_who_is_signed_in(app: Application) -> laravel::Result<()> {
+    let (jen, _) = with_phone(&app).await?;
+    let keeper = jen.member("admin").await?;
+    let mails = mail::fake();
+    let http = client::fake().with(PHONES, 201).prevent_stray_requests();
+    assert!(is_phone_of(&app, &jen.owner, ANDROID).await);
+    minute_of(&jen, CLOSING_TIME, &http).await?;
+    http.assert_sent_count(1);
+
+    assert!(!is_phone_of(&app, &keeper, ANDROID).await);
+    minute_of(&jen, EIGHT, &http).await?;
+    http.assert_sent_count(1);
+    mails.assert_sent_times::<KnockMailable>(1);
+    mails.assert_sent_to::<KnockMailable>("carinderia@example.com");
+    // Jen is back, and her browser has to give the address back too.
+    assert!(!is_phone_of(&app, &jen.owner, ANDROID).await);
+    Ok(())
+}
+
 async fn offer(app: &Application, person: &User) -> Value {
     let page = app
         .get("/w/carinderia/today")
@@ -1446,7 +1615,19 @@ fn with_push_and_mail() -> Application {
 const JEN: &str = "carinderia";
 const KEEPER: &str = "admin";
 
-/// What can happen in a walk over two days of the Carinderia, one thing after the other.
+/// The hours of the shop in a walk.
+#[derive(Debug, Clone, Copy)]
+struct Hours {
+    closes_at: Time,
+    day_ends_at: Time,
+}
+
+const OF_THE_CARINDERIA: Hours = Hours {
+    closes_at: Time::constant(20, 30, 0, 0),
+    day_ends_at: Time::constant(4, 0, 0, 0),
+};
+
+/// What can happen in a walk over the knocks of two days of the Carinderia, one thing after the other.
 struct Walk<'a> {
     jen: &'a Business,
     keeper: &'a User,
@@ -1455,6 +1636,11 @@ struct Walk<'a> {
     random: Random,
     now: Timestamp,
     monday: Date,
+    hours: Hours,
+    /// How many days somebody saves. The first two have all their knocks in the walk.
+    days: i64,
+    /// Days that are done around a missing one, and somebody else who signs in on a phone.
+    has_more: bool,
     /// The days that are done, with the save that can be taken back. A rest day can not.
     receipts: BTreeMap<String, Option<String>>,
     is_member: bool,
@@ -1471,22 +1657,43 @@ struct Walk<'a> {
 const LAST_TRY_MINUTES: i64 = 31;
 
 impl Walk<'_> {
-    /// The knocks of both days: the day, which one, when it begins, and when the next one of the shop does.
-    fn knocks(&self) -> Vec<(String, &'static str, Timestamp, Timestamp)> {
-        let mut knocks = Vec::new();
-        for days in 0..2 {
-            let day = self.monday.checked_add(days.days()).expect("a day");
-            let next = day.tomorrow().expect("a day");
-            let (evening, morning) = (at(&format!("{day}T12:30:00Z")), at(&format!("{next}T00:00:00Z")));
-            knocks.push((day.to_string(), "evening", evening, morning));
-            knocks.push((day.to_string(), "morning", morning, at(&format!("{next}T12:30:00Z"))));
-        }
-        knocks
+    fn moment(&self, days: i64, time: Time) -> Timestamp {
+        let date = self.monday.checked_add(days.days()).expect("a day");
+        date.to_datetime(time)
+            .in_tz("Asia/Manila")
+            .expect("a moment")
+            .timestamp()
     }
 
+    /// The knocks of a week: the day, which one, when it begins, and when the next one of the shop after its two hours does.
+    fn knocks(&self) -> Vec<(String, &'static str, Timestamp, Timestamp)> {
+        let Hours { closes_at, day_ends_at } = self.hours;
+        let eight = Time::constant(8, 0, 0, 0);
+        let mut begin = Vec::new();
+        for days in 0..5 {
+            let day = self.monday.checked_add(days.days()).expect("a day").to_string();
+            let evening = self.moment(days + i64::from(closes_at <= day_ends_at), closes_at);
+            let morning = self.moment(days + 1 + i64::from(day_ends_at > eight), eight);
+            begin.extend([(day.clone(), "evening", evening), (day, "morning", morning)]);
+        }
+        let next = |from: Timestamp| {
+            let over = from.checked_add(2.hours()).expect("a moment");
+            let later = begin
+                .iter()
+                .map(|(_, _, moment)| *moment)
+                .filter(|moment| *moment > over);
+            later.min().unwrap_or(Timestamp::MAX)
+        };
+        let knocks = begin.iter();
+        knocks
+            .map(|(day, name, from)| (day.clone(), *name, *from, next(*from)))
+            .collect()
+    }
+
+    /// Three hours after the last knock of Tuesday began.
     fn end(&self) -> Timestamp {
-        let wednesday = self.monday.checked_add(2.days()).expect("a day");
-        at(&format!("{wednesday}T03:00:00Z"))
+        let (_, _, morning, _) = self.knocks().swap_remove(3);
+        morning.checked_add(3.hours()).expect("a moment")
     }
 
     /// The server asks and sends, as in each minute that it is there.
@@ -1496,10 +1703,17 @@ impl Walk<'_> {
         {
             let mut outside = look(&self.outside);
             outside.now = self.now;
-            for (day, name, from, _) in self.knocks() {
-                let is_due = (from..from.checked_add(2.hours())?).contains(&self.now) && !outside.done.contains(&day);
-                if let Some(person) = outside.closes.clone().filter(|_| is_due) {
-                    self.due.entry((day, name, person)).or_insert(self.now);
+            let mut near = self.knocks();
+            near.retain(|(day, _, from, _)| {
+                let until = from.checked_add(2.hours()).expect("a moment");
+                (*from..until).contains(&self.now) && !outside.done.contains(day)
+            });
+            // The evening goes first.
+            let has_evening = near.iter().any(|(_, name, ..)| *name == "evening");
+            near.retain(|(_, name, ..)| *name == "evening" || !has_evening);
+            if let Some(person) = &outside.closes {
+                for (day, name, ..) in near {
+                    self.due.entry((day, name, person.clone())).or_insert(self.now);
                 }
             }
         }
@@ -1515,13 +1729,20 @@ impl Walk<'_> {
             return Err(laravel::Error::msg(outside.broken.join("\n")));
         }
         for (day, name, from, next) in self.knocks() {
-            if self.now < from.checked_add(2.hours())?.checked_add(LAST_TRY_MINUTES.minutes())? {
+            let over = from.checked_add(2.hours())?;
+            let last_try = over.checked_add(LAST_TRY_MINUTES.minutes())?;
+            // When the next knock is nearer than the last try, every mail that was refused counts.
+            let is_short = next <= last_try;
+            if self.now < if is_short { over } else { last_try } {
                 continue;
             }
-            let ends: BTreeMap<Knocked, Timestamp> = self
+            let mut ends: BTreeMap<Knocked, Timestamp> = self
                 .due
                 .extract_if(.., |(of, which, _), _| *of == day && *which == name)
                 .collect();
+            if is_short {
+                ends.values_mut().for_each(|since| *since = from);
+            }
             // A server that was down until the next knock asks with that one.
             if self.now < next {
                 assert_everybody_is_asked(&outside.asks, &ends)?;
@@ -1530,7 +1751,8 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// The page of each person lists the phones that are not gone, and no others.
+    /// The page of each person lists the phones that are not gone, and no others. The page of the day offers the knock to
+    /// who closes the shop, and to nobody else.
     async fn check_the_lists(&self) -> laravel::Result<()> {
         for (person, name) in [(&self.jen.owner, JEN), (self.keeper, KEEPER)] {
             let page = self
@@ -1549,6 +1771,12 @@ impl Walk<'_> {
             if listed != Some(phones) {
                 return Err(laravel::Error::msg(format!(
                     "{name} has {phones} phones, and the page lists {listed:?}"
+                )));
+            }
+            let is_offered = !offer(&self.jen.app, person).await.is_null();
+            if (name == JEN || self.is_member) && is_offered != (look(&self.outside).closes.as_deref() == Some(name)) {
+                return Err(laravel::Error::msg(format!(
+                    "the knock is offered to {name}: {is_offered}"
                 )));
             }
         }
@@ -1570,12 +1798,8 @@ impl Walk<'_> {
 
     /// The days that are over or begin today, by the clock of the shop.
     fn day(&mut self) -> String {
-        let tuesday = self.monday.tomorrow().expect("a day");
-        let days = if self.now < at(&format!("{tuesday}T00:00:00Z")) {
-            1
-        } else {
-            2
-        };
+        let begun = (0..self.days).filter(|days| self.moment(*days, self.hours.day_ends_at) <= self.now);
+        let days = begun.count().max(1);
         self.monday
             .checked_add((self.random.below(days) as i64).days())
             .expect("a day")
@@ -1600,6 +1824,12 @@ impl Walk<'_> {
         {
             let mut outside = look(&self.outside);
             (outside.bad_answers, outside.refuses_mail) = (bad, refuses);
+        }
+        if self.has_more && self.random.below(3) == 0 {
+            let is_rest = self.random.below(2) == 0;
+            if let Some(day) = self.save_a_day(is_rest).await {
+                self.trace.push(format!("{}: {day} is done, rest: {is_rest}", self.now));
+            }
         }
         let down = if self.random.below(2) == 0 {
             80 + self.random.below(45)
@@ -1750,6 +1980,22 @@ impl Walk<'_> {
             96..99 => {
                 let (user, name) = [(&self.jen.owner, JEN), (self.keeper, KEEPER)][self.random.below(2)];
                 let phones = self.phones_of(name);
+                if self.has_more && self.random.below(3) == 0 {
+                    let others = [(&self.jen.owner, JEN), (self.keeper, KEEPER)];
+                    let (other, its) = others[self.random.below(2)];
+                    if let Some(address) = phones.first() {
+                        let is_mine = is_phone_of(&self.jen.app, other, address).await;
+                        if is_mine != (its == name) {
+                            return Err(laravel::Error::msg(format!("{its} has the phone of {name}: {is_mine}")));
+                        }
+                        if !is_mine {
+                            look(&self.outside).phones.remove(address);
+                        }
+                    }
+                    self.trace
+                        .push(format!("{}: {its} is signed in on a phone of {name}", self.now));
+                    return self.check_the_lists().await;
+                }
                 if let Some(address) = phones.first().filter(|_| self.random.below(3) == 0) {
                     let id: Option<Uuid> = db::query!("SELECT id FROM phones WHERE address = {address}")
                         .scalar()
@@ -1801,12 +2047,17 @@ async fn add_member(workspace_id: Uuid, user: &User) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Seeds that walked into a rule once, with the rule.
+/// Seeds that walked into a rule once, with the rule. The first ones walk the hours of the Carinderia.
 const SEEDS_WITH_A_NAME: [(u64, &str); 4] = [
     (3, "a knock that is due again asks, whatever became of earlier tries"),
     (2, "a try without success ends in a mail, also late"),
     (4, "a phone leaves the list only when its address is gone"),
     (5, "a phone belongs to the server key it was added with"),
+];
+/// These walk with hours that are drawn, as every new one.
+const SEEDS_WITH_HOURS: [(u64, &str); 2] = [
+    (1, "the next knock is found by going forward"),
+    (1, "a phone knocks only for the person who is signed in on it"),
 ];
 
 fn number(name: &str, otherwise: u64) -> u64 {
@@ -1822,10 +2073,12 @@ async fn walks_ask_everybody_who_is_due_once(app: Application) -> laravel::Resul
     let (jen, shop_id) = carinderia(&app).await?;
     let keeper = jen.member("admin").await?;
     let (from, seeds) = (number("KNOCK_FROM", 100), number("KNOCK_SEEDS", 8));
-    let named = SEEDS_WITH_A_NAME.into_iter().filter(|_| from == 100);
-    let walks = named.chain((from..from + seeds).map(|seed| (seed, "a new one")));
+    let with_hours = SEEDS_WITH_HOURS.map(|(seed, name)| (seed, name, true));
+    let named = SEEDS_WITH_A_NAME.map(|(seed, name)| (seed, name, false)).into_iter();
+    let named = named.chain(with_hours).filter(|_| from == 100);
+    let walks = named.chain((from..from + seeds).map(|seed| (seed, "a new one", true)));
     let mut failures = Vec::new();
-    for (week, (seed, name)) in walks.enumerate() {
+    for (week, (seed, name, has_more)) in walks.enumerate() {
         let monday = day("2027-01-18").checked_add((7 * week as i64).days())?;
         db::query!("DELETE FROM messages_out").delete().await?;
         db::query!("DELETE FROM phones").delete().await?;
@@ -1836,14 +2089,30 @@ async fn walks_ask_everybody_who_is_due_once(app: Application) -> laravel::Resul
             .await?;
         add_member(jen.id, &keeper).await?;
         name_closer(shop_id, Some(keeper_id)).await?;
+        let hours = if has_more {
+            let mut random = Random(seed ^ 0xc10c);
+            Hours {
+                closes_at: half_hour(random.below(48)),
+                day_ends_at: half_hour(random.below(48)),
+            }
+        } else {
+            OF_THE_CARINDERIA
+        };
+        let Hours { closes_at, day_ends_at } = hours;
+        db::query!("UPDATE shops SET closes_at = {closes_at}, day_ends_at = {day_ends_at} WHERE id = {shop_id}")
+            .update()
+            .await?;
         let mut walk = Walk {
             jen: &jen,
             keeper: &keeper,
             shop_id,
             outside: Shared::default(),
             random: Random(seed),
-            now: at(&format!("{monday}T12:20:00Z")),
+            now: Timestamp::MIN,
             monday,
+            hours,
+            days: if has_more { 4 } else { 2 },
+            has_more,
             receipts: BTreeMap::new(),
             is_member: true,
             due: BTreeMap::new(),
@@ -1852,6 +2121,8 @@ async fn walks_ask_everybody_who_is_due_once(app: Application) -> laravel::Resul
             is_new: true,
             trace: Vec::new(),
         };
+        let (_, _, first, _) = walk.knocks().swap_remove(0);
+        walk.now = first.checked_sub(10.minutes())?;
         app.travel_to(walk.now);
         {
             let mut outside = look(&walk.outside);
@@ -1866,8 +2137,11 @@ async fn walks_ask_everybody_who_is_due_once(app: Application) -> laravel::Resul
         let _http = listen(&walk.outside);
         while walk.now < walk.end() {
             if let Err(why) = walk.step().await {
-                eprintln!("seed {seed}: {why}");
-                failures.push(format!("seed {seed}, {name}: {why}\n{}", walk.trace.join("\n")));
+                eprintln!("seed {seed}, {hours:?}: {why}");
+                failures.push(format!(
+                    "seed {seed}, {name}, {hours:?}: {why}\n{}",
+                    walk.trace.join("\n")
+                ));
                 break;
             }
         }

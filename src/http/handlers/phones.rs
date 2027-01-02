@@ -148,6 +148,43 @@ pub async fn store(
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
 }
 
+#[laravel::input]
+#[validate(authenticated)]
+pub struct ThisPhone {
+    /// The address that the browser holds for knocks.
+    #[validate(required, max_length(2048))]
+    pub address: String,
+}
+
+/// Whether the phone that shows a page is on the list of the person who is signed in on it.
+///
+/// Decided: an address that is not theirs leaves the list of whoever had it, because a phone knocks only for who is signed
+/// in on it, however the session before ended. The price is that the person before adds the phone again when they are back.
+///
+/// Decided: while push is off, every phone of the person counts as theirs, because there is no key to compare. The price is
+/// that an address of an earlier key is given back only when push is on again.
+pub async fn this_phone(
+    Authenticated(user): Authenticated<User>,
+    Valid(ThisPhone { address }): Valid<ThisPhone>,
+) -> laravel::Result<Json<Value>> {
+    let (user_id, server_key) = (user.id as i64, push::public_key());
+    let is_mine = with_admin_context(async move || {
+        db::query!(
+            "DELETE FROM phones
+             WHERE address = {address}
+               AND NOT (user_id = {user_id} AND gone_at IS NULL AND server_key = COALESCE({server_key}, server_key))"
+        )
+        .delete()
+        .await?;
+        let is_mine: Option<bool> = db::query!("SELECT EXISTS (SELECT 1 FROM phones WHERE address = {address})")
+            .scalar()
+            .await?;
+        Ok(is_mine == Some(true))
+    })
+    .await?;
+    Ok(Json(json!({ "is_mine": is_mine })))
+}
+
 /// Takes the phone that signs out off the list of its person.
 pub(super) async fn leave_phone(user_id: i64, address: String) -> laravel::Result<()> {
     with_admin_context(async move || {

@@ -96,12 +96,16 @@ export async function removePhone(id: string, isThisPhone: boolean, userId: stri
 /** How long a sign-out waits for the phone. */
 const SIGN_OUT_WAIT_MS = 3_000;
 
+/** What this browser holds for knocks. Without a worker it holds nothing, and `ready` would wait for one. */
+export async function heldByThisPhone() {
+    const worker = await navigator.serviceWorker.getRegistration();
+    return (await worker?.pushManager.getSubscription()) ?? null;
+}
+
 /** Gives the address of this phone back, and says which one it was, so that the server takes it off the list. */
 export async function leaveThisPhone(): Promise<string | undefined> {
     const leave = async () => {
-        // Without a worker there is no address, and `ready` would wait for one.
-        const worker = await navigator.serviceWorker.getRegistration();
-        const held = await worker?.pushManager.getSubscription();
+        const held = await heldByThisPhone();
         if (held) address = held.endpoint;
         await held?.unsubscribe();
     };
@@ -121,7 +125,7 @@ export async function tryPhone(id: string, userId: string | undefined): Promise<
     }
 }
 
-function send(method: string, url: string, userId: string | undefined, body?: object): Promise<Response> {
+export function send(method: string, url: string, userId: string | undefined, body?: object): Promise<Response> {
     return fetch(url, {
         method,
         headers: { ...getJsonHeaders(), ...getPersonHeader(userId) },

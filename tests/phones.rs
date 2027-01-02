@@ -8,7 +8,7 @@ use laravel::http::client;
 use laravel::testing::prelude::*;
 use phone::{
     ANDROID, IPHONE, PHONE_PUBLIC, PHONE_SECRET, PUSH_IS_ON, SERVER_PRIVATE, SERVER_PUBLIC, add_phone, bytes,
-    mixed_keys, open, phone, shown,
+    is_phone_of, mixed_keys, open, phone, shown,
 };
 use serde_json::Value;
 use shop::{person, with};
@@ -240,6 +240,69 @@ async fn an_address_that_was_given_back_leaves_every_list(app: Application) -> l
     let refused = with(replaces(IPHONE), json!({ "auth": "" }));
     add_phone(&app, &keeper, refused).await.assert_status(422);
     assert_eq!(rows().await?.len(), 2);
+    Ok(())
+}
+
+/// A page that opens asks whether the phone is on the list of its person. An address that is not leaves every list.
+#[laravel::test(app = with_push)]
+async fn a_page_that_opens_asks_whose_phone_it_is(app: Application) -> laravel::Result<()> {
+    let (jen, keeper) = (person("jen@example.com").await?, person("keeper@example.com").await?);
+    let mine = (jen.id as i64, "Android".to_string(), true);
+    for (name, who, sql, is_mine) in [
+        ("on her list", &jen, "address", true),
+        ("somebody else is signed in", &keeper, "address", false),
+        ("its address is gone", &jen, "gone", false),
+        ("added with an earlier key", &jen, "key", false),
+    ] {
+        db::query!("DELETE FROM phones").delete().await?;
+        for address in [ANDROID, IPHONE] {
+            add_phone(&app, &jen, phone(address)).await.assert_status(201);
+        }
+        db::query!(
+            "UPDATE phones
+             SET gone_at = CASE WHEN {sql} = 'gone' THEN now() END,
+                 server_key = CASE WHEN {sql} = 'key' THEN 'an earlier key' ELSE server_key END
+             WHERE address = {ANDROID}"
+        )
+        .update()
+        .await?;
+        assert_eq!(is_phone_of(&app, who, ANDROID).await, is_mine, "{name}");
+        // The other phone of Jen stays.
+        let left = if is_mine {
+            vec![mine.clone(), mine.clone()]
+        } else {
+            vec![mine.clone()]
+        };
+        assert_eq!(rows().await?, left, "{name}");
+        app.travel(2.minutes());
+    }
+    assert!(!is_phone_of(&app, &keeper, "https://fcm.googleapis.com/fcm/send/unknown").await);
+    // The page was made for somebody who is not signed in any more.
+    let stale = app
+        .post("/account/phones/this")
+        .acting_as(&keeper)
+        .header("X-Books-Person", jen.id.to_string())
+        .json(json!({ "address": IPHONE }))
+        .await;
+    stale.assert_status(401);
+    assert_eq!(rows().await?.len(), 1);
+    Ok(())
+}
+
+/// Without a key no phone rings, and nobody loses one.
+#[laravel::test(app = without_push)]
+async fn while_push_is_off_a_phone_stays_with_its_person(app: Application) -> laravel::Result<()> {
+    let (jen, keeper) = (person("jen@example.com").await?, person("keeper@example.com").await?);
+    let (id, user_id) = (laravel::str::uuid(), jen.id as i64);
+    db::query!(
+        "INSERT INTO phones (id, user_id, address, keys, server_key, phone_name)
+         VALUES ({id}, {user_id}, {ANDROID}, 'locked', 'the key', 'Android')"
+    )
+    .insert()
+    .await?;
+    assert!(is_phone_of(&app, &jen, ANDROID).await);
+    assert!(!is_phone_of(&app, &keeper, ANDROID).await);
+    assert_eq!(rows().await?, []);
     Ok(())
 }
 
