@@ -2,6 +2,7 @@
 //! This file holds the words of languages, not of countries.
 
 pub mod forms;
+pub mod names;
 pub mod numbers;
 mod said;
 pub mod signals;

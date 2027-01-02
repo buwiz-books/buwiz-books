@@ -1646,7 +1646,7 @@ Nothing is saved from a sentence without the card: the person sees every number 
 
 | Path | State | What |
 |---|---|---|
-| src/words/names.rs | new | Finds people, cost words and places in the sentence, exact, with ñ. Only names that are in the sentence go to the AI. An unknown name: "New person: Baby". The person is made at Save. |
+| src/words/names.rs | new | Finds people, cost words and places in the sentence, exact, with ñ. Only names that are in the sentence go to the AI. An unknown name: "New person: Baby". The person is made at Save. src/words/card.rs puts the checked answer on the card. |
 | src/words/ask_ai.rs | new | One call: the pieces and the short lists. No balance, no other customer. At most 2 tries. Any error gives the empty card. |
 | src/words/exam.rs, src/console/exam.rs, src/console/mod.rs | new, new, exists | Command exam:evening. It runs 40 sentences five times for each model, with a cap of 5 dollars. |
 | src/words/passed.rs, exam/evening/passed.json | new | Models that passed, with the fingerprint of our text. It starts empty, so the words are off. |
@@ -1668,6 +1668,22 @@ Nothing is saved from a sentence without the card: the person sees every number 
 **What is kept.** The sentence is one turn of the speaker in one new thread for each evening, with a fixed title. It goes after 30 days. The card and the receipt keep only numbers, where they went, and short words such as "ice" and "Dodong".
 
 **The microphone.** In a browser tab with speech there is a button. In the Home Screen app of an iPhone there is no button and one line: "Tap the microphone on your keyboard, or type." Spoken text is never sent alone.
+
+**Who and what the sentence names** (`tests/words_names.rs` walks this table)
+
+| The sentence | What it names |
+|---|---|
+| All the words of a name, in this order and with no mark between them | This person, this place, or this word for a cost |
+| The same name with another title, or without one: "Nene" for Aling Nene | This person, when no name fits exactly |
+| ñ and n | Two letters. Both ways to type ñ are one |
+| "Ana Maria", when Ana is a person too | Ana Maria: the longer name counts |
+| "Dodong", when the list has Dodong Cruz | Nobody. The card says "New person: Dodong", and the person picks the right one |
+| A name of two people, or "GCash" with two GCash wallets | Both. The number waits until the person picks one |
+| kaha, drawer, cash | The drawer of the shop |
+| box, bahay, home | The box at home |
+| gcash, maya, bank or bangko, card | The places of this sort, when no place has this whole name |
+
+The short lists have each name once, in the words of the sentence. Decided: a name is found exactly or not at all, because a wrong person on a card is worse than a new one. The price is one tap for a short name.
 
 **Tests**
 

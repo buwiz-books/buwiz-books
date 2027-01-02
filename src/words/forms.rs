@@ -384,7 +384,7 @@ const TITLES: [&str; 20] = [
     "dr", "sir", "ma'am", "maam", "mam",
 ];
 
-fn is_title(key: &str) -> bool {
+pub(super) fn is_title(key: &str) -> bool {
     TITLES.contains(&key)
 }
 
