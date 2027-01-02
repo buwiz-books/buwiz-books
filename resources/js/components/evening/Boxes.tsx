@@ -11,6 +11,7 @@ import {
     Options,
     TextBlank,
     Why,
+    idOf,
     whyOfLines,
 } from '@/components/act/Blank';
 import { filledBlanks, type Filling } from '@/lib/act';
@@ -211,7 +212,7 @@ export function Boxes({
 
     return (
         <>
-            <People people={people} />
+            <People id={idOf(card, 'people')} people={people} />
             {card.act.hasBox('drawer_start') && (
                 <TextBlank card={card} name="drawer_start" label={t('In the drawer this morning')} kind="money" />
             )}
@@ -258,7 +259,7 @@ export function Boxes({
                         />
                     )}
                 </div>
-                {!isPaidElsewhere && <Why id="wallet_in" why={whyOfLines(card, 'wallet_in').whole} />}
+                {!isPaidElsewhere && <Why id={idOf(card, 'wallet_in')} why={whyOfLines(card, 'wallet_in').whole} />}
             </div>
             {lines('paid_out').length > 0 && (
                 <LinesBlank
@@ -339,9 +340,9 @@ export function Boxes({
 }
 
 /** The names that a field for a person offers. */
-export function People({ people }: { people: NamedPerson[] }) {
+export function People({ id, people }: { id: string; people: NamedPerson[] }) {
     return (
-        <datalist id="people">
+        <datalist id={id}>
             {people.map(({ id, name }) => (
                 <option key={id} value={name} />
             ))}
@@ -391,13 +392,14 @@ function WalletBox({ card, place, saved }: { card: Card; place: OfferedPlace; sa
     // The box is its line, whatever the door says of that line.
     const why = line && at(position);
     const isWrong = Boolean(why ?? whole);
+    const id = idOf(card, `wallet-${place.id}`);
     return (
         <div>
-            <label htmlFor={`wallet-${place.id}`} className={`${LABEL} wrap-anywhere`}>
+            <label htmlFor={id} className={`${LABEL} wrap-anywhere`}>
                 {place.name}
             </label>
             <input
-                id={`wallet-${place.id}`}
+                id={id}
                 inputMode="decimal"
                 autoComplete="off"
                 placeholder={saved.find((line) => line.place === place.id)?.amount}
@@ -405,10 +407,10 @@ function WalletBox({ card, place, saved }: { card: Card; place: OfferedPlace; sa
                 readOnly={busy}
                 onChange={(event) => change(event.target.value)}
                 aria-invalid={isWrong}
-                aria-describedby={why ? `wallet-${place.id}-why` : undefined}
+                aria-describedby={why ? `${id}-why` : undefined}
                 className={`${BOX} ${isWrong ? EDGE_WRONG : EDGE} text-base`}
             />
-            <Why id={`wallet-${place.id}`} why={why} />
+            <Why id={id} why={why} />
         </div>
     );
 }
@@ -467,11 +469,11 @@ export function LinesBlank({
             [name]: lines.map((line, at) => (at === position ? { ...line, [blank]: value } : line)),
         });
     const cell = (line: Line, position: number, blank: Blank) => {
-        const id = `${name}.${position}.${blank.blank}`;
         return (
             <Cell
                 key={blank.blank}
-                id={id}
+                id={idOf(card, `${name}.${position}.${blank.blank}`)}
+                peopleId={idOf(card, 'people')}
                 blank={blank}
                 people={people}
                 value={line[blank.blank] ?? ''}
@@ -492,7 +494,7 @@ export function LinesBlank({
         );
     };
     return (
-        <Group name={name} label={label} why={whole}>
+        <Group id={idOf(card, name)} label={label} why={whole}>
             <ul className="w-full space-y-2">
                 {lines.map((line, position) => {
                     if (isHidden?.(line)) return null;
@@ -542,6 +544,8 @@ function Cell({ why, isWrong, ...field }: Omit<FieldProps, 'look'> & { why?: str
 
 interface FieldProps {
     id: string;
+    /** The list of names on its card. */
+    peopleId: string;
     blank: Blank;
     people: NamedPerson[];
     value: string;
@@ -559,6 +563,7 @@ interface FieldProps {
 
 function Field({
     id,
+    peopleId,
     blank,
     people,
     value,
@@ -602,7 +607,7 @@ function Field({
             aria-describedby={[isGone && `${id}-gone`, whyId].filter(Boolean).join(' ') || undefined}
             placeholder={isGone ? undefined : (isPerson ? nameOf(standing, people) : standing) || blank.label}
             inputMode={isMoney ? 'decimal' : undefined}
-            list={isPerson ? 'people' : undefined}
+            list={isPerson ? peopleId : undefined}
             autoComplete="off"
             value={isPerson ? nameOf(value, people) : value}
             readOnly={isReadOnly}

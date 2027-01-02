@@ -159,7 +159,7 @@ function EditShop({
             onLoadAgain={() => loadAgain(blanks.shop, (now) => card.act.load(now))}
         >
             {(shops.length > 0 || blanks.shop !== '') && (
-                <Group name="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
+                <Group id="shop" label={t('Which shop?')} why={whyOf(card, 'shop')}>
                     <GoneChip card={card} name="shop" options={shops.map(({ shop, name }) => ({ id: shop, name }))} />
                     {[...shops, NEW_SHOP].map((shop) => (
                         <label key={shop.shop} className={`${CHIP} border-slate-300 dark:border-slate-700`}>
@@ -179,7 +179,7 @@ function EditShop({
             <Colours card={card} />
             <TextBlank card={card} name="closes_at" label={t('Closes at')} kind="time" />
             <OpenDays card={card} />
-            <Group name="places" label={t('Where is the money?')}>
+            <Group id="places" label={t('Where is the money?')}>
                 <YesNoChip card={card} name="drawer" label={t('Drawer')} alsoOff={{ stays_in_drawer: '' }} />
                 <YesNoChip card={card} name="box_at_home" label={t('Box at home')} />
                 <YesNoChip card={card} name="gcash" label="GCash" />
@@ -214,7 +214,7 @@ function Colours({ card }: { card: Card }) {
         { id: 'teal', name: t('Teal'), dot: 'bg-teal-600' },
     ];
     return (
-        <Group name="colour" label={t('Colour')} why={whyOf(card, 'colour')}>
+        <Group id="colour" label={t('Colour')} why={whyOf(card, 'colour')}>
             {colours.map(({ id, name, dot }) => (
                 <label
                     key={id}
@@ -249,7 +249,7 @@ function OpenDays({ card }: { card: Card }) {
     const days = useDays();
     const open = card.view.blanks.open_days as string;
     return (
-        <Group name="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
+        <Group id="open_days" label={t('Open on')} why={whyOf(card, 'open_days')}>
             {days.map(({ id, name }) => (
                 <label key={id} className={`${CHIP} min-w-14 border-slate-300 px-2 dark:border-slate-700`}>
                     <input

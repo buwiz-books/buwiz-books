@@ -103,6 +103,8 @@ export interface DayShown {
     /** Only of a saved day. */
     saved_at?: string;
     receipt_id?: string;
+    /** The drawer that it counted, also when the shop has given it up. */
+    drawer_id?: string | null;
 }
 
 export interface Receipt {

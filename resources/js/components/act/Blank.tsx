@@ -18,7 +18,17 @@ export const CHIP_INPUT = 'absolute inset-0 m-0 size-full cursor-pointer opacity
 export interface Card {
     view: ActView;
     act: Pick<Act, 'change' | 'hasBox'>;
+    /** What it is about, where a page can have more cards of its kind than one. */
+    of?: string;
 }
+
+/**
+ * The ID of a blank on the page.
+ *
+ * Decided: a card that a page can have twice puts what it is about before each of its IDs, because a label reaches the
+ * first box with its ID. The price is a longer ID.
+ */
+export const idOf = ({ of }: Pick<Card, 'of'>, name: string) => (of ? `${of}.${name}` : name);
 
 interface BlankProps {
     card: Card;
@@ -63,13 +73,14 @@ interface TextBlankProps extends BlankProps {
 
 export function TextBlank({ card, name, label, kind, isBig = false, placeholder }: TextBlankProps) {
     const why = whyOf(card, name);
+    const id = idOf(card, name);
     return (
         <div>
-            <label htmlFor={name} className={LABEL}>
+            <label htmlFor={id} className={LABEL}>
                 {label}
             </label>
             <input
-                id={name}
+                id={id}
                 type={kind === 'day' ? 'date' : kind === 'time' ? 'time' : 'text'}
                 inputMode={kind === 'money' ? 'decimal' : undefined}
                 autoComplete="off"
@@ -78,10 +89,10 @@ export function TextBlank({ card, name, label, kind, isBig = false, placeholder 
                 readOnly={card.view.busy}
                 onChange={(event) => card.act.change({ [name]: event.target.value })}
                 aria-invalid={Boolean(why)}
-                aria-describedby={why ? `${name}-why` : undefined}
+                aria-describedby={why ? `${id}-why` : undefined}
                 className={`${BOX} ${why ? EDGE_WRONG : EDGE} ${isBig ? 'tabular-figures h-20 text-4xl font-bold' : 'text-base'}`}
             />
-            <Why id={name} why={why} />
+            <Why id={id} why={why} />
         </div>
     );
 }
@@ -148,7 +159,7 @@ export function GoneMark({ id, value, as }: { id: string; value: string; as: 'op
 
 export function GoneChip({ card, name, options }: Pick<OptionsProps, 'card' | 'name' | 'options'>) {
     const value = card.view.blanks[name];
-    return isGone(value, options) ? <GoneMark id={name} value={value as string} as="chip" /> : null;
+    return isGone(value, options) ? <GoneMark id={idOf(card, name)} value={value as string} as="chip" /> : null;
 }
 
 /** What a list offers, and first the choice that it holds and does not offer any more. */
@@ -168,15 +179,16 @@ export function Options({ id, value, none, options }: { id: string; value: strin
 
 export function ChipsBlank({ card, name, label, options, alsoChange }: OptionsProps) {
     const why = whyOf(card, name);
+    const id = idOf(card, name);
     return (
-        <Group name={name} label={label} why={why}>
+        <Group id={id} label={label} why={why}>
             <GoneChip card={card} name={name} options={options} />
             {options.map((option) => (
                 <label key={option.id} className={`${CHIP} ${why ? EDGE_WRONG : EDGE}`}>
                     <input
-                        id={`${name}-${option.id}`}
+                        id={`${id}-${option.id}`}
                         type="radio"
-                        name={name}
+                        name={id}
                         checked={card.view.blanks[name] === option.id}
                         onChange={() => card.act.change({ [name]: option.id, ...alsoChange?.(option.id) })}
                         className={CHIP_INPUT}
@@ -188,45 +200,36 @@ export function ChipsBlank({ card, name, label, options, alsoChange }: OptionsPr
     );
 }
 
-export function Group({
-    name,
-    label,
-    why,
-    children,
-}: {
-    name: string;
-    label: string;
-    why?: string;
-    children: ReactNode;
-}) {
+export function Group({ id, label, why, children }: { id: string; label: string; why?: string; children: ReactNode }) {
     return (
-        <fieldset aria-describedby={why ? `${name}-why` : undefined}>
+        <fieldset aria-describedby={why ? `${id}-why` : undefined}>
             <legend className={LABEL}>{label}</legend>
             <div className="flex flex-wrap gap-2">{children}</div>
-            <Why id={name} why={why} />
+            <Why id={id} why={why} />
         </fieldset>
     );
 }
 
 export function PickBlank({ card, name, label, options, none }: BlankProps & { options: Option[]; none: string }) {
     const why = whyOf(card, name);
+    const id = idOf(card, name);
     const value = card.view.blanks[name] as string;
     return (
         <div>
-            <label htmlFor={name} className={LABEL}>
+            <label htmlFor={id} className={LABEL}>
                 {label}
             </label>
             <select
-                id={name}
+                id={id}
                 value={value}
                 onChange={(event) => card.act.change({ [name]: event.target.value })}
                 aria-invalid={Boolean(why)}
-                aria-describedby={why ? `${name}-why` : undefined}
+                aria-describedby={why ? `${id}-why` : undefined}
                 className={`${BOX} text-base ${why ? EDGE_WRONG : EDGE}`}
             >
-                <Options id={name} value={value} none={none} options={options} />
+                <Options id={id} value={value} none={none} options={options} />
             </select>
-            <Why id={name} why={why} />
+            <Why id={id} why={why} />
         </div>
     );
 }
@@ -242,7 +245,7 @@ export function YesNoChip({
     return (
         <label className={`${CHIP} ${EDGE}`}>
             <input
-                id={name}
+                id={idOf(card, name)}
                 type="checkbox"
                 checked={card.view.blanks[name] === true}
                 onChange={(event) =>

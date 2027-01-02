@@ -103,9 +103,14 @@ const changed = () => {
         ]),
     );
 };
+const drawerOf = ({ drawer_now: counted }: DayNumbers) => (counted === null ? null : 'drawer');
 /** The boxes of the saved January 18. */
 async function openFix(numbers = JANUARY_18, shop = CARINDERIA): Promise<Mounted> {
-    const mounted = await open({ evening: SAVED, shops: [shop] }, { ...DAY, numbers }, LOOK_AT_UNDO);
+    const mounted = await open(
+        { evening: SAVED, shops: [shop] },
+        { ...DAY, numbers, drawer_id: drawerOf(numbers) },
+        LOOK_AT_UNDO,
+    );
     await tap(mounted, 'Fix the day');
     return mounted;
 }
@@ -304,8 +309,50 @@ describe('only what the person changes goes to the door', () => {
         expect(mounted.text()).not.toContain('0 takes a line out.');
     });
 
+    describe('a choice shows what is sent, with the places of the saved day', () => {
+        const GAVE_UP = {
+            ...CARINDERIA,
+            drawer_id: null,
+            has_drawer: false,
+            places: CARINDERIA.places.filter(({ id }) => id !== 'drawer'),
+        };
+        const NO_DRAWER = { ...NO_NUMBERS, sold: '5000', wallet_in: JANUARY_18.wallet_in, costs: FULL.costs.slice(3) };
+        /** What the choice says, and what it offers. */
+        const choice = (mounted: Mounted, id: string) => {
+            const { value, children } = mounted.find((props) => props.id === id);
+            const { none, options } = (
+                children as { props: { none: string; options: Array<{ id: string; name: string }> } }
+            ).props;
+            return {
+                says: value === '' ? none : options.find((one) => one.id === value)?.name,
+                offers: options.map(({ name }) => name),
+            };
+        };
+        const OTHERS = ['Box at Home', 'GCash'];
+        const from = (place: string) => ({ paid_out: [{ line: 'line-gas', from: place }] });
+        const into = (place: string) => ({ money_in_no_sale: [{ line: 'line-in', place }] });
+        it.each<[string, DayNumbers, typeof CARINDERIA, string, string, string, Blanks | null]>([
+            ['the drawer', FULL, CARINDERIA, 'paid_out.3.from', '', 'The drawer', from('drawer')],
+            ['a drawer that the shop gave up', FULL, GAVE_UP, 'paid_out.3.from', '', 'The drawer', from('drawer')],
+            ['into it', FULL, GAVE_UP, 'money_in_no_sale.0.place', '', 'The drawer', into('drawer')],
+            ['another place', FULL, GAVE_UP, 'paid_out.3.from', 'gcash', 'GCash', from('gcash')],
+            ['a drawer that the shop got later', NO_DRAWER, CARINDERIA, 'paid_out.0.from', '', 'Box at Home', null],
+            ['and it by its name', NO_DRAWER, CARINDERIA, 'paid_out.0.from', 'drawer', 'Cash on Hand', from('drawer')],
+            ['no why', FULL, CARINDERIA, 'money_in_no_sale.0.why', '', 'Deposit', null],
+        ])('%s', async (_name, numbers, shop, id, value, says, blanks) => {
+            const mounted = await openFix(numbers, shop);
+            if (!id.endsWith('why')) expect(choice(mounted, id).offers).toEqual(expect.arrayContaining(OTHERS));
+            expect(choice(mounted, id).offers.includes('Cash on Hand')).toBe(numbers === NO_DRAWER);
+            mounted.change(id, value);
+            expect(choice(mounted, id).says).toBe(says);
+            await look(...(blanks ? [FIX_READY] : []));
+            if (blanks) expect(changed()).toEqual(blanks);
+            else expect(fixes()).toEqual([]);
+        });
+    });
+
     it('a place and a person of the day keep their names when they are not offered any more', () => {
-        const { shop, people } = asOnTheDay(CARINDERIA, PAGE.people, FULL);
+        const { shop, people } = asOnTheDay(CARINDERIA, PAGE.people, FULL, 'drawer');
         expect(shop.places.find(({ id }) => id === 'bank')?.name).toBe('Old Bank');
         expect(people.find(({ id }) => id === 'nene')?.name).toBe('Nene');
         expect(shop.places.filter(({ id }) => id === 'gcash')).toHaveLength(1);
@@ -313,7 +360,7 @@ describe('only what the person changes goes to the door', () => {
 
     it('a count that stays as a whole is an empty box', () => {
         const numbers = { ...JANUARY_18, stays_for_tomorrow: '3270', to_box: '0', i_took: '0' };
-        expect(savedBoxes(numbers)).toMatchObject({ stays_for_tomorrow: '', i_took: '' });
+        expect(savedBoxes(numbers, 'drawer')).toMatchObject({ stays_for_tomorrow: '', i_took: '' });
     });
 });
 
@@ -504,6 +551,38 @@ describe('the button "Fix the day" of a cost leads to an address', () => {
         expect(mounted.text()).toContain('We were closed');
         await comes(mounted, SAVED, DAY, LOOK_AT_UNDO);
         expect(mounted.text()).toContain('Saved at 8:41 pm.');
+    });
+
+    it.each<[string, (mounted: Mounted) => Promise<void>]>([
+        [
+            'is saved',
+            async (mounted) => {
+                server.page = { ...PAGE, evening: FIXED };
+                await save(mounted, FIX_DONE, FIXED_DAY, LOOK_AT_UNDO);
+                expect(mounted.text()).toContain('Sold₱3,750');
+            },
+        ],
+        [
+            'is left',
+            async (mounted) => {
+                server.page = { ...PAGE, evening: SAVED };
+                await tap(mounted, 'Back to the day');
+                await tap(mounted, 'Leave them', DAY, LOOK_AT_UNDO);
+                expect(mounted.text()).toContain('Sold₱3,850');
+            },
+        ],
+    ])('which shows a kept fix, and no other one when that %s', async (_name, end) => {
+        const address = page.url;
+        page.url = address.replace('#fix', '');
+        await openChanged();
+        page.url = address;
+        const again = await open({ evening: SAVED }, DAY, FIX_READY);
+        await settle(again);
+        expect(valueOf(again, 'paid_out.0.amount')).toBe('1,400');
+        await end(again);
+        await settle(again);
+        expect(has(again, 'paid_out.0.amount')).toBe(false);
+        expect(again.text()).toContain('Undo');
     });
 
     it('which shows a person who may not close only the day', async () => {

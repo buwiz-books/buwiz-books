@@ -138,6 +138,7 @@ export const DAY = {
     numbers: JANUARY_18,
     saved_at: '2027-01-18T12:41:00Z',
     receipt_id: 'receipt-1',
+    drawer_id: 'drawer',
 };
 
 export const server = {
@@ -250,12 +251,40 @@ export function stopServer() {
 
 export type Mounted = ReturnType<typeof mount>;
 
+/** Every tag of the page, in its order. */
+export function tagsOf(mounted: Mounted): Array<Record<string, unknown>> {
+    const all: Array<Record<string, unknown>> = [];
+    try {
+        mounted.find((props) => {
+            all.push(props);
+            return false;
+        });
+    } catch {
+        // It looks at every tag and takes none.
+    }
+    return all;
+}
+
+/** An ID stands once on the page, and every label, list and description names one that is there. */
+export function brokenIds(mounted: Mounted): string[] {
+    const tags = tagsOf(mounted);
+    const ids = tags.flatMap(({ id }) => (typeof id === 'string' ? [id] : []));
+    const named = tags.flatMap(({ htmlFor, list, 'aria-describedby': why }) =>
+        [htmlFor, list, why].flatMap((name) => (typeof name === 'string' ? name.split(' ') : [])),
+    );
+    return [
+        ...ids.filter((id, at) => ids.indexOf(id) !== at).map((id) => `${id} is there twice`),
+        ...named.filter((name) => !ids.includes(name)).map((name) => `${name} is not there`),
+    ];
+}
+
 /** Draws until every request that a drawing starts has its answer. */
 export async function settle(mounted: Mounted) {
     for (let round = 0; round < 5; round++) {
         mounted.text();
         await vi.advanceTimersByTimeAsync(0);
     }
+    expect(brokenIds(mounted)).toEqual([]);
 }
 
 export async function open(props: Partial<TodayShowProps> = {}, ...replies: Reply[]): Promise<Mounted> {

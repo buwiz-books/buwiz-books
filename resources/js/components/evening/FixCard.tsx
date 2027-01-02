@@ -26,6 +26,7 @@ export function FixCard({
     shop,
     people,
     numbers,
+    drawerId,
     empty,
     under,
     leave,
@@ -36,6 +37,8 @@ export function FixCard({
     people: NamedPerson[];
     /** The saved day under the boxes. */
     numbers: DayNumbers;
+    /** The drawer that the day counted. */
+    drawerId: string | null;
     empty: Filling;
     under: UnderFix;
     /** Back to the day. Nothing while a request is out or has no answer. */
@@ -44,8 +47,8 @@ export function FixCard({
 }) {
     const { t, locale } = useTexts();
     const day = card.view.blanks.day as string;
-    const saved = savedBoxes(numbers);
-    const onTheDay = asOnTheDay(shop, people, numbers);
+    const saved = savedBoxes(numbers, drawerId);
+    const onTheDay = asOnTheDay(shop, people, numbers, drawerId);
     const { costs, not_paid, old_debts_paid, money_in_no_sale } = numbers;
     const hasLines = [costs, not_paid, old_debts_paid, money_in_no_sale].some(({ length }) => length > 0);
     const note = {
@@ -69,7 +72,7 @@ export function FixCard({
             >
                 <ShopAndDay name={shop.name} day={day} here={here} />
                 <Boxes
-                    card={overSaved(card, saved, shop.drawer_id)}
+                    card={overSaved(card, saved, drawerId)}
                     shop={onTheDay.shop}
                     people={onTheDay.people}
                     saved={saved}
@@ -109,7 +112,7 @@ function SaleAfter({ card }: { card: Card }) {
                 label={t('A sale after the count')}
                 kind="money"
             />
-            <Group name="is_inside" label={t('In the total already?')} why={why}>
+            <Group id="is_inside" label={t('In the total already?')} why={why}>
                 {[true, false].map((isInside) => (
                     <label key={String(isInside)} className={`${CHIP} ${why ? EDGE_WRONG : EDGE}`}>
                         <input

@@ -11,6 +11,7 @@ import {
     settle,
     startServer,
     stopServer,
+    tagsOf,
     tap,
     type Mounted,
     type Reply,
@@ -106,7 +107,7 @@ async function saveStart(mounted: Mounted, ...replies: Reply[]) {
 }
 async function openTyped(): Promise<Mounted> {
     const mounted = await openShop();
-    mounted.change('places.0.amount', '2,700');
+    mounted.change('shop-1.places.0.amount', '2,700');
     await look(READY_START);
     return mounted;
 }
@@ -124,26 +125,26 @@ it('a shop without first numbers has a box for each place of money, and the day 
     const mounted = await openShop();
     expect(mounted.text()).toContain('What is in each place?Cash on HandBox at HomeGCash');
     for (const at of [0, 1, 2]) {
-        expect(valueOf(mounted, `places.${at}.amount`)).toBe('');
-        expect(mounted.find((props) => props.id === `places.${at}.amount`).inputMode).toBe('decimal');
+        expect(valueOf(mounted, `shop-1.places.${at}.amount`)).toBe('');
+        expect(mounted.find((props) => props.id === `shop-1.places.${at}.amount`).inputMode).toBe('decimal');
     }
-    expect(valueOf(mounted, 'first_day')).toBe('2027-01-18');
+    expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-18');
     await look();
     expect(server.sent).toEqual([]);
 });
 
 it('the start goes to the door as it was typed, and the card shows what the door says', async () => {
     const mounted = await openShop();
-    mounted.change('places.0.amount', '2,700');
+    mounted.change('shop-1.places.0.amount', '2,700');
     mounted.click('Who owes you?');
-    mounted.change('owed_to_us.0.person', 'Tess');
+    mounted.change('shop-1.owed_to_us.0.person', 'Tess');
     mounted.click('What do you owe?');
-    mounted.change('we_owe.0.person', 'Aling Nena');
-    mounted.change('we_owe.0.what', 'Rice');
-    mounted.change('we_owe.0.amount', '1,150');
+    mounted.change('shop-1.we_owe.0.person', 'Aling Nena');
+    mounted.change('shop-1.we_owe.0.what', 'Rice');
+    mounted.change('shop-1.we_owe.0.amount', '1,150');
     mounted.click('Deposits that you hold');
-    mounted.change('deposits.0.person', 'Lorna');
-    mounted.change('deposits.0.amount', '0');
+    mounted.change('shop-1.deposits.0.person', 'Lorna');
+    mounted.change('shop-1.deposits.0.amount', '0');
     await look(READY_START);
     expect(last()).toMatchObject({
         action: 'start.numbers',
@@ -173,15 +174,15 @@ it('the start goes to the door as it was typed, and the card shows what the door
 it('the saved first numbers are in their boxes, and an amount that is not known is empty', async () => {
     const mounted = await openShop({ first: first(SAVED_START) });
     for (const [id, value] of [
-        ['first_day', '2027-01-15'],
-        ['places.0.amount', '2700'],
-        ['places.2.amount', ''],
-        ['owed_to_us.0.person', 'Tess'],
-        ['we_owe.0.what', 'Rice'],
-        ['we_owe.0.amount', '1150'],
+        ['shop-1.first_day', '2027-01-15'],
+        ['shop-1.places.0.amount', '2700'],
+        ['shop-1.places.2.amount', ''],
+        ['shop-1.owed_to_us.0.person', 'Tess'],
+        ['shop-1.we_owe.0.what', 'Rice'],
+        ['shop-1.we_owe.0.amount', '1150'],
     ])
         expect(valueOf(mounted, id), id).toBe(value);
-    mounted.change('places.1.amount', '5,830');
+    mounted.change('shop-1.places.1.amount', '5,830');
     await look({ ...READY_START, start_now: { receipt: 'start-1' } });
     expect(mounted.text()).not.toContain('Load again');
     expect(last().blanks.owed_to_us).toEqual([{ person: 'tess', amount: '350' }]);
@@ -191,8 +192,8 @@ it('a place that is not offered any more stays until the person clears it', asyn
     const blanks = { ...SAVED_START.blanks, places: [{ place: 'bank', amount: '45571' }] };
     const mounted = await openShop({ first: first({ ...SAVED_START, blanks }) });
     expect(mounted.text()).toContain('Not offered any more');
-    expect(valueOf(mounted, 'places.3.amount')).toBe('45571');
-    mounted.change('places.3.amount', '');
+    expect(valueOf(mounted, 'shop-1.places.3.amount')).toBe('45571');
+    mounted.change('shop-1.places.3.amount', '');
     await look({ ...READY_START, start_now: { receipt: 'start-1' } });
     expect((last().blanks.places as unknown[])[3]).toEqual({ place: '', amount: '' });
 });
@@ -239,8 +240,8 @@ describe('the table of what the card of the first numbers does', () => {
         const hasUndo = name === 'done' || name === 'already done';
         await saveStart(mounted, ...replies, ...(hasUndo ? [LOOK_AT_UNDO] : []));
         expect(mounted.text()).toContain(shows);
-        expect(has(mounted, 'places.0.amount')).toBe(card !== 'saved');
-        if (card !== 'saved') expect(valueOf(mounted, 'places.0.amount')).toBe('2,700');
+        expect(has(mounted, 'shop-1.places.0.amount')).toBe(card !== 'saved');
+        if (card !== 'saved') expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
         expect(server.phone.size).toBe(card === 'locked' ? 1 : 0);
         expect(
             new Set(server.sent.filter(({ action }) => action === 'start.numbers').map((sent) => sent.repeat_key)).size,
@@ -250,7 +251,7 @@ describe('the table of what the card of the first numbers does', () => {
 
 it('numbers that somebody else saved are not saved over', async () => {
     const mounted = await openShop();
-    mounted.change('places.0.amount', '2,700');
+    mounted.change('shop-1.places.0.amount', '2,700');
     const now = { ...READY_START, start_now: { receipt: 'start-1' } };
     await look(now);
     serves(SAVED_START);
@@ -258,8 +259,8 @@ it('numbers that somebody else saved are not saved over', async () => {
     expect(server.sent.filter(({ save }) => save)).toEqual([]);
     expect(mounted.text()).toContain('These numbers were changed. Load them again.');
     await tap(mounted, 'Load again');
-    expect(valueOf(mounted, 'we_owe.0.amount')).toBe('1150');
-    expect(valueOf(mounted, 'first_day')).toBe('2027-01-15');
+    expect(valueOf(mounted, 'shop-1.we_owe.0.amount')).toBe('1150');
+    expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-15');
 });
 
 it('after the Undo the typed numbers are in the boxes, under a new key', async () => {
@@ -271,7 +272,7 @@ it('after the Undo the typed numbers are in the boxes, under a new key', async (
     serves(START);
     await tap(mounted, 'Change these numbers', READY_START);
     await look();
-    expect(valueOf(mounted, 'places.0.amount')).toBe('2,700');
+    expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
     const keys = server.sent.filter(({ action }) => action === 'start.numbers').map((sent) => sent.repeat_key);
     expect(new Set(keys).size).toBe(2);
     expect(mounted.text()).not.toContain('Load again');
@@ -282,7 +283,7 @@ it('the next card has the numbers that were saved', async () => {
     await saveStart(mounted, DONE_START, LOOK_AT_UNDO);
     serves(SAVED_START);
     await tap(mounted, 'Change these numbers');
-    expect(valueOf(mounted, 'owed_to_us.0.amount')).toBe('350');
+    expect(valueOf(mounted, 'shop-1.owed_to_us.0.amount')).toBe('350');
 });
 
 it.each<[string, Partial<TodayShopProps>, boolean]>([
@@ -291,7 +292,7 @@ it.each<[string, Partial<TodayShopProps>, boolean]>([
     ['who may only look', { canSave: false, canStart: false }, false],
 ])('a person %s', async (_name, may, isThere) => {
     const mounted = await openShop(may);
-    expect(has(mounted, 'places.0.amount')).toBe(isThere);
+    expect(has(mounted, 'shop-1.places.0.amount')).toBe(isThere);
 });
 
 it('the card is about the shop on the card of the shop, and a new shop has none until it is saved', async () => {
@@ -303,7 +304,7 @@ it('the card is about the shop on the card of the shop, and a new shop has none 
     };
     const mounted = await openShop(both);
     server.page = { ...SHOP, ...both } as unknown as typeof server.page;
-    expect(has(mounted, 'places.2.amount')).toBe(true);
+    expect(has(mounted, 'shop-1.places.2.amount')).toBe(true);
     const pick = async (at: number) => {
         let seen = 0;
         const radio = mounted.find((props) => props.type === 'radio' && props.name === 'shop' && seen++ === at);
@@ -311,8 +312,128 @@ it('the card is about the shop on the card of the shop, and a new shop has none 
         await settle(mounted);
     };
     await pick(1);
-    expect(has(mounted, 'places.0.amount')).toBe(true);
-    expect(has(mounted, 'places.1.amount')).toBe(false);
+    expect(has(mounted, 'shop-2.places.0.amount')).toBe(true);
+    expect(has(mounted, 'shop-2.places.1.amount')).toBe(false);
     await pick(2);
-    expect(has(mounted, 'places.0.amount')).toBe(false);
+    expect(mounted.text()).not.toContain('What is in each place?');
+});
+
+it('each of two cards has its own IDs, and a label reaches the box of its card', async () => {
+    const mounted = await openShop({
+        shops: [LOADED, { ...LOADED, shop: 'shop-2', name: 'The Carwash' }],
+        first: {
+            ...first(START, { ...START, shop: 'shop-2' }),
+            shops: [CARINDERIA, { ...CARINDERIA, id: 'shop-2', name: 'The Carwash' }],
+        },
+    });
+    const second = (fits: (props: Record<string, unknown>) => boolean) => tagsOf(mounted).filter(fits)[1];
+    for (const list of ['Who owes you?', 'What do you owe?', 'Deposits that you hold']) {
+        mounted.click(list);
+        mounted.click(list);
+    }
+    const labels = tagsOf(mounted).filter(({ htmlFor }) => htmlFor);
+    const ofShops = labels.map(({ htmlFor }) => (htmlFor as string).split('.')[0]);
+    expect(ofShops).toEqual([...Array(4).fill('shop-1'), ...Array(4).fill('shop-2')]);
+    expect(second(({ list }) => list === 'shop-2.people')).toBeDefined();
+
+    const label = second(({ htmlFor, children }) => Boolean(htmlFor) && children === 'GCash');
+    mounted.change(label.htmlFor as string, '5,830');
+    await look(READY_START);
+    expect(last().blanks).toMatchObject({ shop: 'shop-2', places: [{}, {}, { place: 'gcash', amount: '5,830' }] });
+    const line = { line: 3, blank: 'amount', why: 'Write an amount, such as 1,500 or 90.50.' };
+    server.replies.push({ answer: 'needs_blank', blanks: [{ name: 'places', why: 'Line 3', lines: [line] }] });
+    (second((props) => 'onSubmit' in props).onSubmit as (event: object) => void)({ preventDefault: () => {} });
+    await settle(mounted);
+    expect(mounted.find(({ id }) => id === label.htmlFor)['aria-describedby']).toBe('shop-2.places.2.amount-why');
+});
+
+describe('typed numbers keep the receipt that they were typed against', () => {
+    /** The person saves and takes it back, and then this stands. */
+    async function takenBack(stands: LoadedStart): Promise<Mounted> {
+        const mounted = await openTyped();
+        await saveStart(mounted, DONE_START, LOOK_AT_UNDO);
+        await tap(mounted, 'Undo', { answer: 'done', receipt: { ...RECEIPT, id: 'undo-1', action: 'undo' } });
+        serves(stands);
+        await tap(mounted, 'Change these numbers');
+        return mounted;
+    }
+
+    it('numbers that somebody else saved after the Undo are not saved over', async () => {
+        const mounted = await takenBack({ ...SAVED_START, receipt: 'start-2' });
+        const now = { ...READY_START, start_now: { receipt: 'start-2' } };
+        await saveStart(mounted, now);
+        await saveStart(mounted);
+        expect(server.sent.filter(({ action, save }) => action === 'start.numbers' && save)).toHaveLength(1);
+        expect(mounted.text()).toContain('These numbers were changed. Load them again.');
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
+        await tap(mounted, 'Load again');
+        expect(valueOf(mounted, 'shop-1.we_owe.0.amount')).toBe('1150');
+    });
+
+    it('nothing stands after the Undo, so they are saved', async () => {
+        const mounted = await takenBack(START);
+        await look(READY_START);
+        await saveStart(mounted, DONE_START, LOOK_AT_UNDO);
+        expect(server.sent.filter(({ action, save }) => action === 'start.numbers' && save)).toHaveLength(2);
+    });
+});
+
+describe('a card in work has a box for each place that the shop has now', () => {
+    const bank = { id: 'bank', name: 'BPI', takes_money: true, is_wallet: false };
+    const WITH_BANK = { ...CARINDERIA, places: [...CARINDERIA.places, bank] };
+    const WITHOUT_BOX = { ...CARINDERIA, places: CARINDERIA.places.filter(({ id }) => id !== 'box') };
+    const now = { ...first(START), shops: [WITH_BANK] };
+    /** The page asks for its newest values, and gets this shop. */
+    const comes = async (mounted: Mounted, shop: typeof CARINDERIA) => {
+        serves(START, { first: { ...first(START), shops: [shop] } });
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+    };
+
+    it('while numbers are typed', async () => {
+        const mounted = await openTyped();
+        await comes(mounted, WITH_BANK);
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
+        expect(valueOf(mounted, 'shop-1.places.3.amount')).toBe('');
+        await look({ ...READY_START, not_known_yet: ['GCash', 'BPI'] });
+        expect((last().blanks.places as unknown[])[3]).toEqual({ place: 'bank', amount: '' });
+        expect(mounted.text()).toContain('Not known yet: GCash, BPI');
+    });
+
+    it('after a reload', async () => {
+        await openTyped();
+        const again = await openShop({ first: now });
+        expect(valueOf(again, 'shop-1.places.0.amount')).toBe('2,700');
+        expect(again.text()).toContain('BPI');
+        await look(READY_START);
+        expect(last().blanks.places).toHaveLength(4);
+    });
+
+    it('after a save without an answer, once it has one', async () => {
+        const mounted = await openTyped();
+        await saveStart(mounted, 'lost');
+        await comes(mounted, WITH_BANK);
+        expect(has(mounted, 'shop-1.places.3.amount')).toBe(false);
+        await saveStart(mounted, { answer: 'refused', why: 'GCash has a first number already.' });
+        expect(server.sent.at(-1)!.blanks).toEqual(server.sent.at(-2)!.blanks);
+        expect(has(mounted, 'shop-1.places.3.amount')).toBe(true);
+        await look(READY_START);
+    });
+
+    it('and an empty box of a place that goes is no line', async () => {
+        const mounted = await openTyped();
+        await comes(mounted, WITHOUT_BOX);
+        await look(READY_START);
+        expect(last().blanks.places).toEqual([
+            { place: 'drawer', amount: '2,700' },
+            { place: '', amount: '' },
+            { place: 'gcash', amount: '' },
+        ]);
+    });
+
+    it('and a saved place without a number has no box when it is not offered', async () => {
+        const places = [{ place: 'old' } as unknown as Record<string, string>];
+        const mounted = await openShop({ first: first({ ...SAVED_START, blanks: { ...SAVED_START.blanks, places } }) });
+        expect(mounted.text()).not.toContain('Not offered any more');
+    });
 });

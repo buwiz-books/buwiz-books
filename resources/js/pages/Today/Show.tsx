@@ -205,7 +205,12 @@ function EveningOfShop({
     const fix = useCard('day.fix', emptyFix(onDay(shownDay)), of, isEmptyEvening);
     /** The card that the person opened by a press, and over which version of the day. Another version shows itself. */
     const [opened, setOpened] = useState<Opened | null>(null);
-    /** The button "Fix the day" of a cost leads to an address with this mark. */
+    /**
+     * The button "Fix the day" of a cost leads to an address with this mark.
+     *
+     * Decided: the first fix that the page shows uses it up, also one that was kept, because a fix that is saved or left
+     * is over. The price is one more tap for a second fix.
+     */
     const [isFixAsked, setIsFixAsked] = useState(() => url.endsWith('#fix'));
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
     const [undone, setUndone] = useState('');
@@ -376,13 +381,15 @@ function EveningOfShop({
         if (opened?.action !== 'day.fix' || !fixing.isEmpty || isHeldBy(fix)) return;
         if (version !== '' && opened.version !== version) setOpened(null);
     }, [opened, fixing.isEmpty, fix.view.busy, version]);
-    // The address asks once, and not again after a reload. Only a saved day can be fixed.
+    // The address asks once, and not again after a reload.
     useEffect(() => {
         if (isFixAsked) window.history.replaceState(window.history.state, '', url.split('#')[0]);
     }, []);
+    // Only a saved day can be fixed.
+    const isMarkUsed = work.action === 'day.fix' || state === 'open' || state === 'rest';
     useEffect(() => {
-        if (state === 'open' || state === 'rest') setIsFixAsked(false);
-    }, [state]);
+        if (isMarkUsed) setIsFixAsked(false);
+    }, [isMarkUsed]);
     // After each save the page asks about its day, so that the next press is over the version after it.
     for (const { view } of cards) {
         const saved = view.says?.kind === 'saved' ? view.says : null;
@@ -415,7 +422,6 @@ function EveningOfShop({
         if (!fix.act.isUntouched) fix.act.clear(emptyFix(onDay(to)));
     };
     const openFix = (saved: DayShown) => {
-        setIsFixAsked(false);
         setOpened({ action: 'day.fix', day, version: versionOf(saved.receipt_id) });
         fix.act.load(emptyFix(onDay(day), saved));
     };
@@ -500,6 +506,7 @@ function EveningOfShop({
                         shop={shop}
                         people={people}
                         numbers={under.numbers}
+                        drawerId={under.drawer_id ?? null}
                         empty={emptyFix(onDay(day), under)}
                         under={underFix}
                         leave={isHeld ? undefined : { unsaved: unsavedOnCard, go }}

@@ -1577,6 +1577,54 @@ async fn every_row_of_a_saved_day_stays_valid(app: Application) -> laravel::Resu
     Ok(())
 }
 
+/// Each line moves into the drawer that the day names, also after the shop gave it up.
+#[laravel::test]
+async fn a_fix_names_the_drawer_that_its_day_counted(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id, _) = closed(&app).await?;
+    let without_a_drawer = json!({ "shop": shop_id, "drawer": false, "stays_in_drawer": "" });
+    jen.save_shop("shop-key-2", with(shop::shop("The Carinderia"), without_a_drawer))
+        .await;
+    let (drawer, gcash) = (jen.place(DRAWER).await?, jen.place(GCASH).await?);
+    let shown = show(&jen, shop_id, MONDAY).await?;
+    assert_eq!(shown["drawer_id"], json!(drawer));
+    for (position, (list, blank, new)) in [
+        ("paid_out", "from", json!({ "what": "Water", "amount": "40" })),
+        (
+            "money_in_no_sale",
+            "place",
+            json!({ "why": "owner_put", "amount": "40" }),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = accounts(&jen).await?;
+        let in_gcash = of_monday(shop_id, json!({ list: [with(new, json!({ blank: gcash }))] }));
+        let first = jen
+            .done("day.fix", &format!("gcash-key-{position}"), in_gcash, json!({}))
+            .await?;
+        let day = show(&jen, shop_id, MONDAY).await?;
+        let shown_as = if list == "paid_out" { "costs" } else { list };
+        let mut lines = day["numbers"][shown_as].as_array().expect("lines").iter();
+        let line = lines.find(|line| line["place"]["id"] == json!(gcash) && line["amount"] == "40");
+        let line = &line.expect("the new line")["line"];
+        let moved = of_monday(shop_id, json!({ list: [{ "line": line, blank: day["drawer_id"] }] }));
+        let second = jen
+            .done("day.fix", &format!("drawer-key-{position}"), moved, json!({}))
+            .await?;
+        let day = show(&jen, shop_id, MONDAY).await?;
+        let mut lines = day["numbers"][shown_as].as_array().expect("lines").iter();
+        assert!(
+            lines.any(|line| line["place"]["id"] == json!(drawer) && line["amount"] == "40"),
+            "{day}"
+        );
+        undone(&jen, &second).await?;
+        undone(&jen, &first).await?;
+        assert_eq!(accounts(&jen).await?, before, "{list}");
+    }
+    Ok(())
+}
+
 /// Rule B of section 8 for a fix: a day that did not count the drawer lies under a later day that did.
 #[laravel::test]
 async fn a_fix_never_moves_a_drawer_under_a_later_day(app: Application) -> laravel::Result<()> {
@@ -1597,6 +1645,10 @@ async fn a_fix_never_moves_a_drawer_under_a_later_day(app: Application) -> larav
     let with_a_drawer = json!({ "shop": shop_id });
     jen.save_shop("shop-key-3", with(shop::shop("The Carinderia"), with_a_drawer))
         .await;
+    // The day names the drawer that it counted, whatever the shop has now.
+    for (day, drawer) in [("2027-01-14", Some(jen.place(DRAWER).await?)), ("2027-01-15", None)] {
+        assert_eq!(show(&jen, shop_id, day).await?["drawer_id"], json!(drawer), "{day}");
+    }
     let ice_from = async |number: &str| -> laravel::Result<Value> {
         let from = jen.place(number).await?;
         Ok(json!({

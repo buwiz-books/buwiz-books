@@ -6,14 +6,22 @@ import type { Blanks, DayNumbers, DayShown, Line } from '@/types/act';
 const LISTS = ['paid_out', 'wallet_in', 'not_paid', 'old_debts_paid', 'money_in_no_sale'] as const;
 type List = (typeof LISTS)[number];
 const isList = (name: string): name is List => LISTS.some((list) => list === name);
+/** The blanks that are a choice. An empty place is the drawer of the day, when it counted one. */
+const PLACES = ['from', 'place'];
+const CHOICES = [...PLACES, 'why'];
 
 /** A fix that changes nothing yet. `under` is the saved day that its boxes show. */
 export function emptyFix({ shop, day }: { shop: string; day: string }, under?: DayShown): Filling {
     return { blanks: { shop, day }, filledFrom: '', under };
 }
 
-/** The shop as it was on the saved day, with the places and the people of that day also when they are not offered now. */
-export function asOnTheDay(shop: OfferedShop, people: NamedPerson[], numbers: DayNumbers) {
+/**
+ * The shop as it was on the saved day, with the places and the people of that day also when they are not offered now.
+ *
+ * Decided: "The drawer" is the drawer that the day counted, because the door fixes the day with that one. The price is
+ * that a drawer which the shop got later stands there by its name.
+ */
+export function asOnTheDay(shop: OfferedShop, people: NamedPerson[], numbers: DayNumbers, drawerId: string | null) {
     const { costs, wallet_in, not_paid, old_debts_paid, money_in_no_sale } = numbers;
     const lines = [...not_paid, ...old_debts_paid, ...money_in_no_sale];
     const withAll = <One extends { id: string; name: string }>(
@@ -29,12 +37,17 @@ export function asOnTheDay(shop: OfferedShop, people: NamedPerson[], numbers: Da
         return all;
     };
     const places = [...costs, ...wallet_in, ...lines].map(({ place }) => place);
+    // The empty choice "The drawer" is the one of the day.
+    const isPlace = (place?: { id: string | null } | null) => place?.id !== drawerId;
     return {
         shop: {
             ...shop,
             has_drawer: numbers.drawer_now !== null,
             has_box: shop.has_box || (numbers.to_box ?? '0') !== '0',
-            places: withAll(shop.places, places, { takes_money: true, is_wallet: false }),
+            places: withAll(shop.places.filter(isPlace), places.filter(isPlace), {
+                takes_money: true,
+                is_wallet: false,
+            }),
         },
         people: withAll(
             people,
@@ -45,13 +58,14 @@ export function asOnTheDay(shop: OfferedShop, people: NamedPerson[], numbers: Da
 }
 
 /** The saved numbers as the boxes of a closing have them. Everything that stays is an empty box there too. */
-export function savedBoxes(numbers: DayNumbers): Blanks {
+export function savedBoxes(numbers: DayNumbers, drawerId: string | null): Blanks {
     const { drawer_now: drawer, stays_for_tomorrow: stays, i_took: took } = numbers;
+    const placeOf = (place?: { id: string | null } | null) => (place?.id === drawerId ? '' : (place?.id ?? ''));
     const lineOf = ({ line, person, amount, place }: DayNumbers['not_paid'][number]) => ({
         line: line ?? '',
         person: person?.id ?? '',
         amount,
-        place: place?.id ?? '',
+        place: placeOf(place),
     });
     return {
         drawer_now: drawer ?? '',
@@ -63,7 +77,7 @@ export function savedBoxes(numbers: DayNumbers): Blanks {
             what,
             amount,
             person: person?.id ?? '',
-            from: place.id ?? '',
+            from: placeOf(place),
         })),
         wallet_in: numbers.wallet_in.map(({ place, amount }) => ({ place: place.id ?? '', amount })),
         not_paid: numbers.not_paid.map(lineOf),
@@ -78,15 +92,24 @@ export function savedBoxes(numbers: DayNumbers): Blanks {
  *
  * Decided: a saved line that did not change is an empty line of the card, because the door counts it and reads nothing in
  * it, so a sentence about a line finds its place. The price is a few empty lines in the request.
+ *
+ * Decided: a choice shows exactly what is sent. So "The drawer" goes with the ID of the drawer of the day, and an empty
+ * choice without one goes back to the saved one. The price is that a choice can not be emptied.
  */
 export function overSaved({ view, act }: Card, saved: Blanks, drawerId: string | null): Card {
-    const isDrawer = (blank: string, value: string) => ['from', 'place'].includes(blank) && value === drawerId;
+    const asShown = (line: Line = {}): Line =>
+        Object.fromEntries(
+            Object.entries(line).map(([blank, value]) => [
+                blank,
+                PLACES.includes(blank) && value === drawerId ? '' : value,
+            ]),
+        );
     const linesOf = (name: List, blanks: Blanks) => (blanks[name] ?? []) as Line[];
     const shown = { ...saved, ...view.blanks };
     for (const name of LISTS) {
         const [savedLines, changes] = [linesOf(name, saved), linesOf(name, view.blanks)];
         shown[name] = [
-            ...savedLines.map((line, at) => ({ ...line, ...changes.at(at) })),
+            ...savedLines.map((line, at) => ({ ...line, ...asShown(changes.at(at)) })),
             ...changes.slice(savedLines.length),
         ];
     }
@@ -96,7 +119,7 @@ export function overSaved({ view, act }: Card, saved: Blanks, drawerId: string |
             hasBox: (name) => {
                 const [list, at, blank] = name.split('.');
                 const value = blank ? linesOf(list as List, saved).at(Number(at))?.[blank] : saved[name];
-                return act.hasBox(name) || (Boolean(value) && !isDrawer(blank, value as string));
+                return act.hasBox(name) || Boolean(value);
             },
             change: (boxes) =>
                 act.change(
@@ -125,11 +148,11 @@ function changedLines(name: List, saved: Line[], shown: Line[], drawerId: string
         const now = found[at] ?? { ...line, amount: '' };
         const different = Object.entries(now).filter(([blank, value]) => value !== line[blank]);
         const change = Object.fromEntries(
-            // "The drawer" is an empty choice in the boxes, and an empty blank would leave the saved place.
-            different.map(([blank, value]) => [
-                blank,
-                value === '' && ['from', 'place'].includes(blank) ? (drawerId ?? '') : value,
-            ]),
+            different.flatMap(([blank, value]) => {
+                if (value !== '' || !CHOICES.includes(blank)) return [[blank, value]];
+                // An empty blank would leave the saved choice.
+                return PLACES.includes(blank) && drawerId ? [[blank, drawerId]] : [];
+            }),
         );
         if (filledBlanks(change).length === 0) return change;
         return name === 'wallet_in' ? { place: line.place, ...change } : { line: line.line, ...change };
