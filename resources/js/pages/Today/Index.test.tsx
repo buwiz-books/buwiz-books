@@ -1,5 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { server, settle, startServer, stopServer, tap, save, look, type Reply } from '@/components/evening/testEvening';
+import { UndoButton } from '@/components/act/SavedCard';
+import {
+    server,
+    settle,
+    startServer,
+    stopServer,
+    tagsOf,
+    tap,
+    save,
+    look,
+    type Reply,
+} from '@/components/evening/testEvening';
 import { mount } from '@/components/reconciliations/testMount';
 import TodayIndex, {
     type AskedQuestion,
@@ -9,7 +20,7 @@ import TodayIndex, {
     type TodayIndexProps,
 } from './Index';
 
-const page = vi.hoisted(() => ({ locale: 'en' }));
+const page = vi.hoisted(() => ({ locale: 'en', workspace: null as { slug: string } | null }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -20,7 +31,7 @@ vi.mock('@inertiajs/react', () => ({
     router: { reload: () => {}, on: () => () => {} },
     usePage: () => ({
         url: '/today',
-        props: { auth: { user: { id: '1' } }, workspace: null, workspaces: [], locale: page.locale },
+        props: { auth: { user: { id: '1' } }, workspace: page.workspace, workspaces: [], locale: page.locale },
     }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
@@ -97,6 +108,7 @@ async function open(given: TodayIndexProps = ALL) {
 
 beforeEach(() => {
     page.locale = 'en';
+    page.workspace = null;
     startServer();
 });
 afterEach(stopServer);
@@ -181,6 +193,41 @@ describe('what happened', () => {
 
     it('has no button without the right', async () => {
         expect((await open({ ...ALL, happened: [{ ...JEN_CLOSED, may_undo: false }] })).text()).not.toContain('Undo');
+    });
+});
+
+describe('the button "Fix the day" opens the day in the business of the receipt', () => {
+    const fix_day = { shop: 'shop-1', day: '2027-01-18' };
+    const REFUSED = {
+        answer: 'refused',
+        why: 'This cost is counted in a saved day. Fix the day to change it.',
+        fix_day,
+    };
+    const hrefs = (mounted: ReturnType<typeof mount>) => tagsOf(mounted).flatMap(({ href }) => (href ? [href] : []));
+    const dayOf = (slug: string) => `/w/${slug}/today?shop=shop-1&day=2027-01-18#fix`;
+
+    it('on the page of all businesses', async () => {
+        const mounted = await open({ ...ALL, happened: [{ ...JEN_CLOSED, action: 'cost.save', what: 'Ice' }] });
+        await tap(mounted, 'Undo', READY);
+        await tap(mounted, 'Undo', REFUSED);
+        expect(mounted.text()).toContain('Fix the day to change it.');
+        expect(hrefs(mounted)).toContain(dayOf('carinderia'));
+        expect(hrefs(mounted)).not.toContainEqual(expect.stringContaining('/w//'));
+    });
+
+    it.each<[string, string | undefined, string | undefined, string[]]>([
+        ['of one business, with its receipt', 'carinderia', undefined, [dayOf('carinderia')]],
+        ['of one business, with the receipt of another one', 'carwash', 'carinderia', [dayOf('carinderia')]],
+        ['without a business, with a receipt of one', undefined, 'carinderia', [dayOf('carinderia')]],
+        ['without a business, with a receipt that names none', undefined, undefined, []],
+    ])('on a page %s', async (_name, slug, business, links) => {
+        page.workspace = slug ? { slug } : null;
+        server.replies.push(READY);
+        const mounted = mount(<UndoButton receiptId="receipt-1" business={business} onUndone={() => {}} />, () => {});
+        await settle(mounted);
+        await tap(mounted, 'Undo', REFUSED);
+        expect(mounted.text()).toContain('Fix the day to change it.');
+        expect(hrefs(mounted)).toEqual(links);
     });
 });
 

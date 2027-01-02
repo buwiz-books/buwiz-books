@@ -815,6 +815,7 @@ async fn show_as(workspace_id: Uuid, shop_id: Uuid, day: Date, row: Option<ShopD
         shown["state"] = json!("saved");
         shown["saved_at"] = json!(saved.row.saved_at);
         shown["receipt_id"] = json!(saved.receipt.id);
+        shown["drawer_id"] = json!(saved.shop.drawer_place_id);
     } else {
         let is_open_day = shop
             .open_days

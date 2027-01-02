@@ -4,6 +4,7 @@ import { BOX, EDGE } from '@/components/act/Blank';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
 import type { Question, Says } from '@/types/act';
+import { workspacePath, type SharedProps } from '@/types/books';
 
 export const BIG_BUTTON =
     'flex min-h-14 w-full items-center justify-center rounded-xl bg-[var(--color-app-action-primary)] px-4 text-lg font-bold text-white hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] aria-disabled:opacity-60';
@@ -141,12 +142,19 @@ function Line({ words }: { words: string }) {
     );
 }
 
-/** One line about the last answer. The blanks and the questions speak for themselves. */
+/**
+ * One line about the last answer. The blanks and the questions speak for themselves.
+ *
+ * Decided: the link to a day names the business of the receipt, because a page can show receipts of more than one. The
+ * price is that there is no link where no business is known.
+ */
 export function Note({
     says,
     isLocked = false,
     isKept = false,
     isUndo = false,
+    business,
+    whenChanged,
 }: {
     says: Says | null;
     isLocked?: boolean;
@@ -154,9 +162,14 @@ export function Note({
     isKept?: boolean;
     /** An Undo has no numbers of its own. */
     isUndo?: boolean;
+    /** The business of the receipt, when the page does not say it. */
+    business?: string;
+    /** What was changed by somebody else, when it is not the shop. */
+    whenChanged?: string;
 }) {
     const { t, said } = useTexts();
-    const { url } = usePage();
+    const { url, props } = usePage<SharedProps>();
+    const slug = business ?? props.workspace?.slug;
     const words = () => {
         switch (says?.kind) {
             case undefined:
@@ -170,7 +183,7 @@ export function Note({
             case 'refused':
                 return said(says.why);
             case 'changed':
-                return t('This shop was changed. Load it again.');
+                return whenChanged ?? t('This shop was changed. Load it again.');
             case 'no_answer':
                 if (isUndo) return t('No answer yet. Press Undo again.');
                 if (isLocked) return t('No answer yet. Save again.');
@@ -187,6 +200,14 @@ export function Note({
     return (
         <div role="status">
             {line && <Line words={line} />}
+            {says?.kind === 'refused' && says.fixDay && slug && (
+                <Link
+                    href={`${workspacePath(slug, '/today')}?${new URLSearchParams({ ...says.fixDay }).toString()}#fix`}
+                    className={`${QUIET_BUTTON} mt-3`}
+                >
+                    {t('Fix the day')}
+                </Link>
+            )}
             {says?.kind === 'signed_out' && (
                 <Link href={url} className={`${QUIET_BUTTON} mt-3`}>
                     {t('Sign in')}

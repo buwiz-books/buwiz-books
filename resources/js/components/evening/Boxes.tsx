@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import {
+    type Card,
     BOX,
     EDGE,
     EDGE_WRONG,
@@ -10,9 +11,10 @@ import {
     Options,
     TextBlank,
     Why,
+    idOf,
     whyOfLines,
 } from '@/components/act/Blank';
-import { filledBlanks, type Card, type Filling } from '@/lib/act';
+import { filledBlanks, type Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { nameKey } from '@/lib/nameKey';
 import { useTexts } from '@/lib/texts';
@@ -61,8 +63,11 @@ export const NEW_LINE = {
     not_paid: { person: '', amount: '' },
     old_debts_paid: { person: '', amount: '', place: '' },
     money_in_no_sale: { why: '', amount: '', person: '', place: '' },
+    owed_to_us: { person: '', amount: '' },
+    we_owe: { person: '', what: '', amount: '' },
+    deposits: { person: '', amount: '' },
 } satisfies Record<string, Line>;
-type List = keyof typeof NEW_LINE;
+export type List = keyof typeof NEW_LINE;
 
 /**
  * Which fields of a line the door asks for, by the table "What a line needs" in section 9 of
@@ -76,7 +81,11 @@ export function isRequired(list: List, blank: string, line: Line, hasDrawer: boo
         case 'wallet_in':
             return blank === 'place';
         case 'not_paid':
+        case 'owed_to_us':
+        case 'deposits':
             return blank === 'person';
+        case 'we_owe':
+            return blank === 'person' || blank === 'what';
         case 'old_debts_paid':
             return blank === 'person' || (blank === 'place' && !hasDrawer);
         case 'money_in_no_sale':
@@ -112,23 +121,28 @@ export function emptyEvening(
     };
 }
 
-const moneyPlaces = ({ places, drawer_id: drawerId }: OfferedShop) =>
+export const moneyPlaces = ({ places, drawer_id: drawerId }: OfferedShop) =>
     places.filter((place) => place.takes_money || place.id === drawerId);
 
 /**
- * Whether nothing is on a card of the evening: no box and no line of a closing holds anything, and "We were closed" has
- * only the choice that it begins with.
+ * Whether nothing is on a card of the evening: no box and no line of a closing holds anything, a fix changes nothing, and
+ * "We were closed" has only the choice that it begins with.
  *
  * Decided: both cards ask only this, and never whether somebody pressed on them, because a press leaves nothing that the
  * person would miss. The price is that "We were closed" for only this day is pressed again after a reload.
  */
 export function isEmptyEvening(blanks: Blanks): boolean {
     return filledBlanks(blanks).every(
-        (name) => name === 'shop' || name === 'day' || (name === 'how_often' && blanks.how_often === 'once'),
+        (name) =>
+            name === 'shop' ||
+            name === 'day' ||
+            (name === 'how_often' && blanks.how_often === 'once') ||
+            // The answer about a sale that is not there.
+            (name === 'is_inside' && !blanks.sale_after),
     );
 }
 
-const ADD =
+export const ADD =
     'inline-flex min-h-11 items-center gap-1 rounded-xl border border-dashed border-slate-400 px-3 text-sm font-medium text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-app-action-primary)] disabled:opacity-60 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800';
 
 /**
@@ -140,7 +154,18 @@ const ADD =
  * Decided: the box for what stays is empty and has no number filled in, because that number is often what the drawer began
  * with, and the person counts first. The price is that Jen types it each evening.
  */
-export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; people: NamedPerson[] }) {
+export function Boxes({
+    card,
+    shop,
+    people,
+    saved = {},
+}: {
+    card: Card;
+    shop: OfferedShop;
+    people: NamedPerson[];
+    /** The numbers that stand while their box is empty: the saved ones, under a fix. */
+    saved?: Blanks;
+}) {
     const { t } = useTexts();
     const { blanks, busy } = card.view;
     const [hasTotal, setHasTotal] = useState(false);
@@ -181,38 +206,60 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
         added.current = `${list}.${lines(list).length}`;
         card.act.change({ [list]: [...lines(list), NEW_LINE[list]] });
     };
-    const list = { card, people, added, hasDrawer: shop.has_drawer, onAdd: add };
+    const list = { card, people, added, hasDrawer: shop.has_drawer, saved, onAdd: add };
+    const placeholderOf = (name: string) => saved[name] as string | undefined;
     const words = { what: t('What for?'), person: t('Who?') };
 
     return (
         <>
-            <datalist id="people">
-                {people.map(({ id, name }) => (
-                    <option key={id} value={name} />
-                ))}
-            </datalist>
+            <People id={idOf(card, 'people')} people={people} />
             {card.act.hasBox('drawer_start') && (
                 <TextBlank card={card} name="drawer_start" label={t('In the drawer this morning')} kind="money" />
             )}
             {(shop.has_drawer || card.act.hasBox('drawer_now')) && (
-                <TextBlank card={card} name="drawer_now" label={t('In the drawer now')} kind="money" isBig />
+                <TextBlank
+                    card={card}
+                    name="drawer_now"
+                    label={t('In the drawer now')}
+                    kind="money"
+                    isBig
+                    placeholder={placeholderOf('drawer_now')}
+                />
             )}
             <div>
                 <div className="grid grid-cols-2 items-end gap-3 has-[[role=alert]]:items-start">
                     {wallets.map((place) => (
-                        <WalletBox key={place.id} card={card} place={place} />
+                        <WalletBox key={place.id} card={card} place={place} saved={(saved.wallet_in ?? []) as Line[]} />
                     ))}
                     {(shop.has_drawer || card.act.hasBox('i_took')) && (
-                        <TextBlank card={card} name="i_took" label={t('I took')} kind="money" />
+                        <TextBlank
+                            card={card}
+                            name="i_took"
+                            label={t('I took')}
+                            kind="money"
+                            placeholder={placeholderOf('i_took')}
+                        />
                     )}
                     {((shop.has_drawer && shop.has_box) || card.act.hasBox('stays_for_tomorrow')) && (
-                        <TextBlank card={card} name="stays_for_tomorrow" label={t('Stays for tomorrow')} kind="money" />
+                        <TextBlank
+                            card={card}
+                            name="stays_for_tomorrow"
+                            label={t('Stays for tomorrow')}
+                            kind="money"
+                            placeholder={placeholderOf('stays_for_tomorrow')}
+                        />
                     )}
                     {(hasTotal || card.act.hasBox('said_total')) && (
-                        <TextBlank card={card} name="said_total" label={t('Total by the register')} kind="money" />
+                        <TextBlank
+                            card={card}
+                            name="said_total"
+                            label={t('Total by the register')}
+                            kind="money"
+                            placeholder={placeholderOf('said_total')}
+                        />
                     )}
                 </div>
-                {!isPaidElsewhere && <Why id="wallet_in" why={whyOfLines(card, 'wallet_in').whole} />}
+                {!isPaidElsewhere && <Why id={idOf(card, 'wallet_in')} why={whyOfLines(card, 'wallet_in').whole} />}
             </div>
             {lines('paid_out').length > 0 && (
                 <LinesBlank
@@ -292,6 +339,17 @@ export function Boxes({ card, shop, people }: { card: Card; shop: OfferedShop; p
     );
 }
 
+/** The names that a field for a person offers. */
+export function People({ id, people }: { id: string; people: NamedPerson[] }) {
+    return (
+        <datalist id={id}>
+            {people.map(({ id, name }) => (
+                <option key={id} value={name} />
+            ))}
+        </datalist>
+    );
+}
+
 const isId = (value: string, people: NamedPerson[]) => people.some(({ id }) => id === value);
 const LOOKS_LIKE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -320,7 +378,7 @@ export function useFullNames() {
 }
 
 /** The number of one wallet. It is a line of `wallet_in` only while it holds something. */
-function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
+function WalletBox({ card, place, saved }: { card: Card; place: OfferedPlace; saved: Line[] }) {
     const { blanks, busy } = card.view;
     const lines = blanks.wallet_in as Line[];
     const position = lines.findIndex((line) => line.place === place.id);
@@ -334,23 +392,25 @@ function WalletBox({ card, place }: { card: Card; place: OfferedPlace }) {
     // The box is its line, whatever the door says of that line.
     const why = line && at(position);
     const isWrong = Boolean(why ?? whole);
+    const id = idOf(card, `wallet-${place.id}`);
     return (
         <div>
-            <label htmlFor={`wallet-${place.id}`} className={`${LABEL} wrap-anywhere`}>
+            <label htmlFor={id} className={`${LABEL} wrap-anywhere`}>
                 {place.name}
             </label>
             <input
-                id={`wallet-${place.id}`}
+                id={id}
                 inputMode="decimal"
                 autoComplete="off"
+                placeholder={saved.find((line) => line.place === place.id)?.amount}
                 value={line?.amount ?? ''}
                 readOnly={busy}
                 onChange={(event) => change(event.target.value)}
                 aria-invalid={isWrong}
-                aria-describedby={why ? `wallet-${place.id}-why` : undefined}
+                aria-describedby={why ? `${id}-why` : undefined}
                 className={`${BOX} ${isWrong ? EDGE_WRONG : EDGE} text-base`}
             />
-            <Why id={`wallet-${place.id}`} why={why} />
+            <Why id={id} why={why} />
         </div>
     );
 }
@@ -373,6 +433,7 @@ interface LinesProps {
     more?: Blank[];
     hasDrawer: boolean;
     added: { current: string };
+    saved: Blanks;
     isHidden?: (line: Line) => boolean;
     onAdd: (list: List) => void;
 }
@@ -383,11 +444,24 @@ interface LinesProps {
  * Decided: a line that is empty again is no line for the door, so there is no button to take one out. The price is an
  * empty line on the card.
  */
-function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, added, isHidden, onAdd }: LinesProps) {
+export function LinesBlank({
+    card,
+    people,
+    name,
+    label,
+    first,
+    more = [],
+    hasDrawer,
+    added,
+    saved,
+    isHidden,
+    onAdd,
+}: LinesProps) {
     const { t } = useTexts();
     const [isWide, setIsWide] = useState(false);
     const lines = card.view.blanks[name] as Line[];
     const { whole, at } = whyOfLines(card, name);
+    const savedLines = (saved[name] ?? []) as Line[];
     const isShown = (line: Line, position: number, { blank }: Blank) =>
         isWide || isRequired(name, blank, line, hasDrawer) || card.act.hasBox(`${name}.${position}.${blank}`);
     const change = (position: number, blank: string, value: string) =>
@@ -395,14 +469,17 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
             [name]: lines.map((line, at) => (at === position ? { ...line, [blank]: value } : line)),
         });
     const cell = (line: Line, position: number, blank: Blank) => {
-        const id = `${name}.${position}.${blank.blank}`;
         return (
             <Cell
                 key={blank.blank}
-                id={id}
+                id={idOf(card, `${name}.${position}.${blank.blank}`)}
+                peopleId={idOf(card, 'people')}
                 blank={blank}
                 people={people}
                 value={line[blank.blank] ?? ''}
+                standing={savedLines.at(position)?.[blank.blank]}
+                // A saved number belongs to its place, and another place has a line of its own.
+                isFixed={name === 'wallet_in' && blank === first && position < savedLines.length}
                 isReadOnly={card.view.busy}
                 why={at(position, blank.blank)}
                 isWrong={whole !== undefined}
@@ -417,7 +494,7 @@ function LinesBlank({ card, people, name, label, first, more = [], hasDrawer, ad
         );
     };
     return (
-        <Group name={name} label={label} why={whole}>
+        <Group id={idOf(card, name)} label={label} why={whole}>
             <ul className="w-full space-y-2">
                 {lines.map((line, position) => {
                     if (isHidden?.(line)) return null;
@@ -467,9 +544,14 @@ function Cell({ why, isWrong, ...field }: Omit<FieldProps, 'look'> & { why?: str
 
 interface FieldProps {
     id: string;
+    /** The list of names on its card. */
+    peopleId: string;
     blank: Blank;
     people: NamedPerson[];
     value: string;
+    /** What counts while the field is empty. */
+    standing?: string;
+    isFixed: boolean;
     /** What an empty choice says. */
     none: string;
     isReadOnly: boolean;
@@ -479,7 +561,21 @@ interface FieldProps {
     onChange: (value: string) => void;
 }
 
-function Field({ id, blank, people, value, none, isReadOnly, look, whyId, focusWhenAdded, onChange }: FieldProps) {
+function Field({
+    id,
+    peopleId,
+    blank,
+    people,
+    value,
+    standing = '',
+    isFixed,
+    none,
+    isReadOnly,
+    look,
+    whyId,
+    focusWhenAdded,
+    onChange,
+}: FieldProps) {
     const { t } = useTexts();
     const nameFully = useFullNames();
     if (blank.options) {
@@ -490,6 +586,7 @@ function Field({ id, blank, people, value, none, isReadOnly, look, whyId, focusW
                 aria-label={blank.label}
                 aria-invalid={Boolean(whyId)}
                 aria-describedby={whyId}
+                disabled={isFixed}
                 value={value}
                 onChange={(event) => onChange(event.target.value)}
                 className={look}
@@ -508,9 +605,9 @@ function Field({ id, blank, people, value, none, isReadOnly, look, whyId, focusW
             aria-label={blank.label}
             aria-invalid={Boolean(whyId)}
             aria-describedby={[isGone && `${id}-gone`, whyId].filter(Boolean).join(' ') || undefined}
-            placeholder={isGone ? undefined : blank.label}
+            placeholder={isGone ? undefined : (isPerson ? nameOf(standing, people) : standing) || blank.label}
             inputMode={isMoney ? 'decimal' : undefined}
-            list={isPerson ? 'people' : undefined}
+            list={isPerson ? peopleId : undefined}
             autoComplete="off"
             value={isPerson ? nameOf(value, people) : value}
             readOnly={isReadOnly}

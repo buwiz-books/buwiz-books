@@ -3,6 +3,7 @@ import { mount } from '@/components/reconciliations/testMount';
 import { MyPhones, type MyPhone } from '@/components/MyPhones';
 import { isListed, markOf } from '@/lib/knock';
 import { KnockChoice } from './KnockChoice';
+import { brokenIds } from './testEvening';
 
 const page = vi.hoisted(() => ({ locale: 'en', reloads: 0 }));
 
@@ -86,6 +87,7 @@ async function settle(mounted: Mounted) {
         mounted.text();
         await new Promise((next) => setTimeout(next, 0));
     }
+    expect(brokenIds(mounted)).toEqual([]);
     return mounted;
 }
 const choice = (props: Partial<Parameters<typeof KnockChoice>[0]> = {}) =>

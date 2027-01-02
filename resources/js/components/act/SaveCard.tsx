@@ -38,6 +38,7 @@ export function SaveCard({
     onLoadAgain = async () => 'loaded',
     drawShown = (shown) => <ShownLines shown={shown} />,
     isRefused = false,
+    whenChanged,
     children,
 }: {
     card: Card;
@@ -49,6 +50,8 @@ export function SaveCard({
     drawShown?: (shown: Shown) => ReactNode;
     /** The page knows that the door refuses this card now. So it has no Save, and no sentence that asks for a press. */
     isRefused?: boolean;
+    /** The sentence when somebody else changed what the card is about, when it is not the shop. */
+    whenChanged?: string;
     children: ReactNode;
 }) {
     const { view, act } = card;
@@ -89,7 +92,7 @@ export function SaveCard({
             {failure ? (
                 <NotLoaded failure={failure} isKept={act.isKept} />
             ) : isRefused ? null : (
-                <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} />
+                <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} whenChanged={whenChanged} />
             )}
             {isRefused ? null : view.says?.kind === 'question' ? (
                 <QuestionCard

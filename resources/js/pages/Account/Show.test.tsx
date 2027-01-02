@@ -24,6 +24,11 @@ it('has the part for knocks only when this server knocks, or a phone is on the l
         renderToStaticMarkup(<Show phones={phones} pushKey={pushKey} />);
     expect(show([], null)).not.toContain('My phones');
     expect(show([], 'key')).toContain('My phones');
+    // An ID stands once on the page, with two phones too.
+    const page = show([phone, { ...phone, id: 'phone-2', mark: 'b' }], 'key');
+    const ids = [...page.matchAll(/ id="([^"]*)"/g)].map(([, id]) => id);
+    expect(ids).toContain('phones');
+    expect(new Set(ids).size).toBe(ids.length);
     // Push was turned off, and the phone can still be removed.
     expect(show([phone], null)).toContain('Remove: Android');
 });

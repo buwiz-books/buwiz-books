@@ -1056,5 +1056,8 @@ async fn the_page_offers_the_knock_to_who_closes(app: Application) -> laravel::R
     name_closer(shop_id, Some(keeper.id as i64)).await?;
     assert_eq!(offer(&jen.owner).await, Value::Null);
     assert_eq!(offer(&keeper).await["marks"], json!([]));
+    // The page holds only what the person may use, and a viewer is never asked.
+    set_role(jen.id, keeper.id as i64, "viewer").await?;
+    assert_eq!(offer(&keeper).await, Value::Null);
     Ok(())
 }
