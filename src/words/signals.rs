@@ -25,13 +25,17 @@ pub(super) fn leaves_the_number(key: &str, typed: &str) -> bool {
     const LINKS: [&str; 12] = [
         "sa", "galing", "from", "for", "by", "via", "si", "sina", "ni", "nina", "kay", "kina",
     ];
-    LINKS.contains(&key)
-        || common_place(key).is_some()
-        || is_counted(key)
-        || has_a_second_meaning(key)
-        || is_any_month(key)
-        || matches!(key, "am" | "pm" | "o'clock")
-        || is_a_signal(key, typed)
+    LINKS.contains(&key) || common_place(key).is_some() || is_any_month(key) || has_its_own_meaning(key, typed)
+}
+
+/// A word that says something about a number beside it: a signal, a thing that is counted or a mark of a time.
+pub(super) fn has_its_own_meaning(key: &str, typed: &str) -> bool {
+    is_counted(key) || has_a_second_meaning(key) || matches!(key, "am" | "pm" | "o'clock") || is_a_signal(key, typed)
+}
+
+/// A small word that can stand between a number and its scale, as in "4 na raan" and "2 and a half thousand".
+pub(super) fn joins_a_scale(key: &str) -> bool {
+    is_filler(key) || matches!(key, "at" | "and" | "y" | "a" | "an")
 }
 
 /// Small words that say nothing about the number before them.
@@ -575,7 +579,7 @@ pub(super) fn is_order(key: &str) -> bool {
 pub(super) fn is_short_form(key: &str) -> bool {
     matches!(
         key,
-        "mr" | "mrs" | "ms" | "dr" | "gng" | "g" | "bb" | "st" | "sta" | "sto" | "no" | "blk" | "brgy"
+        "mr" | "mrs" | "ms" | "dr" | "gng" | "g" | "bb" | "st" | "sta" | "sto" | "no" | "blk" | "brgy" | "ma"
     )
 }
 

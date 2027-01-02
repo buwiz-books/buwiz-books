@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::forms::{DatePart, Item, Known, Says, matching_a_count, matching_a_date};
 use super::signals::{
     Each, after_tig, changes_the_number, each_sign, each_word, is_a_signal, is_arrow, is_filler, is_harmless,
-    is_other_money, is_other_money_code, is_other_money_sign, is_short_form, leaves_the_number,
+    is_other_money, is_other_money_code, is_other_money_sign, is_short_form, joins_a_scale, leaves_the_number,
 };
 use super::slip::Lists;
 use super::{
@@ -1018,7 +1018,7 @@ fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
         let before = before.filter(|at| tokens[*at].sort != Sort::Mark('.'));
         let before = before.map(|at| tokens[at].said());
         let is_whole = position < end_of_a_listed_name;
-        let is_a_name = can_be_one && known.is_a_name_here(before, &token.key, is_whole);
+        let is_a_name = can_be_one && known.is_a_name_here(before, (&token.key, &token.typed), is_whole);
         tokens[position].is_in_a_name = is_whole && tokens[position].is_number();
         if is_a_name {
             tokens[position].name = Some(std::mem::take(&mut tokens[position].key));
@@ -1160,8 +1160,8 @@ fn end_of_number(tokens: &[Token], ends: &[End], start: usize) -> usize {
     end
 }
 
-/// "Alas 8 500", "Enero 8 500" and "table 5 500": the word before says what the first number is, so the second one
-/// stands alone.
+/// "Alas 8 500", "alas otso 500", "Enero 8 500" and "table 5 500": the word before says what the first number is, so the
+/// second one stands alone.
 fn is_named_by_the_word_before(tokens: &[Token], start: usize) -> bool {
     let is_small = bare(&tokens[start].key).is_some_and(|number| number < 100);
     // "Table 5 Php 500": the mark belongs to the number after it, and in "table 50 pesos 300" to the one before it.
@@ -1169,7 +1169,17 @@ fn is_named_by_the_word_before(tokens: &[Token], start: usize) -> bool {
         tokens.get(start + 1).is_some_and(|next| next.is_money_mark) && owner(tokens, start + 1) == Some(Side::After);
     let next = tokens.get(start + 1 + usize::from(has_a_mark));
     let has_digits_after = next.is_some_and(|next| next.sort == Sort::Digits);
-    is_small && has_digits_after && (is_a_label(tokens, start) || is_after_the_word_of_a_day(tokens, start))
+    let is_named = is_small && (is_a_label(tokens, start) || is_after_the_word_of_a_day(tokens, start));
+    has_digits_after && (is_named || is_an_hour_in_words(tokens, start))
+}
+
+fn is_an_hour_in_words(tokens: &[Token], start: usize) -> bool {
+    let hour = tokens[start].parts.as_deref();
+    let is_hour = matches!(hour, Some([word]) if matches!(word.part, Part::Unit(_) | Part::Teen(10..=12)));
+    is_hour
+        && start
+            .checked_sub(1)
+            .is_some_and(|before| tokens[before].is_word(|word| word == "alas"))
 }
 
 fn is_after_the_word_of_a_day(tokens: &[Token], start: usize) -> bool {
@@ -1258,15 +1268,31 @@ fn is_money_without_a_number(tokens: &[Token], position: usize) -> bool {
     tokens[position].is_money_mark && owner(tokens, position).is_none()
 }
 
+/// How many tokens from `end` on are the small words before a scale or "half", with that word.
+///
+/// Decided: such a word never stands loose after a number, because "4 na raan" is not 4. The price is a question for
+/// "Yelo 90 at kalahating kilo".
+fn length_up_to_a_scale(tokens: &[Token], ends: &[End], end: usize) -> Option<usize> {
+    let can_join = |at: &usize| {
+        ends[*at] == End::No
+            && (tokens[*at].is_word(joins_a_scale) || tokens[*at].is_money_mark || tokens[*at].sort == Sort::Mark('&'))
+    };
+    let scale = (end..tokens.len()).find(|at| !can_join(at))?;
+    (tokens[scale].is_scale() && is_part(tokens, ends, scale)).then_some(scale + 1 - end)
+}
+
 /// How many tokens from `end` on still belong to the number before them.
 fn length_of_next_part(tokens: &[Token], ends: &[End], end: usize) -> Option<usize> {
     let next = tokens.get(end)?;
     let before = &tokens[end - 1];
+    let is_whole = before.ends_with_a_money_word() || before.is_no_money();
     if is_part(tokens, ends, end) {
         let has_its_own_sign = next.sort == Sort::Digits && next.key.starts_with('p');
-        let is_apart =
-            has_its_own_sign || before.ends_with_a_money_word() || before.is_no_money() || next.is_no_money();
+        let is_apart = has_its_own_sign || is_whole || next.is_no_money();
         return (!is_apart).then_some(1);
+    }
+    if let Some(length) = length_up_to_a_scale(tokens, ends, end).filter(|_| !is_whole) {
+        return Some(length);
     }
     let after = tokens.get(end + 1)?;
     if next.sort == Sort::Mark(',') && ends[end] == End::No {
@@ -1286,7 +1312,6 @@ fn length_of_next_part(tokens: &[Token], ends: &[End], end: usize) -> Option<usi
     }
     let goes_on = match next.key.as_str() {
         "at" | "and" | "y" => is_part(tokens, ends, end + 1),
-        "na" => after.is_scale() && is_part(tokens, ends, end + 1),
         _ => false,
     };
     if goes_on {
@@ -1430,14 +1455,14 @@ impl Run<'_> {
             Reading::Weak(_) => false,
             Reading::Choose(_) | Reading::Apart { .. } | Reading::Ask(_) | Reading::NotMoney(_) => return false,
         };
+        if self.is_before_a_loose_scale(ends) {
+            return true;
+        }
         let mut after = (self.end..self.tokens.len())
             .take_while(|at| ends[*at] == End::No)
             .map(|at| &self.tokens[at])
             .skip_while(|token| token.is_word(is_harmless));
         let Some(next) = after.next() else { return false };
-        if self.token_after(1).is_some_and(|next| next.is_word(is_nearly_a_scale)) {
-            return true;
-        }
         // "3 box" can count boxes, also when "box at home" is a place of the list.
         if is_one && next.name.as_deref().is_some_and(is_counted) {
             return true;
@@ -1451,6 +1476,19 @@ impl Run<'_> {
             .last()
             .is_some_and(|last| last.is_word(|word| word.ends_with("ng")));
         has_a_linker || !after.any(Token::is_number)
+    }
+
+    /// "Kaha 3 tawsan", "4 na libu" and "isang buong daan", over small words and words with a linker.
+    fn is_before_a_loose_scale(&self, ends: &[End]) -> bool {
+        let is_between = |token: &&Token| {
+            let can_join = |word: &str| joins_a_scale(word) || word.ends_with("ng");
+            token.is_money_mark || token.sort == Sort::Mark('&') || (!token.is_number() && token.is_word(can_join))
+        };
+        let scale = (self.end..self.tokens.len())
+            .take_while(|at| ends[*at] == End::No)
+            .map(|at| &self.tokens[at])
+            .find(|token| token.is_word(is_nearly_a_scale) || !is_between(token));
+        scale.is_some_and(|scale| scale.is_word(is_nearly_a_scale) || (scale.is_scale() && scale.key != "grand"))
     }
 
     /// "Limang daan at dalawang", where the last part can also count what comes next.
@@ -1500,6 +1538,10 @@ impl Run<'_> {
                 (read_times(&count.key, &each.key), false)
             }
             [number, scale] if number.sort == Sort::Digits && scale.sort == Sort::Word => {
+                (read_scaled(number, scale), false)
+            }
+            // "4 na raan".
+            [number, na, scale] if number.sort == Sort::Digits && na.key == "na" && scale.sort == Sort::Word => {
                 (read_scaled(number, scale), false)
             }
             [first, second] if first.sort == Sort::Digits && second.sort == Sort::Digits => {

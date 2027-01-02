@@ -226,14 +226,12 @@ fn number_word(key: &str) -> Option<NumberWord> {
         let line = list.iter().find(|(_, words)| words.contains(&key));
         line.map(|(part, _)| *part)
     };
-    // The linker: "limang", "libong", "limandaang".
+    // The linker: "limang", "libong", "limandaang" and "kinseng".
     let without_linker = [Some(key), key.strip_suffix("ng"), key.strip_suffix('g')];
-    let tagalog = without_linker
-        .into_iter()
-        .flatten()
-        .find_map(|key| in_list(TAGALOG, key));
+    let find_in = |list: NumberList| without_linker.iter().flatten().find_map(|key| in_list(list, key));
+    let tagalog = find_in(TAGALOG);
     let part = tagalog
-        .or_else(|| in_list(SPANISH_STYLE_AND_ENGLISH, key))
+        .or_else(|| find_in(SPANISH_STYLE_AND_ENGLISH))
         .or_else(|| signals::is_plural_of_a_number(key).then_some(Part::Loose))?;
     Some(NumberWord {
         part,
@@ -317,11 +315,23 @@ fn is_near(key: &str, word: &str) -> bool {
     has_two_letters_swapped(key, word) || differ_by_at_most(key, word, most)
 }
 
-/// A word that is nearly a scale, such as "tousand", "hunderd" and "libu". It is only asked about right after a number.
+/// A word that is nearly a scale, such as "tousand", "hunderd" and "libu". It is only asked about after a number.
 fn is_nearly_a_scale(key: &str) -> bool {
-    const SCALES: [&str; 6] = ["libo", "daan", "raan", "mil", "thousand", "hundred"];
-    let is_it = |scale: &&str| differ_by_at_most(key, scale, if scale.len() < 6 { 1 } else { 2 });
-    number_words(key).is_none() && SCALES.iter().any(is_it)
+    /// Each with how many of its letters can differ.
+    const SCALES: [(&str, usize); 11] = [
+        ("libo", 1),
+        ("daan", 1),
+        ("raan", 1),
+        ("mil", 1),
+        ("thou", 1),
+        ("tawsan", 1),
+        ("tausan", 1),
+        ("milyon", 1),
+        ("million", 1),
+        ("thousand", 2),
+        ("hundred", 2),
+    ];
+    number_words(key).is_none() && SCALES.iter().any(|(scale, most)| differ_by_at_most(key, scale, *most))
 }
 
 fn differ_by_at_most(key: &str, word: &str, most: usize) -> bool {
@@ -600,6 +610,37 @@ mod tests {
             let count = &readings(&text)[0];
             let is_sure = *count == Reading::NotMoney(NotMoney::Count);
             assert!(is_sure || (is_asked(count) && has_a_second_meaning(spelling)), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_number_word_with_its_linker_is_a_number() {
+        for word in listed_number_words() {
+            let linker = if word.ends_with(['a', 'e', 'i', 'o', 'u']) {
+                "ng"
+            } else if word.ends_with('n') {
+                "g"
+            } else {
+                continue;
+            };
+            let linked = format!("{word}{linker}");
+            // "Daang" alone is a road.
+            let is_a_road = matches!(word, "daan" | "raan");
+            for (before, after) in [
+                ("", " piso"),
+                ("yelo 90, ", " pamasahe"),
+                ("yelo ", ""),
+                ("", " washer"),
+            ] {
+                if is_a_road && after != " piso" {
+                    continue;
+                }
+                let text = format!("{before}{linked}{after}");
+                let cut = read(&text);
+                assert!(cut.numbers().any(|number| number.shown() == linked), "{text}");
+            }
+            let (plain, linked) = (format!("{word} piso"), format!("{linked} piso"));
+            assert_eq!(readings(&plain), readings(&linked), "{linked}");
         }
     }
 

@@ -957,7 +957,8 @@ fn a_title_can_be_left_out_when_one_person_fits() {
         (&["Aling Nene", "Ate Nene"], "Nene paid 150.", false),
         (&["Aling Nene", "Ate Nene"], "Ate Nene paid 150.", true),
         (&["Aling Nene"], "Aling paid 150.", false),
-        (&["Won Santos"], "Won 150.", true),
+        (&["Won Santos"], "Won Santos 150.", true),
+        (&["Won Santos"], "Won 150.", false),
         (&["Tess"], "Won 150.", false),
         (&["August Reyes"], "August 20.", true),
     ] {

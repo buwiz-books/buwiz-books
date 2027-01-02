@@ -51,7 +51,7 @@ fn is_a_list_number(pieces: &[&PieceKind], at: usize) -> bool {
 /// The point after "Mr." ends no clause.
 fn is_after_a_short_form(pieces: &[&PieceKind], at: usize) -> bool {
     let short = [
-        "mr", "mrs", "ms", "dr", "gng", "g", "bb", "st", "sta", "sto", "no", "blk", "brgy",
+        "mr", "mrs", "ms", "dr", "gng", "g", "bb", "st", "sta", "sto", "no", "blk", "brgy", "ma",
     ];
     let before = at.checked_sub(1).map(|before| pieces[before]);
     matches!(pieces[at], PieceKind::Mark('.'))
@@ -95,7 +95,7 @@ pub fn assert_counts_hide_nothing(cut: &Cut) {
         }
         let named_amount = matches!(clause, [first, PieceKind::Word(next), ..] if is_plain(first)
             && !is_no_amount(first) && !is_counted(clause.get(1))
-            && !["each", "apiece", "ea", "tag", "tagda", "per", "kada", "bawat", "x", "×", "times", "na"].contains(&plainly(next.shown()).as_str()));
+            && !["each", "apiece", "ea", "tig", "tag", "tagda", "per", "kada", "bawat", "x", "×", "times", "na"].contains(&plainly(next.shown()).as_str()));
         assert!(!named_amount, "{text:#?}");
     }
     assert!(counts <= 1, "{text:#?}");

@@ -738,6 +738,42 @@ fn a_word_that_is_nearly_a_scale_is_asked() {
 }
 
 #[test]
+fn a_scale_or_a_half_never_stands_loose_after_a_number() {
+    assert_read(&[
+        ("Kaha 4 na raan, yelo 90", &["400", "90"]),
+        ("5 na daan", &["500"]),
+        ("₱4 na raan", &["400"]),
+        ("4 na libo", &["4000"]),
+        ("anim na raan", &["600"]),
+        ("anim po na raan", &["ask"]),
+        ("isang buong daan", &["ask"]),
+        ("Kaha 2 and a half thousand, yelo 90", &["ask", "90"]),
+        ("3 at kalahating libo", &["ask"]),
+        ("Yelo 90 pesos at kalahati", &["ask"]),
+        ("Kaha 2 & a half", &["ask"]),
+        ("Yelo 90pesos at kalahati", &["ask", "ask"]),
+        ("1/20 pesos libo", &["ask", "ask"]),
+        ("Kaha 2 thou gcash 900", &["ask", "900"]),
+        ("Kaha 3 tawsan yelo 90", &["ask", "90"]),
+        ("Kaha 3 tausan yelo 90", &["ask", "90"]),
+        ("Kaha 2 milion yelo 90", &["ask", "90"]),
+        ("Kaha 4 na libu yelo 90", &["ask", "90"]),
+        ("Yelo 90 at sabon 250", &["90", "250"]),
+        ("Yelo 90, kalahating kilo", &["90", "count"]),
+    ]);
+}
+
+#[test]
+fn a_spanish_style_number_word_has_a_linker_too() {
+    assert_read(&[
+        ("Yelo 90, kinseng pamasahe", &["90", "ask"]),
+        ("benteng piso", &["20"]),
+        ("singkwentang piso", &["50"]),
+        ("kinseng washer", &["count"]),
+    ]);
+}
+
+#[test]
 fn only_a_known_word_leaves_the_number_before_it() {
     assert_read(&[
         ("Yelo 50 cts", &["ask"]),
@@ -812,6 +848,9 @@ fn an_hour_with_its_minutes_is_a_time() {
         ("8.30pm", &["time"]),
         ("Closed 8.30 ng gabi kaha 500", &["time", "500"]),
         ("Yelo 8.30", &["8.3"]),
+        ("Alas otso 500", &["time", "500"]),
+        ("Alas dose ₱500", &["time", "500"]),
+        ("alas otso singkwenta", &["850 or 8.5"]),
         ("₱8.30 pm", &["8.3"]),
         ("90.50 ng gabi", &["ask"]),
     ]);
@@ -859,8 +898,9 @@ fn a_container_is_counted() {
         ("Tubig 3 bote 90", &["count", "90"]),
         ("Bigas 2 sako 90", &["count", "90"]),
         ("Yelo 2 kilong 90", &["count", "90"]),
-        // A place of the list has the word "box".
-        ("Yelo 3 box 90", &["ask", "90"]),
+        // Also when a place of the list has the word "box".
+        ("Yelo 3 box 90", &["count", "90"]),
+        ("Yelo 3 box at home 90", &["ask", "90"]),
     ]);
 }
 
@@ -1017,6 +1057,31 @@ proptest! {
     ) {
         let text = format!("{label}{number}{small} {word}{end}");
         prop_assert_eq!(&readings(&text)[0], "ask", "{}", text);
+    }
+
+    #[test]
+    fn a_small_number_before_a_scale_or_a_half_is_never_read_alone(
+        label in prop::sample::select(vec!["", "kaha ", "sweldo ni Ben ", "₱"]),
+        (number, small) in prop::sample::select(vec![
+            ("2", "2"), ("4", "4"), ("12", "12"), ("1.5", "1.5"), ("isang", "1"), ("apat", "4"), ("anim", "6"),
+            ("tatlong", "3"), ("kinseng", "15"), ("two", "2"),
+        ]),
+        between in proptest::collection::vec(
+            prop::sample::select(vec!["na", "po", "at", "and", "a", "lang", "ng", "buong", "pesos"]),
+            0..3,
+        ),
+        scale in prop::sample::select(vec![
+            "daan", "raan", "daang", "libo", "libong", "thousand", "hundred", "mil", "milyon", "million", "kalahati",
+            "kalahating", "half", "libu", "tousand", "hunderd", "thou", "tawsan", "tausan", "milion", "millon",
+        ]),
+        after in prop::sample::select(vec![
+            "", ".", ", yelo 90", " yelo 90", " 90", " ₱90", " at 90", " pesos", " sa kaha", " Tess", " libo", "\n90",
+        ]),
+    ) {
+        let between: String = between.iter().map(|word| format!(" {word}")).collect();
+        let text = format!("{label}{number}{between} {scale}{after}");
+        let first = &readings(&text)[0];
+        prop_assert!(first != small && *first != format!("weak {small}"), "{} {}", text, first);
     }
 
     #[test]

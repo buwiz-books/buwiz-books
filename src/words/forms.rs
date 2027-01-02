@@ -2,9 +2,9 @@
 //! docs/plans/blueprint/steps/step-1.md have the same rows.
 
 use super::numbers::plain_key;
-use super::signals::is_doubt;
+use super::signals::{has_its_own_meaning, is_doubt};
 use super::slip::Lists;
-use super::{can_name_a_cost, has_a_second_meaning, is_any_month, is_counted, is_measure, is_month};
+use super::{can_name_a_cost, has_a_second_meaning, is_any_month, is_counted, is_measure, is_month, is_percent_word};
 
 /// The way of the money.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,14 +220,22 @@ impl Known {
         self.names().filter(is_here).map(Vec::len).max().unwrap_or(0)
     }
 
-    /// Whether a word is a name where it stands: a word of a whole listed name, a word that only one listed name has, or the
-    /// word after "si", "ni" and "kay", also after a title. `before` has the words before it, the nearest one first.
+    /// Whether a word is a name where it stands: a word of a whole listed name, a word that only one listed name has and
+    /// that says nothing by itself, or the word after "si", "ni" and "kay", also after a title. `before` has the words
+    /// before it, the nearest one first.
     ///
     /// Decided: a name is never a signal, a month, or a thing that is counted, because "sweldo ni August 20" and "utang ni
     /// Dong 200" are amounts.
-    pub fn is_a_name_here<'a>(&self, mut before: impl Iterator<Item = &'a str>, key: &str, is_whole: bool) -> bool {
+    pub fn is_a_name_here<'a>(
+        &self,
+        mut before: impl Iterator<Item = &'a str>,
+        (key, typed): (&str, &str),
+        is_whole: bool,
+    ) -> bool {
         let has_it = |name: &&Vec<String>| name.iter().any(|word| is_same_word(word, key));
-        let is_listed = || is_whole || (key.chars().count() > 1 && self.names().filter(has_it).count() == 1);
+        let can_stand_alone =
+            key.chars().count() > 1 && !has_its_own_meaning(key, typed) && !is_percent_word(key) && key != "change";
+        let is_listed = || is_whole || (can_stand_alone && self.names().filter(has_it).count() == 1);
         let mut follows = || {
             let link = before.find(|word| !is_title(word));
             matches!(link, Some("si" | "sina" | "ni" | "nina" | "kay" | "kina"))

@@ -858,7 +858,7 @@ fn a_point_ends_the_sentence_after_every_other_word() {
 #[test]
 fn a_point_after_a_short_form_ends_nothing() {
     let short = [
-        "Mr", "Mrs", "Ms", "Dr", "Gng", "G", "Bb", "St", "Sta", "Sto", "Blk", "Brgy",
+        "Mr", "Mrs", "Ms", "Dr", "Gng", "G", "Bb", "St", "Sta", "Sto", "Blk", "Brgy", "Ma",
     ];
     for short in short
         .iter()
@@ -972,18 +972,62 @@ fn a_listed_name_is_no_thing_and_no_signal() {
         1
     );
     for text in [
-        "Won 150.",
-        "Dong 150.",
         "Won Bank 150.",
-        "Padala sa Won 150.",
+        "Dong Reyes 150.",
+        "Sweldo ni Dong 150.",
+        "Padala sa Won Bank 150.",
         "Tess paid 150 sa Seabank.",
+        "Sweldo ni Ma. Theresa 150.",
     ] {
         assert_eq!(always_asked(text, &lists), [""; 0], "{text}");
+    }
+    // A word of a name that says something by itself is a name only in the whole name.
+    let lists = with_names(
+        &["Jun Mali"],
+        &["Bayad Center", "Dollar Account", "Won Bank", "Change Center"],
+    );
+    for (text, expected) in [
+        ("Tess 150 bayad na.", &["150"][..]),
+        ("Yelo 90 mali 95.", &["90", "95"]),
+        ("Kuya sent 20 dollar.", &["20"]),
+        ("Won 150.", &["150"]),
+        ("Yelo 90 change to 95.", &["90", "95"]),
+        ("Bayad Center 150.", &[]),
+        ("Dollar Account 150.", &[]),
+        ("Sweldo ni Mali 150.", &[]),
+    ] {
+        assert_eq!(always_asked(text, &lists), expected, "{text}");
     }
     // Two listed names have the word, so alone it is none of them.
     let lists = with_names(&["Won Santos", "Won Cruz"], &[]);
     assert_eq!(always_asked("Won 150.", &lists), ["150"]);
     assert_eq!(always_asked("Won Cruz 150.", &lists), [""; 0]);
+}
+
+#[test]
+fn a_signal_keeps_its_meaning_beside_a_listed_name_with_it() {
+    let others = "dollar dong won yen USD each per bawat tig centavo sukli minus or o change sorry not if save close kilo \
+                  washer box araw percent pm";
+    for signal in SIGNALS.split_whitespace().chain(others.split_whitespace()) {
+        let name = format!("{signal} Center");
+        for listed in [with_names(&[&name], &[]), with_names(&[], &[&name])] {
+            for text in [
+                format!("Yelo 90 {signal}."),
+                format!("Yelo 90 {signal} 95."),
+                format!("{signal} 90."),
+                format!("Tess 90 {signal} na."),
+                format!("Yelo 90, {signal} sabon 95."),
+                format!("Yelo 90. {signal}."),
+            ] {
+                let read = |lists: &Lists| -> Vec<Reading> {
+                    let cut = cut_with(&text, lists);
+                    cut.numbers().map(|number| number.reading.clone()).collect()
+                };
+                assert_eq!(read(&listed), read(&lists()), "{text}");
+                assert_eq!(always_asked(&text, &listed), always_asked(&text, &lists()), "{text}");
+            }
+        }
+    }
 }
 
 proptest! {
