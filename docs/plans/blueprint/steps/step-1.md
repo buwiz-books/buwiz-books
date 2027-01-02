@@ -460,7 +460,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 | Where | What it holds | Until |
 |---|---|---|
-| The tab (sessionStorage: one tab, survives a reload) | The card that this tab shows, once it was typed on or pressed: key, blanks, answers, and whether it is locked | a receipt, "Leave it", "No" to "another one?", another shop, Sign out in this tab, or the tab is closed |
+| The tab (sessionStorage: one tab, survives a reload) | The card that this tab shows, once it was typed on or pressed: key, blanks, answers, and whether it is locked. A card of the evening with nothing on it only for the boxes that stay on it | a receipt, "Leave it", "No" to "another one?", another shop, Sign out in this tab, or the tab is closed |
 | The phone (localStorage: every tab) | Only a card whose save was sent and has no opening answer (a locked card): its key and exactly what was sent. It is written before the request leaves, and is read-only for everybody. | its opening answer, "Leave it", Sign out |
 
 Decided: a typed card belongs to one tab, because two tabs that share it change it under each other. Price: the typed numbers of a tab that is closed are gone; only a save without an answer outlives its tab.
@@ -1027,6 +1027,8 @@ Decided: the closing and "We were closed" are one thing for the page, the card i
 
 Decided: "We were closed" on empty boxes acts on the newest answer about the day: on an open day it opens the card of `day.rest`, and on a rest day it goes back to "Closed". Reason: a button never leads to a Save that the door refuses. Price: the open days of the shop are not changed from a rest day.
 
+Decided: only a card that holds something keeps a day: a closing with a box or a line that holds anything, or "We were closed" with "every week". One function, `isEmptyEvening`, says it for both cards, wherever the page asks: what a reload begins with, which card is in work, what follows the day of the shop, what "Go on" and "Load again" ask about, and whether "We were closed" is offered. Reason: a press leaves nothing that the person would miss. Price: "We were closed" for only this day is pressed again after a reload. An empty closing is kept only for the boxes that stay on it, and never for its day.
+
 **What the page does when the day changes.** The card shows one day, and every button is about that day. An open evening without a number is an untouched card as in 6 and follows the day of the shop. Every other state stays on its day until "Go on to January 19, 2027", which drops all that belonged to the old day and shows the evening of the new one. `DayCard.test: the table of the day that changes` walks each row.
 
 | The shown day | Its buttons, all for the shown day | When the shop has a new day |
@@ -1038,7 +1040,8 @@ Decided: "We were closed" on empty boxes acts on the newest answer about the day
 | "Go on" after a save that the door answered with "done", also when the day can not be read after it | Undo, or "Load again" | "Go on" does not ask. `SavedDay.test: "not saved" is said only of what the door did not save` |
 | "Go on" with numbers that are not saved, also after an Undo | "Your numbers for January 18, 2027 are not saved. Leave them?" with "Leave them" and "Keep" | "Leave them" goes on. "Keep" stays, and the focus goes back to "Go on" |
 | locked, or a request is on its way | "Save again", and "Leave this one" as in 6 | no "Go on" until there is an answer |
-| the card of "We were closed" | Save. "We were open" opens the boxes | and "Go on". With "every week" chosen it asks first |
+| the card of "We were closed" for only this day, also after a press on Save or a refusal | Save. "We were open" opens the boxes | the boxes of the new day, as for empty boxes |
+| the card of "We were closed" with "every week" chosen | the same | and "Go on". It asks first |
 | a rest day | "We were open" opens the boxes | and "Go on" |
 | saved, also after the Undo of a fix | Undo | and "Go on" |
 | taken back | "Close the day" opens the boxes | and "Go on" |
@@ -1048,7 +1051,7 @@ Decided: "We were closed" on empty boxes acts on the newest answer about the day
 
 - "Go on" asks about both cards of the evening, also the one behind, because it empties both. "Load again" under "is saved already" asks about the card in front, the only one that it empties. Numbers come before the choice of a rest day.
 - An Undo that is pressed while "Go on" waits for its answer keeps the page on its day, because it brings numbers back. So does the answer that another phone took the save back.
-- A page that is loaded again begins on the day of the shop, or on the day of a kept card that holds something.
+- A page that is loaded again begins on the day of the shop with its boxes, or on the day and with the card that is locked or holds something. "We were closed" for only this day holds nothing, so after a refusal Monday shows its boxes again, and Tuesday the boxes of Tuesday. `DayCard.test: a refused "We were closed" for only this day is not there after a reload`
 - An address whose day the door does not take shows no evening when nothing is kept for it.
 - The box for what stays is empty and names no number of the shop, because that number is often what the drawer began with.
 - A line that is empty again is no line, so there is no button to take one out.
@@ -1092,6 +1095,7 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 8 | A save is sent only for exactly what the door showed, and for an evening with nothing on it only after a press that looked |
 | 9 | What is typed in a field is in it, with the focus, until the next press |
 | 10 | No Save is offered that the door must refuse for the state of the day that the page knows: none on a saved day, and no second rest day on a rest day |
+| 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
 
 **Tests**
 

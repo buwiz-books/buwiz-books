@@ -73,7 +73,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
         const [shop, day] = [names.get('shop'), names.get('day')];
         if (given.evening || !shop || !day || !shops.some(({ id }) => id === shop)) return;
         const isKept = (action: string) =>
-            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`);
+            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`, isEmptyEvening);
         if (!isKept('day.close') && !isKept('day.rest')) return;
         const shop_today = given.today;
         held.current = { shop, day, state: 'open', one_invoice: null, receipt_id: null, shop_today };
@@ -190,7 +190,7 @@ function EveningOfShop({
     const of = dayAsked ? `${shop.id}@${dayAsked}` : shop.id;
     const onDay = (day: string) => ({ shop: shop.id, day });
     const card = useCard('day.close', emptyEvening(onDay(shownDay), shop), of, isEmptyEvening);
-    const rest = useCard('day.rest', emptyRest(onDay(shownDay)), of);
+    const rest = useCard('day.rest', emptyRest(onDay(shownDay)), of, isEmptyEvening);
     /** The card that the person opened by a press, and over which version of the day. Another version shows itself. */
     const [opened, setOpened] = useState<{ isRest: boolean; day: string; version: string } | null>(null);
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
@@ -214,11 +214,12 @@ function EveningOfShop({
     const resting: CardOfEvening = {
         ...rest,
         isRest: true,
-        isEmpty: !rest.view.isLocked && rest.view.blanks.how_often === 'once',
+        isEmpty: !rest.view.isLocked && isEmptyEvening(rest.view.blanks),
         emptyOn: (day) => emptyRest(onDay(day)),
     };
     const both = [closing, resting];
-    const isRestInUse = !rest.act.isUntouched || opened?.isRest === true;
+    // An empty "We were closed" is there only on the day on which the person opened it.
+    const isRestInUse = !resting.isEmpty || (opened?.isRest === true && opened.day === shownDay);
     const work =
         both.find(isHeldBy) ??
         both.find(({ view }) => view.says?.kind === 'saved') ??
@@ -227,9 +228,8 @@ function EveningOfShop({
     const saved = work.view.says?.kind === 'saved' ? work.view.says : null;
     const isRestSaved = saved?.receipt.action === 'day.rest';
 
-    // A card that was kept or saved says itself which day it is.
-    const hasOwnDay = work.isRest ? !work.act.isUntouched : !work.isEmpty;
-    const day = (saved ? saved.receipt.blanks.day : hasOwnDay ? work.view.blanks.day : shownDay) as string;
+    // Only a card that holds something keeps a day.
+    const day = (saved ? saved.receipt.blanks.day : work.isEmpty ? shownDay : work.view.blanks.day) as string;
 
     // What the page knows of the shown day is only what it was told about that day.
     const isRefusedNow = refused === pathOf(shop.id, day);
@@ -253,11 +253,10 @@ function EveningOfShop({
 
     const isUnused =
         state === 'open' &&
-        work === closing &&
         work.isEmpty &&
         !isHeld &&
         !saved &&
-        opened?.day !== day &&
+        (opened?.day !== day || opened.isRest) &&
         undone !== day &&
         !dayAsked;
     const isStillUnused = useRef(isUnused);
@@ -296,7 +295,8 @@ function EveningOfShop({
             ({ act }, at) =>
                 !isHeldBy(act) &&
                 // A save that was taken back on another phone is not saved any more, and nobody asked about it.
-                (act.isUntouched || (act.view.blanks === left[at].blanks && act.isSaved === left[at].isSaved)),
+                (isEmptyEvening(act.view.blanks) ||
+                    (act.view.blanks === left[at].blanks && act.isSaved === left[at].isSaved)),
         );
         // An Undo that was pressed meanwhile brings the numbers back.
         if (loaded === 'loaded' && isAsLeft && undos.current === undosBefore) empty();
@@ -324,11 +324,19 @@ function EveningOfShop({
     useEffect(() => {
         card.act.renew(empty);
         rest.act.renew(emptyRest(onDay(day)));
-        // Nothing is typed on it, so it is no reason to stay on its day.
+        // Nothing is on it, so it is no reason to stay on its day.
         // A kept card came after this drawing, so the card itself is asked.
-        const { blanks, says } = card.act.view;
-        if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) card.act.load(empty);
-    }, [evening, shop, day, card.view.blanks.day]);
+        for (const { act, emptyOn } of both) {
+            const { blanks, says } = act.view;
+            if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) act.clear(emptyOn(day));
+        }
+    }, [evening, shop, day, card.view.blanks.day, rest.view.blanks.day]);
+    // A kept card stays while the person changes its choice, and with the answer to its save. On a rest day it gives way
+    // as soon as nothing is on it, because the door refuses it there.
+    useEffect(() => {
+        const over = state === 'rest' ? '' : version;
+        if (!resting.isEmpty) setOpened((now) => (now?.isRest ? now : { isRest: true, day, version: over }));
+    }, [resting.isEmpty]);
     // After each save the page asks about its day, so that the next press is over the version after it.
     useEffect(() => {
         if (!saved) return;

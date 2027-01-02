@@ -113,9 +113,17 @@ export function emptyEvening(
 const moneyPlaces = ({ places, drawer_id: drawerId }: OfferedShop) =>
     places.filter((place) => place.takes_money || place.id === drawerId);
 
-/** Whether nobody filled in a box. A line without anything in it is no line. */
+/**
+ * Whether nothing is on a card of the evening: no box and no line of a closing holds anything, and "We were closed" has
+ * only the choice that it begins with.
+ *
+ * Decided: both cards ask only this, and never whether somebody pressed on them, because a press leaves nothing that the
+ * person would miss. The price is that "We were closed" for only this day is pressed again after a reload.
+ */
 export function isEmptyEvening(blanks: Blanks): boolean {
-    return filledBlanks(blanks).every((name) => name === 'shop' || name === 'day');
+    return filledBlanks(blanks).every(
+        (name) => name === 'shop' || name === 'day' || (name === 'how_often' && blanks.how_often === 'once'),
+    );
 }
 
 const ADD =

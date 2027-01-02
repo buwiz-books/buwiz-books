@@ -216,7 +216,9 @@ export class Act {
      * the next press would save it. The price is a second press for an evening that is zero.
      */
     private lookByItself(isTelling = false) {
-        if (!this.view.isLocked && this.options.isEmpty?.(this.view.blanks)) return;
+        // "We were closed" begins with a choice, so the door has something to show.
+        const isNothing = this.options.action !== 'day.rest' && this.options.isEmpty?.(this.view.blanks);
+        if (!this.view.isLocked && isNothing) return;
         void this.send(isTelling ? 'telling look' : 'look');
     }
 
@@ -308,11 +310,8 @@ export class Act {
      */
     private keepBesideTheReceipt() {
         const { blanks } = this.view;
-        const atFirst = this.options.blanks;
-        const isFilled = Object.entries(blanks).some(
-            ([name, value]) => name !== 'day' && value !== atFirst[name] && filledBlanks({ [name]: value }).length > 0,
-        );
-        if (!this.isOfTheEvening || this.isSaved || !isFilled) return;
+        const isEmpty = this.options.isEmpty?.(blanks) ?? true;
+        if (!this.isOfTheEvening || this.isSaved || isEmpty) return;
         this.forget();
         this.key = `card-${randomKey()}`;
         this.answers = {};
@@ -515,8 +514,12 @@ export class Act {
         };
         // While a locked card of another tab is shown, the card of this tab waits.
         const isWaiting = (this.inTab()?.key ?? key) !== key;
+        // An empty card is kept only for the boxes that stay on it.
+        const filled = filledBlanks(blanks);
+        const isWorthIt =
+            isLocked || !this.options.isEmpty?.(blanks) || card.boxes?.some((name) => !filled.includes(name));
         // Without the newest numbers a reload would bring back older ones.
-        if (keepAs && !isWaiting && !tabStorage.set(keepAs, card)) tabStorage.remove(keepAs);
+        if (keepAs && !isWaiting && !(isWorthIt && tabStorage.set(keepAs, card))) tabStorage.remove(keepAs);
         return card;
     }
 
@@ -654,10 +657,19 @@ function keptAs(userId: string | undefined, slug: string, action: string, of?: s
     return `${cardsOf(userId)}${slug}:${action}${of ? `:${of}` : ''}`;
 }
 
-/** Whether the tab or the phone holds a card of this kind. */
-export function isAnyKept(userId: string | undefined, slug: string, action: string, of: string): boolean {
+/** Whether the tab or the phone holds a card of this kind with something on it, or a locked one. */
+export function isAnyKept(
+    userId: string | undefined,
+    slug: string,
+    action: string,
+    of: string,
+    isEmpty: (blanks: Blanks) => boolean,
+): boolean {
     const keepAs = keptAs(userId, slug, action, of);
-    return tabStorage.get(keepAs) !== null || phoneStorage.names(`${keepAs}:`).length > 0;
+    const inTab = tabStorage.get<Kept>(keepAs);
+    return (
+        (inTab !== null && (inTab.isLocked || !isEmpty(inTab.blanks))) || phoneStorage.names(`${keepAs}:`).length > 0
+    );
 }
 
 /** `of` is what the card is about, when each has a card of its own: an evening is kept for its shop. */

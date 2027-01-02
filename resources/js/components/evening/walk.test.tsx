@@ -236,6 +236,8 @@ class World {
 
 /** Whether a line or a box of the evening holds something. */
 const isAnyIn = ({ shop: _shop, day: _day, ...boxes }: Blanks) => textsIn(boxes).some((text) => text !== '');
+/** Whether a card of the evening has something that the person would miss. */
+const holds = ({ how_often: often, ...blanks }: Blanks) => often === 'every_week' || isAnyIn(blanks);
 /** No step needs more, so more of them are a circle. */
 const MOST_IN_ONE_STEP = 24;
 
@@ -438,15 +440,27 @@ class Walk {
         this.waiting = isLockedElsewhere ? (this.keptHere('day.close')?.key ?? '') : '';
         this.newestPage = -1;
         // A kept card looks again for its own day, before the page says which day is shown.
-        for (const action of ['day.close', 'day.rest']) {
+        const ofAddress = `:shop-1${asked ? `@${asked}` : ''}:card-`;
+        const lockedHere = [...this.phone].flatMap(([key, card]) =>
+            key.includes('day.') && key.includes(ofAddress) ? [(JSON.parse(card) as { blanks: Blanks }).blanks] : [],
+        );
+        const keptDays = ['day.close', 'day.rest'].flatMap((action) => {
             const kept = this.keptHere(action);
-            if (kept) this.shownDays.add(kept.blanks.day as string);
-        }
+            return kept && (kept.isLocked || holds(kept.blanks)) ? [kept.blanks] : [];
+        });
+        const pins = [...lockedHere, ...keptDays];
+        for (const { day } of pins) this.shownDays.add(day as string);
         this.mounted = mount(
             <TodayShow {...PAGE} shops={[this.world.shop]} today={this.world.today} evening={evening} />,
             (element) => void this.focused.push((element.id as string | undefined) ?? 'another element'),
         );
         await this.settle();
+        const first = this.shownDay();
+        const expected = pins.length > 0 ? pins.map(({ day }) => day as string) : [evening?.day ?? ''];
+        if (!expected.includes(first)) this.broken.push(`I11: it begins on ${first}, and not on ${expected.join()}`);
+        const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
+        if (isRest && !pins.some((blanks) => 'how_often' in blanks))
+            this.broken.push('I11: it begins with "We were closed", and nothing is on that card');
     }
 
     private async settle() {
@@ -890,7 +904,13 @@ class Walk {
                 'choose every week',
                 () => {
                     const [chip] = this.tags(({ id }) => id === 'how_often-every_week');
-                    if (chip) this.mounted.change('how_often-every_week', '');
+                    if (!chip) return;
+                    const before = this.keptHere('day.rest')?.blanks.how_often;
+                    this.mounted.change('how_often-every_week', '');
+                    // While a press is on its way the choice stays as it is.
+                    if (this.keptHere('day.rest')?.blanks.how_often === before) return;
+                    for (const request of this.pending) request.isOvertaken = true;
+                    this.changes('day.rest');
                 },
                 true,
             ],
@@ -1058,7 +1078,9 @@ class Walk {
     private checkWithoutEvening() {
         const day = new URLSearchParams(page.url.split('?')[1]).get('day');
         if (!day || this.world.takes(day)) this.broken.push('The page has no evening');
-        if (this.keptHere('day.close') || this.keptHere('day.rest')) this.broken.push('A kept evening is not drawn');
+        const kept = ['day.close', 'day.rest'].map((action) => this.keptHere(action));
+        if (kept.some((card) => card && (card.isLocked || holds(card.blanks))))
+            this.broken.push('A kept evening is not drawn');
     }
 
     private async answerAll() {
@@ -1124,6 +1146,8 @@ it.each([
     ['the door names a fix that the page does not know', 1877],
     ['"We were closed" under the boxes of a rest day', 770],
     ['a card with numbers on a day that is saved by now', 46],
+    ['a pressed "We were closed" for only this day, and a reload on a later day', 673],
+    ['a pressed "We were closed" for only this day, and a reload on the same day', 1066],
 ])('%s (seed %i)', async (_name, seed) => walk(seed, STEPS));
 
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {

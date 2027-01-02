@@ -264,7 +264,7 @@ describe('the table of the day that changes', () => {
     };
     const viewer = { canSave: false, canClose: false, canSetUpShops: false };
 
-    const FOLLOWS = ['open', 'open, for a rest day', 'a person who may only look'];
+    const FOLLOWS = ['open', 'open, for a rest day', 'a person who may only look', 'the card of a rest day'];
 
     /** What is shown, the button of that state and the action that it leads to. */
     const states: Array<[string, () => ReturnType<typeof open>, string | null, string | null]> = [
@@ -373,6 +373,15 @@ describe('the table of the day that changes', () => {
                 return mounted;
             },
         ],
+        [
+            '"We were closed" was opened, and refused',
+            async () => {
+                const mounted = await open();
+                await tap(mounted, 'We were closed');
+                await save(mounted, refused('Ice is saved for this day, so it is not a rest day.'));
+                return mounted;
+            },
+        ],
         ['the person may only look', () => open({ ...viewer })],
     ])('an open evening without a number follows the day of its shop: %s', async (_name, show) => {
         const mounted = await show();
@@ -445,6 +454,69 @@ describe('the table of the day that changes', () => {
         again.change('drawer_now', '90');
         await look(READY);
         expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
+    });
+
+    it.each<[string, Evening]>([
+        ['the same day', OPEN],
+        ['a later day', { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' }],
+    ])('a refused "We were closed" for only this day is not there after a reload on %s', async (_name, evening) => {
+        const first = await open();
+        await tap(first, 'We were closed');
+        await save(first, refused('Ice is saved for this day, so it is not a rest day.'));
+        expect(first.text()).toContain('Ice is saved');
+        expect(keptInTab()).toEqual([]);
+
+        const sent = server.sent.length;
+        const again = await open({ evening });
+        await look();
+        expect(server.sent).toHaveLength(sent);
+        expect(valueOf(again, 'drawer_now')).toBe('');
+        expect(again.text()).not.toContain('How often?');
+        expect(again.text()).toContain(evening.day === OPEN.day ? 'January 18, 2027' : 'January 19, 2027');
+        expect(again.text()).not.toContain(GO_ON);
+    });
+
+    it.each<[string, Evening, string, string]>([
+        ['an open day', OPEN, 'It is a rest day already.', 'Closed'],
+        ['a rest day', { ...OPEN, state: 'rest' }, 'Closed', 'Save'],
+    ])('a locked "We were closed" comes back, and is refused on %s', async (_name, evening, has, hasNot) => {
+        const first = await open();
+        await tap(first, 'We were closed');
+        await look(READY);
+        await save(first, 'lost');
+        server.page = { ...PAGE, evening };
+        const again = await open({ evening }, 'lost');
+        expect(again.text()).toContain('Save again');
+        await save(again, refused('It is a rest day already.'));
+        expect(again.text()).toContain(has);
+        expect(again.text()).not.toContain(hasNot);
+    });
+
+    it('"We were closed" for every week comes back on its own day, and stays while the choice changes', async () => {
+        const first = await open();
+        await tap(first, 'We were closed');
+        first.change('how_often-every_week', '');
+        await look(READY);
+        const again = await open({ evening: { ...OPEN, day: '2027-01-19', shop_today: '2027-01-19' } }, READY);
+        expect(again.text()).toContain('January 18, 2027');
+        expect(again.text()).toContain(GO_ON);
+        again.change('how_often-once', '');
+        expect(again.text()).toContain('How often?');
+        expect(again.text()).toContain('January 18, 2027');
+        await look(READY);
+        expect(server.sent.at(-1)?.blanks).toMatchObject({ day: '2027-01-18', how_often: 'once' });
+        expect(keptInTab()).toEqual([]);
+    });
+
+    it('the address of a day that the door does not take shows no evening for an empty kept card', async () => {
+        page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-18';
+        const why = 'Write what was in the drawer in the morning.';
+        await save(await open(), { answer: 'needs_blank', blanks: [{ name: 'drawer_start', why }] });
+        expect(keptInTab()).toHaveLength(1);
+        server.page = { ...PAGE, today: '2027-01-19' };
+        server.refused = ['2027-01-18'];
+        const again = await open({ today: '2027-01-19', evening: null });
+        expect(again.text()).not.toContain('In the drawer now');
     });
 
     it('"Go on" without an answer leaves nothing, and says so', async () => {
