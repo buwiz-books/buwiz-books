@@ -16,12 +16,14 @@ import { useTexts } from '@/lib/texts';
 export function RestCard({
     card,
     empty,
+    isRefused,
     canEveryWeek,
     onBack,
     next,
 }: {
     card: Card;
     empty: Filling;
+    isRefused: boolean;
     canEveryWeek: boolean;
     onBack: () => void;
     next?: NextDay;
@@ -32,7 +34,7 @@ export function RestCard({
     const weekday = new Intl.DateTimeFormat(locale ?? 'en', { weekday: 'long', timeZone: 'UTC' }).format(new Date(day));
     return (
         <div className="max-w-xl space-y-3">
-            <SaveCard card={card} title={t('We were closed')} empty={empty}>
+            <SaveCard card={card} title={t('We were closed')} empty={empty} isRefused={isRefused}>
                 <p className="text-xl font-bold">{t('We were closed')}</p>
                 <p className="text-base">{dayInWords(day, locale)}</p>
                 {(canEveryWeek || blanks.how_often !== 'once') && (

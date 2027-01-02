@@ -358,6 +358,19 @@ function EveningOfShop({
         leaveRest(day);
         setOpened({ isRest: false, day, version: over });
     };
+    const openRest = () => {
+        setOpened({ isRest: true, day, version });
+        rest.act.load(emptyRest(onDay(day)));
+    };
+    /**
+     * Decided: on a rest day "We were closed" only takes back "We were open", because the door refuses a second rest day.
+     * The price is that the open days of the shop are not changed from there.
+     */
+    const closeBoxes = () => {
+        setOpened(null);
+        card.act.clear(empty);
+        focus.pressed();
+    };
     const goOn = () =>
         dayAsked
             ? // The address names the day, so the day of the shop has another address.
@@ -387,6 +400,8 @@ function EveningOfShop({
         shopToday === day || isHeld || isFollowing ? undefined : { day: shopToday, unsaved: unsavedOn(both), go: goOn };
 
     const drawWork = () => {
+        // A saved day takes neither card, so the one way on is "Load again".
+        const isRefused = state === 'saved' && !isHeld;
         const note = state === 'saved' && !isHeld && unsavedOnCard && (
             <SavedAlready
                 unsaved={unsavedOnCard}
@@ -410,6 +425,7 @@ function EveningOfShop({
                     <RestCard
                         card={rest}
                         empty={emptyRest(onDay(day))}
+                        isRefused={isRefused}
                         canEveryWeek={canEveryWeek}
                         onBack={() => (state === 'rest' ? openBoxes() : leaveRest(day))}
                         next={next}
@@ -422,16 +438,16 @@ function EveningOfShop({
                 {/* Above the boxes, so that nobody counts for the day before. */}
                 <GoOn next={next} />
                 {note}
-                <DayCard card={card} shop={shop} people={people} empty={empty} here={focus.here} />
+                <DayCard
+                    card={card}
+                    shop={shop}
+                    people={people}
+                    empty={empty}
+                    isRefused={isRefused}
+                    here={focus.here}
+                />
                 {closing.isEmpty && (
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setOpened({ isRest: true, day, version });
-                            rest.act.load(emptyRest(onDay(day)));
-                        }}
-                        className={QUIET_BUTTON}
-                    >
+                    <button type="button" onClick={state === 'rest' ? closeBoxes : openRest} className={QUIET_BUTTON}>
                         {t('We were closed')}
                     </button>
                 )}

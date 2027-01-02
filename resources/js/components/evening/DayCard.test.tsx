@@ -1047,6 +1047,31 @@ describe('we were closed', () => {
         expect(mounted.text()).not.toContain('Sold');
     });
 
+    it.each([false, true])(
+        'on a rest day it takes "We were open" back, after a press on Save: %s',
+        async (isPressed) => {
+            const shops = [SOFTWARE];
+            const mounted = await open({ shops, evening: { ...OPEN, state: 'rest' } });
+            server.page = { ...PAGE, shops, evening: { ...OPEN, state: 'rest' } };
+            await tap(mounted, 'We were open');
+            if (isPressed) await save(mounted, { ...READY, sold: '0', lines: [] });
+            expect(mounted.text().includes('Sold₱0')).toBe(isPressed);
+            const sent = server.sent.length;
+            await tap(mounted, 'We were closed');
+            await look();
+            expect(mounted.text()).toContain('Closed');
+            expect(mounted.text()).not.toContain('How often?');
+            expect(mounted.text()).not.toContain('Save');
+            expect(server.focused.at(-1)).toBe('Monday, January 18, 2027');
+            expect(server.sent).toHaveLength(sent);
+
+            // The sum of that press does not come back with the boxes.
+            await tap(mounted, 'We were open');
+            expect(mounted.text()).toContain('GCash');
+            expect(mounted.text()).not.toContain('Sold');
+        },
+    );
+
     it('every week is only for who may change the shop', async () => {
         const mounted = await open({ canSetUpShops: false });
         await tap(mounted, 'We were closed');

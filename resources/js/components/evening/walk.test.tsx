@@ -199,7 +199,8 @@ class World {
         }
         if (action === 'day.rest') {
             if (this.hasCost(day)) return { answer: 'refused', why: 'A cost is saved, so it is not a rest day.' };
-            if (this.days.get(day)?.state === 'rest') return { answer: 'refused', why: 'It is a rest day already.' };
+            if (this.days.get(day)?.state === 'rest' && blanks.how_often === 'once')
+                return { answer: 'refused', why: 'It is a rest day already.' };
         }
         if (action === 'day.close') {
             const at = (blanks.paid_out as Blanks[]).findIndex(({ what, amount }) => Boolean(what) !== Boolean(amount));
@@ -268,6 +269,13 @@ interface Heard {
     state: Evening['state'] | 'not saved';
     receipt?: string | null;
     isSure: boolean;
+}
+
+/** The state by these answers, the newest first. That nothing is saved leaves a rest day as it is. */
+function stateOf(all: Heard[]): Evening['state'] | undefined {
+    const at = all.findIndex(({ state }) => state !== 'not saved');
+    const state = all[at]?.state;
+    return state === 'not saved' || (state === 'saved' && at > 0) ? 'open' : state;
 }
 
 const WEEKDAY = /(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, January (\d+), 2027/;
@@ -582,7 +590,9 @@ class Walk {
 
     private hear({ action, blanks, save }: Knock, said: Said, order: number, isSure: boolean, isPressed: boolean) {
         const isDone = said.answer === 'done' || said.answer === 'already_done';
-        const isOfTheCard = order >= (this.changedAt.get(action) ?? 0);
+        // The card waits only for its newest request.
+        const isNewest = action === 'undo' || order === this.newestOf.get(action);
+        const isOfTheCard = isNewest && order >= (this.changedAt.get(action) ?? 0);
         if (isOfTheCard && (said.answer === 'ready' || said.question === 'look_again'))
             this.seen.set(action, { content: JSON.stringify(blanks), isPressed });
         if (action === 'undo') {
@@ -844,6 +854,17 @@ class Walk {
                 true,
             ],
             [
+                3,
+                '"We were open", and then "We were closed"',
+                async () => {
+                    for (const label of ['We were open', 'We were closed']) {
+                        if (this.labels().includes(label)) this.press(label);
+                        if (random.chance(0.5)) await this.answerAll();
+                    }
+                },
+                true,
+            ],
+            [
                 1,
                 'the first day of the shop moves',
                 () => {
@@ -996,6 +1017,7 @@ class Walk {
             else if (hasBoxes && all.some(({ isSure }) => isSure)) says('the boxes', 'open', 'rest', 'not saved');
             if (/2027Closed/.test(evening)) says('Closed', 'rest', 'not saved');
             if (evening.includes('Not closed yet')) says('Not closed yet', 'open', 'not saved');
+            this.checkSave(evening, [all, all.filter(({ isSure }) => isSure)].map(stateOf));
         }
 
         this.shownDays.add(day);
@@ -1020,6 +1042,16 @@ class Walk {
             else if (!this.mounted.hasFocus(id)) fail(`I9: the focus left ${id}`);
         }
         if (this.broken.length > 0) throw new Error(this.broken.join('\n'));
+    }
+
+    /** No Save that the door has to refuse, for the state that the page knows. */
+    private checkSave(evening: string, states: Array<Evening['state'] | undefined>) {
+        const isKnown = (state: Evening['state']) => states.every((known) => known === state);
+        const isOnce = this.keptHere('day.rest')?.blanks.how_often !== 'every_week';
+        const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
+        if (!/Save(?!d| again)/.test(evening)) return;
+        if (isKnown('saved')) this.broken.push('I10: a Save on a saved day');
+        if (isKnown('rest') && isRest && isOnce) this.broken.push('I10: a rest day is offered on a rest day');
     }
 
     /** Only an address whose day the door does not take is without one, and only when nothing is kept for it. */
@@ -1085,15 +1117,13 @@ const STEPS = 25;
 
 it.each([
     ['only lines of a list are on the card beside a receipt that is not its save', 1218],
-    ['the saved day read that it is open, and the page gets no answer after "Close the day"', 500],
-    ['the saved day reads first that it is a rest day', 351],
+    ['the saved day read that it is open, and the page gets no answer after "Close the day"', 1612],
+    ['the saved day reads first that it is a rest day', 697],
     ['"Undo" is pressed while "Go on" waits', 982],
-    ['"Go on" gets its day while the page asks for the day before', 1457],
-    ['"Load again" reads a fix that the page does not know', 1250],
-    ['the page answers after the saved day was read, and was asked before it', 10102],
-    ['"Go on" waits, and the page hears that another phone took the save back', 104179],
-    ['the door says last that the day is open, and an earlier answer of the page that it is a rest day', 104888],
-    ['the card of a rest day hears of a fix behind the saved day', 21924],
+    ['"Go on" gets its day while the page asks for the day before', 90],
+    ['the door names a fix that the page does not know', 1877],
+    ['"We were closed" under the boxes of a rest day', 770],
+    ['a card with numbers on a day that is saved by now', 46],
 ])('%s (seed %i)', async (_name, seed) => walk(seed, STEPS));
 
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {

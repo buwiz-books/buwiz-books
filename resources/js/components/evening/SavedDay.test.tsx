@@ -14,6 +14,7 @@ import {
     settle,
     SAVED,
     server,
+    SOFTWARE,
     startServer,
     stopServer,
     tap,
@@ -423,8 +424,14 @@ describe.each(CARDS)('the card in work, by the same rows for both cards: $action
         await arrives(mounted, SAVED, SAVED_ALREADY);
         expect(mounted.text()).toContain(NOTE);
         expect(mounted.text()).toContain(card.shows);
+        const hasSave = () => mounted.text().includes('Save');
+        expect(hasSave()).toBe(false);
         const sent = server.sent.length;
+        // Enter in a field sends the form too.
+        await save(mounted);
+        expect(server.sent).toHaveLength(sent);
         await arrives(mounted, OPEN, READY);
+        expect(hasSave()).toBe(true);
         expect(server.sent.slice(sent)).toMatchObject([{ action: card.action, save: false }]);
         expect(mounted.text()).not.toContain(NOTE);
         expect(mounted.text()).toContain(card.shows);
@@ -710,6 +717,65 @@ it('when the day of the shop has ended, the saved day leads to the new one', asy
     mounted.change('drawer_now', '90');
     await look(READY);
     expect(server.sent.at(-1)?.blanks.day).toBe('2027-01-19');
+});
+
+describe('what was asked for later is the newer word about the day', () => {
+    const FIX = { ...RECEIPT, id: 'fix-2', action: 'day.fix' };
+
+    it.each<[string, Evening, Reply[], string, string]>([
+        ['saved', OPEN, [DAY, LOOK_AT_UNDO], 'Sold₱3,850', 'In the drawer now'],
+        ['open', { ...OPEN, state: 'rest' }, [OPEN_DAY], 'In the drawer now', 'Closed'],
+    ])('the door said %s, and the page that was asked before answers after it', async (...row) => {
+        const [, evening, replies, words, older] = row;
+        const mounted = await open({ evening: SAVED }, 'lost');
+        server.page = { ...PAGE, evening };
+        server.pageAfter = 3_000;
+        await vi.advanceTimersByTimeAsync(60_000);
+        await tap(mounted, 'Load again', ...replies);
+        await vi.advanceTimersByTimeAsync(3_000);
+        await settle(mounted);
+        expect(mounted.text()).toContain(words);
+        expect(mounted.text()).not.toContain(older);
+    });
+
+    it('a save that another phone took back while "Go on" waits has its numbers again', async () => {
+        let come: (answer: object) => void = () => {};
+        const mounted = await openWithCount();
+        server.page = { ...PAGE, evening: SAVED };
+        await save(mounted, DONE, DAY, new Promise<object>((resolve) => (come = resolve)));
+        server.page = { ...PAGE, evening: ON_THE_19TH };
+        await vi.advanceTimersByTimeAsync(86_401_000);
+        await settle(mounted);
+        server.pageAfter = 3_000;
+        await tap(mounted, 'Go on to January 19, 2027');
+        server.replies.push(OPEN_DAY);
+        come({ ...UNDONE, answer: 'already_done' });
+        await settle(mounted);
+        await vi.advanceTimersByTimeAsync(3_000);
+        await settle(mounted);
+        expect(mounted.text()).toContain('January 18, 2027');
+        expect([...server.tab.values()].join()).toContain('3,270');
+    });
+
+    it('the look of "We were closed" names a fix, and the saved day is read again', async () => {
+        const come: Array<(answer: object) => void> = [];
+        const late = () => new Promise<object>((resolve) => void come.push(resolve));
+        const shops = [SOFTWARE];
+        const mounted = await open({ shops });
+        server.page = { ...PAGE, shops, evening: SAVED };
+        await save(mounted, { ...READY, sold: '0', lines: [] });
+        await save(mounted, late());
+        await tap(mounted, 'We were closed');
+        server.replies.push(DAY, LOOK_AT_UNDO);
+        come[0](DONE);
+        await settle(mounted);
+        expect(mounted.text()).toContain('Sold₱3,850');
+        await look(late());
+        server.replies.push({ ...DAY, numbers: { ...DAY.numbers, sold: '3950' }, receipt_id: 'fix-2' }, LOOK_AT_UNDO);
+        come[1]({ answer: 'refused', why: 'It is saved.', receipt: FIX });
+        await settle(mounted);
+        expect(mounted.text()).toContain('Sold₱3,950');
+    });
 });
 
 describe('only a press moves the focus', () => {

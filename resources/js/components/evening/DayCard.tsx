@@ -16,12 +16,14 @@ export function DayCard({
     shop,
     people,
     empty,
+    isRefused,
     here,
 }: {
     card: Card;
     shop: OfferedShop;
     people: NamedPerson[];
     empty: Filling;
+    isRefused: boolean;
     here: FocusAfterPress['here'];
 }) {
     const { t } = useTexts();
@@ -30,6 +32,7 @@ export function DayCard({
             card={card}
             title={t('Close the day')}
             empty={empty}
+            isRefused={isRefused}
             drawShown={(shown) => <DaySum shown={shown} shopId={shop.id} />}
         >
             <ShopAndDay name={shop.name} day={card.view.blanks.day as string} here={here} />

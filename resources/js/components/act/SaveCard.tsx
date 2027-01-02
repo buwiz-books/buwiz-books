@@ -37,6 +37,7 @@ export function SaveCard({
     empty,
     onLoadAgain = async () => 'loaded',
     drawShown = (shown) => <ShownLines shown={shown} />,
+    isRefused = false,
     children,
 }: {
     card: Card;
@@ -46,6 +47,8 @@ export function SaveCard({
     onLoadAgain?: () => Promise<Loaded>;
     /** How the card shows what the door worked out. */
     drawShown?: (shown: Shown) => ReactNode;
+    /** The page knows that the door refuses this card now. So it has no Save, and no sentence that asks for a press. */
+    isRefused?: boolean;
     children: ReactNode;
 }) {
     const { view, act } = card;
@@ -74,7 +77,7 @@ export function SaveCard({
             aria-label={title}
             onSubmit={(event) => {
                 event.preventDefault();
-                void act.press();
+                if (!isRefused) void act.press();
             }}
             className={`${CARD} focus:outline-none`}
         >
@@ -85,10 +88,10 @@ export function SaveCard({
             {view.shown && drawShown(view.shown)}
             {failure ? (
                 <NotLoaded failure={failure} isKept={act.isKept} />
-            ) : (
+            ) : isRefused ? null : (
                 <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} />
             )}
-            {view.says?.kind === 'question' ? (
+            {isRefused ? null : view.says?.kind === 'question' ? (
                 <QuestionCard
                     card={card}
                     question={view.says.question}
