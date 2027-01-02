@@ -939,7 +939,8 @@ All of them take the row of the shop day first, and then the row of the shop, as
 | `day` in the address | that day |
 | A shop that is closed or of another business | none |
 | A shop or a day in the address that the door would not take: not a shop or not a day, after the day of the shop, before the year 2000, before the first day of the shop | none, as for an unknown shop, with status 200 and the rest of the page. Nothing is asked of the door. `an_address_that_the_door_does_not_take_has_no_evening` |
-| state | what `day.show` says: open, saved or rest. No number of the drawer |
+| state | what `day.show` says: open, saved or rest. No number of the drawer. When `day.show` refuses, for example "Someone is changing this day. Load it again.", the state is unknown, without a receipt and an amount. `a_day_that_the_door_does_not_show_is_unknown` |
+| why | the sentence of the door, only with the state unknown |
 | one_invoice | the total of a saved day, when the rule of the country of the business asks for one invoice. Else nothing |
 | receipt_id | the save that the state and the amount belong to. Only of a saved day |
 | shop_today | the day the shop has now by the clock of the door, also when the address names another day |
@@ -1012,6 +1013,10 @@ Every request of an open page for its newest values names the shop and the day o
 | the boxes, empty | a rest day | "Closed" |
 | the boxes with typed numbers | saved. The same when a look of the door finds it | The numbers stay, without a sum and without Save, because the door refuses it now. Enter sends nothing either. "January 18, 2027 is saved already. Nothing was changed." and "Load again", which asks as "Go on" does before it leaves the numbers, and then shows that saved day, also of an earlier day |
 | the boxes with typed numbers and that note | open again. The same when the door answers ready or with a question | No note, and Save is there again. The card looks again before it shows a sum |
+| a saved day, "Closed", or the boxes, empty or with typed numbers | that the state of the day is unknown | stays as it is, with its numbers, its sum and its Save, and without the note. The answer counts as none, so the page asks again with the next press, focus or timer, and after a minute by itself. A press that waited for it says "No answer yet. Try again." |
+| a page that is loaded, with nothing typed | that the state of the day is unknown | asks the door for the day and shows what it says: the saved day, "Closed" or the boxes. When the door refuses again, its sentence and "Load again". A kept card with numbers is there with its Save |
+| "We were closed" with "every week", refused for a cost | a rest day, because the cost was taken back | looks again, and the sentence goes when the look is ready |
+| a saved day with "is saved already" from a press | its save was taken back | that sentence goes |
 | "We were closed", only this day | saved, or a rest day | the saved day, or "Closed". It holds nothing that the person would miss, as empty boxes |
 | "We were closed" with "every week" chosen | saved. The same when a look of the door finds it | As the boxes with typed numbers: it stays with the note and without Save, and "Load again" asks "Your choice for January 18, 2027 is not saved. Leave it?" |
 | that card and that note | open again | No note, and the card looks again |
@@ -1022,6 +1027,21 @@ Every request of an open page for its newest values names the shop and the day o
 | a day that was saved after the shop had a new day | that day, saved | its invoice line, with the date |
 
 Decided: the note is there while the newest answer about the day says that it is saved, whether the page or the door gave it, and the one that was asked later is the newer. Reason: nothing has to remember it, so nothing can forget to clear it. Price: one more look when the page brings another version of the day.
+
+Decided: an answer replaces what the card said. What a card says is always from the newest answer of the door for what is on it, also after a look without a press. Reason: a sum or a Save never stands beside a sentence that does not apply any more. Price: a sentence can go without a press. `act.test: an answer replaces what the card said`
+
+| The card says | A look without a press gets | The card then |
+|---|---|---|
+| any sentence: refused, a missing blank, a question, no answer, signed out | ready | has the sum and no sentence |
+| any sentence | another refusal | has that sentence, and no sum |
+| any sentence | a missing blank or a question, another one than it says | has no sentence and no sum. The next press says it, because it moves the focus |
+| a missing blank or a question | the same one | stays |
+| any sentence, on an evening | the save of another card | has the note "is saved already" instead |
+| any sentence | no answer | stays, because the answer before is the newest |
+| nothing | a refusal, a missing blank or a question | says nothing until the press |
+| "is saved already" or "with other values" beside a saved day or a saved cost | the Undo of that save | has "Taken back" without it |
+
+Decided: the page says saved only when the day is saved. A state that is unknown changes nothing of what the page knows. Reason: a guess would take the Save away from numbers that nobody saved. Price: the page asks once more.
 
 Decided: the closing and "We were closed" are one thing for the page, the card in work for the shown day, with the same questions: is its request out or without an answer, is there something on it, over which version of the day was it opened. Reason: a rule for one of them is then a rule for both. Price: an empty "We were closed" gives way like empty boxes. `SavedDay.test: the card in work` walks both cards through the same rows.
 
@@ -1096,6 +1116,8 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 9 | What is typed in a field is in it, with the focus, until the next press |
 | 10 | No Save is offered that the door must refuse for the state of the day that the page knows: none on a saved day, and no second rest day on a rest day |
 | 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
+| 12 | The sentence on a card is the one of the newest answer for that card |
+| 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
 
 **Tests**
 

@@ -300,7 +300,7 @@ export class Act {
     takeBack() {
         const { says } = this.view;
         if (says?.kind !== 'saved') return;
-        this.set({ says: { ...says, how: 'already_taken_back' } });
+        this.set({ says: { ...says, how: 'already_taken_back', why: undefined } });
         this.keepBesideTheReceipt();
     }
 
@@ -378,9 +378,43 @@ export class Act {
         const state = outcome.answer === 'shown' ? outcome.state : undefined;
         if (receipt !== undefined) this.set({ heard: { day: this.view.blanks.day, state, receipt, turn } });
         if (seenHash !== undefined || wasLocked) this.lock(outcome, seenHash !== undefined);
-        if (why === 'telling look' && outcome.answer === 'refused' && !outcome.receipt)
-            this.set({ shown: null, says: { kind: 'refused', why: outcome.why } });
-        else this.take(outcome, why === 'press', wasLocked);
+        if (why !== 'press' && !wasLocked && this.takeBesideASentence(outcome, why === 'telling look')) return;
+        this.take(outcome, why === 'press', wasLocked);
+    }
+
+    /**
+     * What a look that got no sum does with the sentence on the card. Says whether that was all.
+     *
+     * Decided: what a card says is from the newest answer of the door. So another no takes the place of an older sentence,
+     * and a missing blank or a question only takes the older one away, because both would move the focus without a press.
+     * The price is that the person reads these two at the next press.
+     */
+    private takeBesideASentence(outcome: Outcome, isTelling: boolean): boolean {
+        const { says } = this.view;
+        switch (outcome.answer) {
+            case 'refused':
+                if (outcome.receipt || (!says && !isTelling)) return false;
+                this.set({ shown: null, says: { kind: 'refused', why: outcome.why } });
+                return true;
+            case 'needs_blank':
+                if (says?.kind === 'needs_blank' && isSame(says.blanks, outcome.blanks)) return true;
+                this.set({ shown: null, says: null });
+                return true;
+            case 'question':
+                if (outcome.question === 'look_again') return false;
+                if (says?.kind === 'question' && isSame(says.question, outcome)) return true;
+                this.set({ shown: null, says: null });
+                return true;
+            case 'ready':
+            case 'shown':
+            case 'done':
+            case 'already_done':
+            case 'already_taken_back':
+            case 'none':
+            case 'signed_out':
+            case 'stopped':
+                return false;
+        }
     }
 
     private lock(outcome: Outcome, isSave: boolean) {
@@ -402,7 +436,7 @@ export class Act {
             case 'ready':
                 if (wasLocked) return;
                 if (this.isChanged(outcome)) return this.changed();
-                this.set({ busy: false, shown: outcome, says: isPressed ? { kind: 'check' } : this.view.says });
+                this.set({ busy: false, shown: outcome, says: isPressed ? { kind: 'check' } : null });
                 return;
             case 'shown':
                 this.set({ busy: false, day: outcome });
@@ -415,7 +449,7 @@ export class Act {
             case 'refused':
                 // What a person put on a card of the evening stays until a press.
                 if (outcome.receipt && this.isOfTheEvening && !isPressed && !wasLocked) {
-                    this.set({ shown: null });
+                    this.set({ shown: null, says: null });
                 } else if (outcome.receipt) {
                     const { receipt, why } = outcome;
                     this.saved({ kind: 'saved', how: 'other_values', receipt, why, isPressed });
@@ -549,6 +583,8 @@ export class Act {
         return cards.sort((one, other) => one.at - other.at);
     }
 }
+
+const isSame = (one: unknown, other: unknown) => JSON.stringify(one) === JSON.stringify(other);
 
 /** The names of the blanks that hold something, also those in the lines of a list. */
 export function filledBlanks(blanks: Blanks): string[] {

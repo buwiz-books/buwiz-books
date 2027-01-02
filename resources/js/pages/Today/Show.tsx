@@ -42,8 +42,13 @@ export interface TodayShowProps extends TodayValues {
     canSetUpShops: boolean;
 }
 
+/**
+ * Decided: an answer whose day is unknown counts as no answer, so the page keeps everything that it knew and asks again
+ * each minute. The price is that the names of its places and people wait for that answer too.
+ */
 function isWhole({ today, shops, people, evening }: Partial<TodayValues>): boolean {
-    return typeof today === 'string' && Array.isArray(shops) && Array.isArray(people) && evening !== undefined;
+    const isDayKnown = evening !== undefined && evening?.state !== 'unknown';
+    return typeof today === 'string' && Array.isArray(shops) && Array.isArray(people) && isDayKnown;
 }
 
 export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }: TodayShowProps) {
@@ -235,7 +240,9 @@ function EveningOfShop({
     const isRefusedNow = refused === pathOf(shop.id, day);
     const told = useRef({ evening, turn });
     if (!refused && evening.day === day) told.current = { evening, turn };
-    const known = told.current.evening.day === day ? told.current.evening : undefined;
+    const isToldOfDay = told.current.evening.day === day;
+    const isUnknown = isToldOfDay && told.current.evening.state === 'unknown';
+    const known = isToldOfDay && !isUnknown ? told.current.evening : undefined;
     const heard = [...both.map(({ view }) => view.heard), readOfDay]
         .flatMap((heard) => (heard?.day === day ? [heard] : []))
         .sort((one, other) => other.turn - one.turn)
@@ -467,7 +474,9 @@ function EveningOfShop({
 
     const isOpened = !saved && (!work.isEmpty || (opened?.day === day && opened.version === version));
     const savedDay = isRestSaved ? null : saved;
-    if (savedDay || undone === day || (state === 'saved' && !isOpened)) {
+    // A page that began without the state of the day lets the door say it.
+    const isUnread = isUnknown && !doorSays;
+    if (savedDay || undone === day || ((state === 'saved' || isUnread) && !isOpened)) {
         return (
             <SavedDay
                 key={day}
@@ -565,7 +574,8 @@ function arriveByVisit(url: string, shop: string): Promise<Arrived> {
             // The sign-in page is no evening.
             onSuccess: ({ component, props }) => {
                 const { evening } = props as Partial<TodayValues>;
-                say(component === 'Today/Show' && evening?.shop === shop ? 'loaded' : 'none');
+                const isThere = component === 'Today/Show' && evening?.shop === shop && evening.state !== 'unknown';
+                say(isThere ? 'loaded' : 'none');
             },
             onHttpException: ({ status }) => {
                 say(status === 401 ? 'signed_out' : 'none');

@@ -243,6 +243,9 @@ const MOST_IN_ONE_STEP = 24;
 
 const cardOf = ({ action, blanks }: Knock) => (action === 'undo' ? `undo ${blanks.receipt as string}` : action);
 
+/** While somebody is changing a day, the door does not show it and the page does not know its state. */
+const IS_CHANGING = 'Someone is changing this day. Load it again.';
+
 const needs = (name: string): Said => ({ answer: 'needs_blank', blanks: [{ name, why: 'Fill this in.' }] });
 
 /** A request that has no answer on the page yet. */
@@ -295,6 +298,8 @@ class Walk {
     readonly trace: string[] = [];
     private readonly random: ReturnType<typeof randomOf>;
     private readonly world: World;
+    /** Whether somebody is changing a day just when it is read. It has numbers of its own, so the steps stay the same. */
+    private readonly changing: ReturnType<typeof randomOf>;
     private tabs = [new Map<string, string>(), new Map<string, string>()];
     private phone = new Map<string, string>();
     private listeners = new Map<string, Set<() => void>>();
@@ -316,6 +321,8 @@ class Walk {
     private saved: { receipt: string; day: string; texts: string[] } | null = null;
     private newestUndo = new Map<string, number>();
     private heard = new Map<string, Heard[]>();
+    /** The days of which an answer said that they are saved, since the page opened. */
+    private toldSaved = new Set<string>();
     private isFocusOwed = false;
     private shownDays = new Set<string>();
     private sentDays: string[] = [];
@@ -342,13 +349,20 @@ class Walk {
     /** What the door showed of each card since the person changed it. */
     private seen = new Map<string, { content: string; isPressed: boolean }>();
     private changedAt = new Map<string, number>();
+    /** The newest answer to each card for what is on it, and every sentence with which the door refused. */
+    private newestSaid = new Map<string, Said>();
+    private whys = new Set<string>();
     /** The cards with a save on its way or behind them. The same request goes again without a look. */
     private sentToSave = new Set<string>();
     /** The field that the person types in, until the next press. */
     private typing: { id: string; value: string } | null = null;
 
-    constructor(seed: number) {
+    constructor(
+        seed: number,
+        private readonly changesDays: boolean,
+    ) {
         this.random = randomOf(seed);
+        this.changing = randomOf(-seed);
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -420,13 +434,15 @@ class Walk {
         this.listeners.clear();
         page.url = url;
         const asked = new URLSearchParams(url.split('?')[1]).get('day');
-        const evening = this.world.eveningOfPage(asked);
+        const evening = this.eveningOfPage(asked);
         this.heard = new Map();
-        if (evening)
+        this.toldSaved = new Set();
+        if (evening && evening.state !== 'unknown')
             this.tell(evening.day, { order: -1, state: evening.state, receipt: evening.receipt_id, isSure: true });
         this.cause = undefined;
         this.seen = new Map();
         this.changedAt = new Map();
+        this.newestSaid = new Map();
         this.costAt = -1;
         this.typing = null;
         this.saved = null;
@@ -471,6 +487,7 @@ class Walk {
     }
 
     private tell(day: string, heard: Heard) {
+        if (heard.state === 'saved') this.toldSaved.add(day);
         this.heard.set(day, [...(this.heard.get(day) ?? []), heard]);
     }
 
@@ -552,19 +569,33 @@ class Walk {
             this.broken.push('I8: an empty evening was saved by the first press');
     }
 
+    private isChanging = () => this.changesDays && this.changing.chance(0.15);
+
+    private eveningOfPage(asked: string | null): Evening | null {
+        const evening = this.world.eveningOfPage(asked);
+        if (!evening || !this.isChanging()) return evening;
+        return { ...evening, state: 'unknown', why: IS_CHANGING, one_invoice: null, receipt_id: null };
+    }
+
     private process(request: Pending) {
         if (request.said !== undefined) return;
+        if (request.knock?.action === 'day.show' && this.isChanging()) {
+            request.said = { answer: 'refused', why: IS_CHANGING };
+            return;
+        }
         const asked = new URLSearchParams(request.url.split('?')[1]).get('day');
         const { today, shop } = this.world;
         request.said = request.knock
             ? this.world.door(request.knock)
-            : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.world.eveningOfPage(asked) };
+            : { ...PAGE, shops: [shop], day_ends_in: 86_400, today, evening: this.eveningOfPage(asked) };
     }
 
     private lose(request: Pending) {
         this.pending = this.pending.filter((other) => other !== request);
         const { knock, visit } = request;
         this.cause = request;
+        if (knock && request.order === this.newestOf.get(knock.action))
+            this.newestSaid.set(knock.action, { answer: 'none' });
         if (knock?.save) this.tries.set(knock.repeat_key, (this.tries.get(knock.repeat_key) ?? 0) + 1);
         if (!visit) return request.reject(new TypeError('Failed to fetch'));
         visit.onNetworkError?.(new Error('offline'));
@@ -590,7 +621,7 @@ class Walk {
         if (knock) {
             const isSure = !isOvertaken && order === this.newestOf.get(cardOf(knock));
             this.hear(knock, request.said as Said, order, isSure, request.isPressed);
-        } else {
+        } else if ((request.said as { evening: Evening | null }).evening?.state !== 'unknown') {
             this.arrivedAfter = order;
             request.isLate = order < this.newestPage;
             this.newestPage = Math.max(order, this.newestPage);
@@ -609,6 +640,8 @@ class Walk {
         const isOfTheCard = isNewest && order >= (this.changedAt.get(action) ?? 0);
         if (isOfTheCard && (said.answer === 'ready' || said.question === 'look_again'))
             this.seen.set(action, { content: JSON.stringify(blanks), isPressed });
+        if (isOfTheCard) this.newestSaid.set(action, said);
+        if (said.answer === 'refused' && !said.receipt) this.whys.add(said.why as string);
         if (action === 'undo') {
             // The button waits only for the newest answer.
             if (!isDone || this.newestUndo.get(blanks.receipt as string) !== order) return;
@@ -632,6 +665,7 @@ class Walk {
         }
         const day = blanks.day as string;
         if (action === 'day.show') {
+            if (said.answer !== 'shown') return;
             // Only the saved day asks for it, and it can have made room for another card.
             if (this.tags((props) => props['aria-label'] === 'The saved day').length === 0) return;
             const receipt = (said.receipt_id as string | undefined) ?? null;
@@ -746,6 +780,7 @@ class Walk {
 
     private changes(action: string) {
         this.seen.delete(action);
+        this.newestSaid.delete(action);
         this.changedAt.set(action, this.order);
     }
 
@@ -1037,6 +1072,12 @@ class Walk {
             else if (hasBoxes && all.some(({ isSure }) => isSure)) says('the boxes', 'open', 'rest', 'not saved');
             if (/2027Closed/.test(evening)) says('Closed', 'rest', 'not saved');
             if (evening.includes('Not closed yet')) says('Not closed yet', 'open', 'not saved');
+            this.checkSentence(evening);
+            const isSavedByAny = this.toldSaved.has(day);
+            if (!isSavedByAny && /Saved at|is saved already\. Nothing was changed\./.test(evening))
+                fail('I13: no answer said that the day is saved');
+            if (!isSavedByAny && hasBoxes && this.isUnsavedHere() && !evening.includes('Save'))
+                fail('I13: numbers without a Save, and no answer said that the day is saved');
             this.checkSave(evening, [all, all.filter(({ isSure }) => isSure)].map(stateOf));
         }
 
@@ -1062,6 +1103,20 @@ class Walk {
             else if (!this.mounted.hasFocus(id)) fail(`I9: the focus left ${id}`);
         }
         if (this.broken.length > 0) throw new Error(this.broken.join('\n'));
+    }
+
+    /** The sentence on the card in front is the one of the newest answer to it. */
+    private checkSentence(evening: string) {
+        const isRest = this.tags((props) => props['aria-label'] === 'We were closed' && 'onSubmit' in props).length > 0;
+        if (!isRest && !this.hasBoxes()) return;
+        const newest = this.newestSaid.get(isRest ? 'day.rest' : 'day.close');
+        for (const why of this.whys)
+            if (evening.includes(why) && newest?.why !== why)
+                this.broken.push(`I12: "${why}", and the newest answer is ${newest?.answer}`);
+        if (evening.includes('Something is missing.') && newest?.answer !== 'needs_blank')
+            this.broken.push(`I12: something is missing, and the newest answer is ${newest?.answer}`);
+        if (evening.includes('kept. Press again.') && newest?.answer !== 'none')
+            this.broken.push(`I12: no answer yet, and the newest answer is ${newest?.answer}`);
     }
 
     /** No Save that the door has to refuse, for the state that the page knows. */
@@ -1119,8 +1174,8 @@ class Walk {
     }
 }
 
-async function walk(seed: number, steps: number) {
-    const one = new Walk(seed);
+async function walk(seed: number, steps: number, changesDays = true) {
+    const one = new Walk(seed, changesDays);
     try {
         await one.start();
         for (let step = 0; step < steps; step++) await one.step();
@@ -1148,7 +1203,12 @@ it.each([
     ['a card with numbers on a day that is saved by now', 46],
     ['a pressed "We were closed" for only this day, and a reload on a later day', 673],
     ['a pressed "We were closed" for only this day, and a reload on the same day', 1066],
-])('%s (seed %i)', async (_name, seed) => walk(seed, STEPS));
+])('%s (seed %i)', async (_name, seed) => walk(seed, STEPS, false));
+
+it.each([
+    ['a press has no answer, and the next look is ready', 119],
+    ['numbers on a day whose state the page does not know', 347],
+])('%s, while somebody changes the day (seed %i)', async (_name, seed) => walk(seed, STEPS));
 
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {
     const failures: string[] = [];

@@ -648,6 +648,21 @@ it('an Undo that asks to look again is repeated with its own word', async () => 
     expect(mounted.text()).toContain('Taken back');
 });
 
+it('"with other values" goes with the Undo of that save', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '95');
+    await look(READY);
+    const why = 'This was saved before, with other values. Nothing was changed.';
+    await save(mounted, { answer: 'refused', why, receipt: ICE.receipt }, READY);
+    mounted.text();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain('with other values');
+    replies.push({ answer: 'done', receipt: RECEIPT });
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain('Taken back');
+    expect(mounted.text()).not.toContain('with other values');
+});
+
 it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken back: %s', async (answer) => {
     replies.push(READY);
     const onUndone = vi.fn();

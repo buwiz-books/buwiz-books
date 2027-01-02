@@ -44,7 +44,9 @@ export interface OfferedShop extends Named {
 export interface Evening {
     shop: string;
     day: string;
-    state: 'open' | 'saved' | 'rest';
+    /** Unknown: the door did not show the day, and `why` says what it said. */
+    state: 'open' | 'saved' | 'rest' | 'unknown';
+    why?: string;
     /** What the one invoice for the small sales of a saved day says, where the country wants one. */
     one_invoice: string | null;
     /** The save that this is the state of. Only a saved day has one. */

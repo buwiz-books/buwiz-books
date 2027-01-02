@@ -69,8 +69,11 @@ struct Namesake {
 struct Evening {
     shop: Uuid,
     day: Date,
-    /// As `day.show` says: open, saved or rest.
+    /// As `day.show` says: open, saved or rest. It is unknown when `day.show` refuses.
     state: Value,
+    /// The sentence of the door when the state is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
     /// What the one invoice for the small sales of a saved day says, where the country of the business wants one.
     one_invoice: Option<Decimal>,
     /// The save that this is the state of. Only a saved day has one.
@@ -218,6 +221,9 @@ async fn evening_of_the_address(
 
 /// Decided: the state of the day comes from `day.show`, so that the page and the door have one rule for it. The price is
 /// a second transaction for each page.
+///
+/// Decided: a day that the door does not show is unknown, because only a day with a receipt is saved. The price is that
+/// the page has to ask again.
 async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Result<Evening> {
     let AskedFor {
         shop_id,
@@ -235,17 +241,16 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
         answers: Answers::default(),
     };
     let answer = door::knock(current.workspace.id, current.member.user_id, current.role, look).await?;
-    let (state, one_invoice, receipt_id) = match answer {
+    let (state, why, one_invoice, receipt_id) = match answer {
         Answer::Shown { shown } => {
             let sold: Option<Decimal> = serde_json::from_value(shown["numbers"]["sold"].clone())?;
             let country = current.workspace.country_code.as_deref();
             let currency = &current.workspace.functional_currency;
             let one_invoice = sold.filter(|sold| paper_rules::needs_one_invoice(country, currency, day, sold));
             let receipt_id = serde_json::from_value(shown["receipt_id"].clone())?;
-            (shown["state"].clone(), one_invoice, receipt_id)
+            (shown["state"].clone(), None, one_invoice, receipt_id)
         }
-        // Somebody is changing the day, and the saved day on the page asks the door again and says so.
-        Answer::Refused { .. } => (json!("saved"), None, None),
+        Answer::Refused { why, .. } => (json!("unknown"), Some(why), None, None),
         Answer::Ready { .. }
         | Answer::Done { .. }
         | Answer::AlreadyDone { .. }
@@ -259,6 +264,7 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
         shop: shop_id,
         day,
         state,
+        why,
         one_invoice,
         receipt_id,
         shop_today,

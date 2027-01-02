@@ -539,6 +539,64 @@ it('a look says nothing about a number that is half typed', async () => {
     expect(phone.size).toBe(0);
 });
 
+describe('an answer replaces what the card said', () => {
+    const NEEDS_BLANK: Answer = { answer: 'needs_blank', blanks: [{ name: 'what', why: 'Fill this in.' }] };
+    const WHY = { kind: 'refused', why: 'This day is after today.' };
+    const OTHER: Answer = { answer: 'refused', why: 'A cost is saved for this day.' };
+    const BEFORE: Array<[string, Reply]> = [
+        ['refused', REFUSED],
+        ['needs_blank', NEEDS_BLANK],
+        ['question', ANOTHER_ONE],
+        ['no_answer', 'lost'],
+        ['signed_out', { status: 401, body: {} }],
+        ['stopped', { status: 403, body: { message: 'Not you.' } }],
+    ];
+    /** A press that looks gets the first answer, and then a look without a press the second one. */
+    const looksAfter = async (first: Reply, second: Reply, options: Partial<ActOptions> = {}) => {
+        const act = open(options);
+        act.change(TYPED);
+        await press(act, first);
+        replies.push(second);
+        act.look();
+        await vi.advanceTimersByTimeAsync(0);
+        return act;
+    };
+
+    it.each(BEFORE)('ready takes the sentence away: %s', async (kind, first) => {
+        const act = await looksAfter(first, READY);
+        expect(views.some(({ says }) => says?.kind === kind)).toBe(true);
+        expect(act.view).toMatchObject({ busy: false, says: null, shown: { seen_hash: 'hash-1' } });
+    });
+
+    it.each(BEFORE)('another refusal takes its place: %s', async (_kind, first) => {
+        const act = await looksAfter(first, OTHER);
+        expect(act.view).toMatchObject({
+            shown: null,
+            says: { kind: 'refused', why: 'A cost is saved for this day.' },
+        });
+    });
+
+    it.each<[string, Reply, Reply, object | null]>([
+        ['the same refusal', REFUSED, REFUSED, WHY],
+        ['the same blank', NEEDS_BLANK, NEEDS_BLANK, { kind: 'needs_blank' }],
+        ['the same question', ANOTHER_ONE, ANOTHER_ONE, { kind: 'question' }],
+        ['a blank after a refusal', REFUSED, NEEDS_BLANK, null],
+        ['a question after a refusal', REFUSED, ANOTHER_ONE, null],
+        ['a question after a blank', NEEDS_BLANK, CLOSED_MONTH, null],
+        ['no answer, so the one before is the newest', REFUSED, 'lost', WHY],
+    ])('a look that is not ready: %s', async (_name, first, second, says) => {
+        const { view } = await looksAfter(first, second);
+        expect(view.shown).toBeNull();
+        if (says) expect(view.says).toMatchObject(says);
+        else expect(view.says).toBeNull();
+    });
+
+    it('the receipt of another card takes it away on an evening', async () => {
+        const act = await looksAfter(REFUSED, OTHER_VALUES, { action: 'day.close' });
+        expect(act.view).toMatchObject({ blanks: TYPED, shown: null, says: null });
+    });
+});
+
 it('an answer about older numbers does not count', async () => {
     const act = open();
     let answer = (_reply: Response) => {};

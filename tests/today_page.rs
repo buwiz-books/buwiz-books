@@ -312,6 +312,57 @@ async fn a_viewer_can_look_and_has_no_save(app: Application) -> laravel::Result<
     Ok(())
 }
 
+/// The row of the day is another one each time that it is read, so the door can not show the day in one version.
+#[laravel::test]
+async fn a_day_that_the_door_does_not_show_is_unknown(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let evening = async || -> laravel::Result<Value> {
+        let page = app
+            .get("/w/carinderia/today?day=2027-01-18")
+            .acting_as(&jen.owner)
+            .header("X-Books-Person", jen.owner.id.to_string())
+            .header("Accept", "application/json")
+            .await;
+        page.assert_status(200);
+        Ok(page.json()["evening"].clone())
+    };
+    let boxes = jen.evening_of_the_carinderia(shop_id).await?;
+    let receipt = jen.done("day.close", "day-key-1", boxes, json!({})).await?;
+    let saved = evening().await?;
+    assert_eq!(
+        (&saved["state"], &saved["receipt_id"]),
+        (&json!("saved"), &json!(receipt))
+    );
+    assert_eq!(saved.get("why"), None);
+
+    db::query!("ALTER TABLE shop_days RENAME TO shop_days_away")
+        .statement()
+        .await?;
+    db::query!(
+        "CREATE VIEW shop_days AS
+         SELECT id, workspace_id, shop_id, day, state, start_amount, counted_amount, should_be, said_total, gap,
+                gap_answer, stays_for_tomorrow, sure, saved_by, saved_at, rev, created_at, clock_timestamp() AS updated_at
+         FROM shop_days_away"
+    )
+    .statement()
+    .await?;
+    assert_eq!(
+        evening().await?,
+        json!({
+            "shop": shop_id, "day": "2027-01-18", "state": "unknown",
+            "why": "Someone is changing this day. Load it again.",
+            "one_invoice": null, "receipt_id": null, "shop_today": saved["shop_today"],
+        })
+    );
+
+    db::query!("DROP VIEW shop_days").statement().await?;
+    db::query!("ALTER TABLE shop_days_away RENAME TO shop_days")
+        .statement()
+        .await?;
+    assert_eq!(evening().await?, saved);
+    Ok(())
+}
+
 /// Where the app opens for a person, and where an invitation leads.
 #[laravel::test]
 async fn home_stays_as_it_is_without_a_shop(app: Application) -> laravel::Result<()> {

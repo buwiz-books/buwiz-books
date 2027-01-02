@@ -142,7 +142,7 @@ export function SavedDay({
         <section className={CARD} aria-label={t('The saved day')}>
             {/* Its numbers can come long after the press, so the focus goes to what is there at once. */}
             <ShopAndDay name={shopName} day={day} here={focus.here} />
-            {why && (
+            {why && (!now || saved) && (
                 <p className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">{said(why)}</p>
             )}
             {/* The focus is on the day above by then, so this is said. */}

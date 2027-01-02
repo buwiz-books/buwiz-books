@@ -59,7 +59,7 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, on
                 </p>
                 <p className="mt-1 text-base text-slate-600 wrap-anywhere dark:text-slate-400">{detail}</p>
             </div>
-            {saved.how === 'other_values' && (
+            {saved.how === 'other_values' && !isTakenBack && (
                 <p role="status" className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">
                     {t('This was saved before, with other values. Nothing was changed.')}
                 </p>

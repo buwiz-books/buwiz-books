@@ -266,6 +266,94 @@ describe('the table of a day that changes on another phone', () => {
         expect(mounted.text()).not.toContain(NOTE);
     });
 
+    it('"We were closed" that was refused for a cost has no such sentence after the look is ready', async () => {
+        const mounted = await open();
+        await tap(mounted, 'We were closed');
+        mounted.change('how_often-every_week', '');
+        const why = 'Ice 90 is saved for 2027-01-18, so it is not a rest day.';
+        await save(mounted, { answer: 'refused', why });
+        expect(mounted.text()).toContain('Ice');
+        await arrives(mounted, REST_PAGE, READY_TO_REST);
+        expect(mounted.text()).toContain('How often?');
+        expect(mounted.text()).not.toContain('Ice');
+        expect(mounted.text()).toContain('Save');
+    });
+
+    it.each<[string, Reply]>([
+        ['the day is read', OPEN_DAY],
+        ['the day is not read', 'lost'],
+    ])('"is saved already" goes with the Undo of that save: %s', async (_name, reply) => {
+        const mounted = await openWithCount();
+        server.page = { ...PAGE, evening: SAVED };
+        await save(mounted, SAVED_ALREADY, DAY, LOOK_AT_UNDO);
+        expect(mounted.text()).toContain('is saved already.');
+        server.page = PAGE;
+        await tap(mounted, 'Undo', UNDONE, reply);
+        expect(mounted.text()).not.toContain('is saved already.');
+    });
+
+    it('"is saved already" goes when the day that is read is not saved', async () => {
+        const mounted = await open();
+        await tap(mounted, 'We were closed');
+        await look(READY_TO_REST);
+        await save(mounted, SAVED_ALREADY, OPEN_DAY);
+        expect(mounted.text()).not.toContain('is saved already.');
+        expect(mounted.text()).toContain('Not closed yet');
+    });
+
+    const UNKNOWN: Evening = {
+        ...OPEN,
+        state: 'unknown',
+        why: 'Someone is changing this day. Load it again.',
+    };
+
+    it.each<[string, () => Promise<Mounted>, string[], string[]]>([
+        ['typed', openWithCount, ['In the drawer now', 'Sold₱3,850', 'Save'], ['is saved already', 'Load again']],
+        ['the boxes, empty', () => open(), ['In the drawer now', 'Save'], ['Saved at', 'Load again']],
+        ['a saved day', saved, ['Sold₱3,850', 'today: ₱3,850', 'Undo'], ['No answer yet']],
+        ['a rest day', rest, ['Closed', 'We were open'], ['In the drawer now', 'Saved at']],
+    ])('the page does not know the state of the day, and the card stays: %s', async (_name, show, has, hasNot) => {
+        const mounted = await show();
+        const sent = server.sent.length;
+        await arrives(mounted, UNKNOWN);
+        for (const words of has) expect(mounted.text()).toContain(words);
+        for (const words of hasNot) expect(mounted.text()).not.toContain(words);
+        expect(server.sent).toHaveLength(sent);
+        const asked = server.asked.length;
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(server.asked).toHaveLength(asked + 1);
+    });
+
+    it('"Load again" stays with the numbers when the state is unknown by then', async () => {
+        const mounted = await openWithCount();
+        await arrives(mounted, SAVED, SAVED_ALREADY);
+        server.page = { ...PAGE, evening: UNKNOWN };
+        await tap(mounted, 'Load again');
+        await tap(mounted, 'Leave them');
+        expect(mounted.text()).toContain('No answer yet. Try again.');
+        expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('3,270');
+    });
+
+    it.each<[string, Reply[], string]>([
+        ['saved', [DAY, LOOK_AT_UNDO], 'Sold₱3,850'],
+        ['open', [OPEN_DAY], 'In the drawer now'],
+        ['a rest day', [{ ...OPEN_DAY, state: 'rest' }], 'We were open'],
+        ['not shown', [{ answer: 'refused', why: UNKNOWN.why }], 'Someone is changing this day. Load it again.'],
+    ])('a page that begins without the state asks the door: %s', async (_name, replies, words) => {
+        const mounted = await open({ evening: UNKNOWN }, ...replies);
+        await settle(mounted);
+        expect(mounted.text()).toContain(words);
+        if (words !== 'Sold₱3,850') expect(mounted.text()).not.toContain('Saved at');
+    });
+
+    it('a page that begins without the state keeps the numbers of the tab and their Save', async () => {
+        await openWithCount();
+        const mounted = await open({ evening: UNKNOWN }, READY);
+        expect(mounted.find((props) => props.id === 'drawer_now').value).toBe('3,270');
+        expect(mounted.text()).toContain('Save');
+        expect(mounted.text()).not.toContain('is saved already');
+    });
+
     it('a day that is saved after the shop has a new day keeps its invoice line', async () => {
         const mounted = await openWithCount();
         await arrives(mounted, ON_THE_19TH);
