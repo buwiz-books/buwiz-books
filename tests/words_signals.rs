@@ -921,6 +921,8 @@ fn a_correction_asks_about_the_amount_before_it() {
         ("Yelo 90, sukli 10.", &["90", "10"]),
         ("Sabon 250, yelo 90, less 10.", &["90", "10"]),
         ("Yelo 90, change 10.", &[]),
+        ("Change 90 to 80.", &["90", "80"]),
+        ("Sabon 250, change yelo 90 to 80.", &["250", "90", "80"]),
         // A form says by itself what it takes back.
         ("Sabon 250, yelo 90, 95 pala.", &[]),
     ] {
@@ -939,6 +941,12 @@ fn a_count_that_can_be_the_price_asks_both_numbers() {
                     assert_eq!(asked.len(), 2, "{text} {asked:?}");
                 }
             }
+        }
+        for container in [
+            "box", "bags", "pack", "gallon", "galon", "sako", "tray", "bote", "lata", "case", "bundle",
+        ] {
+            let text = format!("{thing}3 {container} 300");
+            assert_eq!(always_asked(&text, &lists()), ["3", "300"], "{text}");
         }
         for measure in ["kilo", "pcs"] {
             let text = format!("{thing}90 {measure} 3");

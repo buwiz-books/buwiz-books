@@ -4,9 +4,11 @@
 use super::numbers::plain_key;
 use super::signals::{has_its_own_meaning, is_doubt};
 use super::slip::Lists;
-use super::{can_name_a_cost, has_a_second_meaning, is_any_month, is_counted, is_measure, is_month, is_percent_word};
+use super::{
+    can_name_a_cost, has_a_second_meaning, is_any_month, is_container, is_counted, is_measure, is_month,
+    is_percent_word,
+};
 
-/// The way of the money.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hint {
     CameToUs,
@@ -40,8 +42,8 @@ pub enum Says {
 /// name.
 ///
 /// In the forms of a count, COUNT is a number below 100 without a money mark. COUNTED is a thing that is counted and can
-/// not name a cost, MEASURE is such as "kilo", and ANY is each word that is counted. TIMES is "@", "*", "x", "times" or
-/// "tig", PER is "/", "per", "kada" or "bawat", and TIG-N is such as "tig-400".
+/// not name a cost, MEASURE is such as "kilo" and no container, and ANY is each word that is counted. TIMES is "@", "*",
+/// "x", "times" or "tig", PER is "/", "per", "kada" or "bawat", and TIG-N is such as "tig-400".
 ///
 /// In the forms of a date, MONTH is a month with no other meaning and ANY-MONTH each of them. DAY is 1 to 31, also such as
 /// "18th", "ika-18" and "18-20", YEAR is such as 2027, DATE is a date in digits with its year, and SHORT-DATE is such as
@@ -368,7 +370,7 @@ fn fits(slot: &str, items: &[Item], known: &Known) -> bool {
         ("TIMES", [Item::Sign(sign)]) => matches!(sign, '@' | '*'),
         ("PER", [Item::Sign(sign)]) => *sign == '/',
         ("COUNTED", [word]) => word.key().is_some_and(|key| is_counted(key) && !can_name_a_cost(key)),
-        ("MEASURE", [word]) => word.key().is_some_and(is_measure),
+        ("MEASURE", [word]) => word.key().is_some_and(|key| is_measure(key) && !is_container(key)),
         ("ANY", [word]) => word
             .key()
             .is_some_and(|key| is_counted(key) || has_a_second_meaning(key)),
@@ -388,19 +390,18 @@ pub(super) fn is_title(key: &str) -> bool {
     TITLES.contains(&key)
 }
 
-/// Whether these words are the name of one person of the list. A title can be left out when only one person fits.
 fn is_in_list(words: &[Item], people: &[Vec<String>]) -> bool {
-    let Some(words) = words.iter().map(Item::key).collect::<Option<Vec<&str>>>() else {
-        return false;
-    };
-    let is_exact = |name: &Vec<String>| name.iter().eq(&words);
-    let without_a_title = |words: &[&str]| -> Vec<String> {
-        let words = words.iter().filter(|word| !is_title(word));
-        words.map(ToString::to_string).collect()
-    };
-    let rest = without_a_title(&words);
+    let words = words.iter().map(Item::key).collect::<Option<Vec<&str>>>();
+    words.is_some_and(|words| person_in_list(&words, people).is_some())
+}
+
+/// The one person of the list with this name. A title can be left out when only one person fits.
+pub(super) fn person_in_list<'a>(words: &[&str], people: &'a [Vec<String>]) -> Option<&'a Vec<String>> {
+    let rest: Vec<&str> = words.iter().copied().filter(|word| !is_title(word)).collect();
     let fits = |name: &&Vec<String>| name.iter().filter(|word| !is_title(word)).eq(&rest);
-    people.iter().any(is_exact) || (!rest.is_empty() && people.iter().filter(fits).count() == 1)
+    let mut fitting = people.iter().filter(fits);
+    let only = fitting.next().filter(|_| !rest.is_empty() && fitting.next().is_none());
+    people.iter().find(|name| name.iter().eq(words)).or(only)
 }
 
 /// The name of somebody who is not in the list. Words in small letters after a name can say what was paid.
