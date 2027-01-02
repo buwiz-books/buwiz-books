@@ -9,6 +9,7 @@ pub mod ai_models;
 pub mod ai_settings;
 pub mod ai_switches;
 pub mod ai_task_overrides;
+pub mod all_businesses;
 pub mod assistant;
 pub mod assistant_draft_preview;
 pub mod assistant_exceptions;

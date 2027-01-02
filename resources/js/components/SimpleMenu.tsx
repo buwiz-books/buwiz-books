@@ -1,10 +1,11 @@
 import type { ComponentType } from 'react';
 import { Link, usePage } from '@inertiajs/react';
-import { BookOpen, CalendarDays, Languages, LogOut, Smartphone } from 'lucide-react';
+import { BookOpen, CalendarDays, Languages, LogOut, Smartphone, Store } from 'lucide-react';
 import { useIsTouch } from '@/hooks/useBreakpoint';
+import { hasAllBusinesses } from '@/lib/atHand';
 import { signOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
-import { workspacePath, type SharedProps } from '@/types/books';
+import { workspacePath, type AtHand, type SharedProps } from '@/types/books';
 
 const LINE =
     'flex min-h-12 w-full items-center gap-3 rounded-xl px-3 text-base font-medium text-slate-700 transition-colors hover:bg-slate-200/70 aria-[current=page]:bg-slate-200/70 aria-[current=page]:font-bold dark:text-slate-200 dark:hover:bg-slate-800 dark:aria-[current=page]:bg-slate-800';
@@ -15,7 +16,7 @@ interface MenuLine {
     icon: ComponentType<{ className?: string }>;
 }
 
-export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
+export function SimpleMenu({ atHand, onNavigate }: { atHand: AtHand; onNavigate?: () => void }) {
     const { props, url } = usePage<SharedProps>();
     const { workspace, workspaces, last_workspace_id: lastId } = props;
     const { t } = useTexts();
@@ -25,6 +26,9 @@ export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
 
     const lines: MenuLine[] = [
         ...(books ? [{ href: workspacePath(books.slug, '/today'), label: t('Today'), icon: CalendarDays }] : []),
+        ...(hasAllBusinesses(workspaces.length, atHand)
+            ? [{ href: '/today', label: t('All my businesses'), icon: Store }]
+            : []),
         { href: '/account#language', label: t('Language'), icon: Languages },
         ...(isPhone ? [{ href: '/account#phone', label: t('This phone'), icon: Smartphone }] : []),
         ...(books

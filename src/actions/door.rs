@@ -17,6 +17,7 @@ use super::day_fix::DayFix;
 use super::day_rest::DayRest;
 use super::day_show;
 use super::kinds::{Blanks, NeedsBlank};
+use super::question_answer::QuestionAnswer;
 use super::receipts::{self, NewReceipt, Receipt};
 use super::shop_save::ShopSave;
 use super::start_numbers::StartNumbers;
@@ -269,6 +270,9 @@ pub(crate) async fn knock(
             Action::DayFix => Box::pin(open::<DayFix>(workspace_id, actor_user_id, role, listed, &act)).await,
             Action::DayRest => Box::pin(open::<DayRest>(workspace_id, actor_user_id, role, listed, &act)).await,
             Action::DayShow => Box::pin(show_day(workspace_id, actor_user_id, role, listed, &act)).await,
+            Action::QuestionAnswer => {
+                Box::pin(open::<QuestionAnswer>(workspace_id, actor_user_id, role, listed, &act)).await
+            }
             Action::Undo => Box::pin(open::<Undo>(workspace_id, actor_user_id, role, listed, &act)).await,
         };
         answer?.or_roll_back()

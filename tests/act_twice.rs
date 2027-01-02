@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use shop::{Business, NOTHING, ONE_COST, shop, with};
 use undo::undo_body;
 
+#[path = "support/asked.rs"]
+mod asked;
 #[path = "support/evening.rs"]
 mod evening;
 #[path = "support/external_database.rs"]
@@ -922,4 +924,59 @@ async fn a_day_that_changes_while_it_is_read_is_shown_in_one_version(_app: Appli
         .await?;
     }
     Ok(())
+}
+
+/// The second of two people who answer a question at the same moment is told that it is answered.
+#[laravel::test]
+async fn two_people_answer_a_question_at_the_same_moment(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        jen.done("cost.save", "ice-key-1", jen.ice(shop_id).await?, json!({}))
+            .await?;
+        let to_food = jen.answer_to("cost.word:ice", "50100", "always").await?;
+        let to_rent = jen.answer_to("cost.word:ice", "60200", "always").await?;
+        let one = jen.seen("question.answer", "answer-key-1", to_food).await;
+        let other = jen.seen("question.answer", "answer-key-2", to_rent).await;
+        let (saved, refused) = one_after_the_other(&jen, &mut third, one, other).await?;
+        assert_eq!(saved["answer"], "done", "{saved}");
+        let why = json!("This question is answered already.");
+        assert_eq!((&refused["answer"], &refused["why"]), (&json!("refused"), &why));
+        jen.assert_the_questions_fit().await?;
+
+        let id = jen.id;
+        let learned: Option<i64> = db::query!("SELECT COUNT(*) FROM learned_answers WHERE workspace_id = {id}")
+            .scalar()
+            .await?;
+        assert_eq!(learned, Some(1));
+        Ok(())
+    })
+    .await
+}
+
+/// Two saves with the same unknown word leave one question, and one that is saved during the answer leaves none.
+#[laravel::test]
+async fn a_word_is_asked_once_by_two_saves_and_not_during_its_answer(_app: Application) -> laravel::Result<()> {
+    in_own_database(async |jen, shop_id, mut third| {
+        let ice = async |amount: &str| -> laravel::Result<Value> {
+            Ok(with(jen.ice(shop_id).await?, json!({ "amount": amount })))
+        };
+        let one = jen.seen("cost.save", "ice-key-1", ice("90").await?).await;
+        let other = jen.seen("cost.save", "ice-key-2", ice("91").await?).await;
+        let (one, other) = one_after_the_other(&jen, &mut third, one, other).await?;
+        assert_eq!((&one["answer"], &other["answer"]), (&json!("done"), &json!("done")));
+        let question = |state: &str| vec![("cost.word:ice".to_string(), state.to_string())];
+        assert_eq!(jen.questions().await?, question("open"));
+
+        let always = jen.answer_to("cost.word:ice", "50100", "always").await?;
+        let always = jen.seen("question.answer", "answer-key-1", always).await;
+        let cost = jen.seen("cost.save", "ice-key-3", ice("92").await?).await;
+        let (answered, saved) = one_after_the_other(&jen, &mut third, always, cost).await?;
+        assert_eq!(
+            (&answered["answer"], &saved["answer"]),
+            (&json!("done"), &json!("done"))
+        );
+        assert_eq!(jen.questions().await?, question("done"));
+        jen.assert_the_questions_fit().await?;
+        Ok(())
+    })
+    .await
 }

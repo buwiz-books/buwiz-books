@@ -20,7 +20,7 @@ use crate::actions::evening::{shop_today_and_its_end, takes_day};
 use crate::actions::kinds::{Filled, Kind, name_key};
 use crate::actions::{Action, paper_rules};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
-use crate::models::{PlaceKind, Shop};
+use crate::models::{PlaceKind, Shop, WorkspaceRole};
 use crate::tenancy::{CurrentWorkspace, with_workspace_context};
 
 #[derive(Serialize, db::FromRow)]
@@ -219,6 +219,36 @@ async fn evening_of_the_address(
     }))
 }
 
+/// One day of a shop as `day.show` gives it, or the sentence of the door when it does not show that day.
+pub(super) async fn day_of_the_door(
+    workspace_id: Uuid,
+    user_id: i64,
+    role: WorkspaceRole,
+    shop_id: Uuid,
+    day: Date,
+) -> laravel::Result<Result<Value, String>> {
+    let blanks = json!({ "shop": shop_id, "day": day });
+    let look = Act {
+        action: Action::DayShow.listed().name.into(),
+        version: Action::DayShow.listed().version,
+        repeat_key: "the-page-today".into(),
+        save: false,
+        seen_hash: None,
+        blanks: blanks.as_object().cloned().unwrap_or_default(),
+        answers: Answers::default(),
+    };
+    match door::knock(workspace_id, user_id, role, look).await? {
+        Answer::Shown { shown } => Ok(Ok(shown)),
+        Answer::Refused { why, .. } => Ok(Err(why)),
+        Answer::Ready { .. }
+        | Answer::Done { .. }
+        | Answer::AlreadyDone { .. }
+        | Answer::AlreadyTakenBack { .. }
+        | Answer::NeedsBlank { .. }
+        | Answer::Question { .. } => Err(laravel::Error::msg("The door gave no day to show")),
+    }
+}
+
 /// Decided: the state of the day comes from `day.show`, so that the page and the door have one rule for it. The price is
 /// a second transaction for each page.
 ///
@@ -230,19 +260,10 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
         day,
         shop_today,
     } = asked_for;
-    let blanks = json!({ "shop": shop_id, "day": day });
-    let look = Act {
-        action: Action::DayShow.listed().name.into(),
-        version: Action::DayShow.listed().version,
-        repeat_key: "the-page-today".into(),
-        save: false,
-        seen_hash: None,
-        blanks: blanks.as_object().cloned().unwrap_or_default(),
-        answers: Answers::default(),
-    };
-    let answer = door::knock(current.workspace.id, current.member.user_id, current.role, look).await?;
-    let (state, why, one_invoice, receipt_id) = match answer {
-        Answer::Shown { shown } => {
+    let (workspace_id, user_id) = (current.workspace.id, current.member.user_id);
+    let shown = day_of_the_door(workspace_id, user_id, current.role, shop_id, day).await?;
+    let (state, why, one_invoice, receipt_id) = match shown {
+        Ok(shown) => {
             let sold: Option<Decimal> = serde_json::from_value(shown["numbers"]["sold"].clone())?;
             let country = current.workspace.country_code.as_deref();
             let currency = &current.workspace.functional_currency;
@@ -250,15 +271,7 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
             let receipt_id = serde_json::from_value(shown["receipt_id"].clone())?;
             (shown["state"].clone(), None, one_invoice, receipt_id)
         }
-        Answer::Refused { why, .. } => (json!("unknown"), Some(why), None, None),
-        Answer::Ready { .. }
-        | Answer::Done { .. }
-        | Answer::AlreadyDone { .. }
-        | Answer::AlreadyTakenBack { .. }
-        | Answer::NeedsBlank { .. }
-        | Answer::Question { .. } => {
-            return Err(laravel::Error::msg("The door gave no day to show"));
-        }
+        Err(why) => (json!("unknown"), Some(why), None, None),
     };
     Ok(Evening {
         shop: shop_id,
@@ -275,7 +288,7 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
 ///
 /// Decided: it is the earliest "today" of the open shops, by the clock of the door, so that the door takes it for each of
 /// them. The price is that a shop whose day began already starts on the day before while another one is still open.
-fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
+pub(super) fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
     let days = shops.iter().map(|shop| shop_today_and_its_end(timezone, shop));
     let earliest = days.reduce(|(day, end), (other_day, other_end)| (day.min(other_day), end.min(other_end)));
     earliest.unwrap_or_else(|| {

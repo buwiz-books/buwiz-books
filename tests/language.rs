@@ -136,6 +136,15 @@ const SAID_BY_THE_DOOR: &[&str] = &[
     "A place of this evening is missing",
     "The row of this day is gone",
     "The day of this receipt is gone",
+    "Choose an account.",
+    "Where does “:what” belong?",
+    "Some saves do not fit the books.",
+    "This question is not in this business.",
+    "This question is not answered here.",
+    "This question is answered already.",
+    "This account is not in this business, or takes no costs.",
+    "The answer of this receipt is gone",
+    "A newer answer took the place of this one.",
 ];
 
 /// Only a program that makes its own keys can get this one.

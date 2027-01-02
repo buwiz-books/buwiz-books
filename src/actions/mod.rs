@@ -1,5 +1,6 @@
 //! What the app does for a card.
 
+pub(crate) mod answers;
 pub(crate) mod books;
 #[cfg(test)]
 mod books_tests;
@@ -14,6 +15,7 @@ pub(crate) mod door;
 pub(crate) mod evening;
 pub mod kinds;
 pub mod paper_rules;
+mod question_answer;
 pub mod receipts;
 mod shop_save;
 pub(crate) mod start_numbers;
@@ -73,8 +75,19 @@ pub(crate) enum TakenBack {
     Day,
     /// As a fix: the day is again what it was before the fix.
     Fix,
+    /// As an answer: it is forgotten, and its row stays.
+    Answer,
     /// It can not be. The words say what to do instead.
     Never(&'static str),
+}
+
+impl TakenBack {
+    pub fn is_possible(self) -> bool {
+        match self {
+            Self::Cost | Self::Start | Self::Day | Self::Fix | Self::Answer => true,
+            Self::Never(_) => false,
+        }
+    }
 }
 
 /// An action as data.
@@ -100,11 +113,12 @@ pub(crate) enum Action {
     DayRest,
     DayShow,
     StartNumbers,
+    QuestionAnswer,
     Undo,
 }
 
 impl Action {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::ShopSave,
         Self::CostSave,
         Self::StartNumbers,
@@ -112,6 +126,7 @@ impl Action {
         Self::DayFix,
         Self::DayRest,
         Self::DayShow,
+        Self::QuestionAnswer,
         Self::Undo,
     ];
 
@@ -124,6 +139,7 @@ impl Action {
             Self::DayFix => &DAY_FIX,
             Self::DayRest => &DAY_REST,
             Self::DayShow => &DAY_SHOW,
+            Self::QuestionAnswer => &QUESTION_ANSWER,
             Self::Undo => &UNDO,
         }
     }
@@ -376,6 +392,21 @@ static DAY_SHOW: Listed = Listed {
     effect: Effect::Show,
     who: Who::Member,
     taken_back: TakenBack::Never("This was only shown, so there is nothing to take back."),
+};
+
+static QUESTION_ANSWER: Listed = Listed {
+    name: "question.answer",
+    version: 1,
+    words: "Answer a question",
+    blanks: &[
+        needed("question", Kind::Record),
+        needed("account", Kind::Account),
+        needed("holds", Kind::Choice(question_answer::HOLDS)),
+    ],
+    effect: Effect::Set,
+    // The right of `cost.save`, which is the action behind every question that has an answer.
+    who: Who::MayBook,
+    taken_back: TakenBack::Answer,
 };
 
 static UNDO: Listed = Listed {

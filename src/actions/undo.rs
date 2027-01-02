@@ -13,6 +13,7 @@ use super::day_close::{self, StandingDay};
 use super::day_fix::StandingFix;
 use super::door::{Plan, Save, Work, Written, write_this_today};
 use super::kinds::{Blanks, NeedsBlank};
+use super::question_answer::{self, StandingAnswer};
 use super::receipts::{self, Receipt};
 use super::start_numbers::{self, StandingStart};
 use super::{Action, TakenBack};
@@ -54,6 +55,11 @@ impl Work for Undo {
             TakenBack::Cost => cost_save::hold_saved(workspace_id, &receipt).await?,
             TakenBack::Start => start_numbers::hold_saved(workspace_id, &receipt).await?,
             TakenBack::Day | TakenBack::Fix => day_close::hold_saved(workspace_id, &receipt).await?,
+            TakenBack::Answer => {
+                // A save holds the workspace row when it leaves a question, so this takes them in the same order.
+                PeriodCloseService::lock_workspace_for_share(workspace_id).await?;
+                question_answer::hold_saved(workspace_id, &receipt).await?;
+            }
             TakenBack::Never(_) => {}
         }
         PeriodCloseService::lock_workspace_for_share(workspace_id).await
@@ -77,12 +83,13 @@ impl Work for Undo {
             TakenBack::Start => Standing::Start(StandingStart::of(workspace_id, &receipt).await?),
             TakenBack::Day => Standing::Day(StandingDay::of(workspace_id, &receipt).await?),
             TakenBack::Fix => Standing::Fix(Box::new(Box::pin(StandingFix::of(workspace_id, &receipt)).await?)),
+            TakenBack::Answer => Standing::Answer(StandingAnswer::of(workspace_id, &receipt).await?),
             TakenBack::Never(why) => return Err(laravel::Error::msg(why)),
         };
         let mut lines = Vec::new();
         for record in standing.records() {
             let parts = match &standing {
-                Standing::Cost(_) | Standing::Start(_) | Standing::Day(_) => Vec::new(),
+                Standing::Cost(_) | Standing::Start(_) | Standing::Day(_) | Standing::Answer(_) => Vec::new(),
                 Standing::Fix(_) => books::parts_before(workspace_id, &record, receipt.id).await?,
             };
             lines.extend(books::planned_lines(workspace_id, &record, parts).await?);
@@ -137,6 +144,7 @@ enum Standing {
     Start(StandingStart),
     Day(StandingDay),
     Fix(Box<StandingFix>),
+    Answer(StandingAnswer),
 }
 
 impl Standing {
@@ -146,6 +154,8 @@ impl Standing {
             Self::Start(start) => vec![start.record()],
             Self::Day(day) => day.records(),
             Self::Fix(fix) => fix.records(),
+            // It has no entry.
+            Self::Answer(_) => Vec::new(),
         }
     }
 
@@ -155,6 +165,7 @@ impl Standing {
             Self::Start(start) => (&start.what, start.first_day, &start.currency),
             Self::Day(day) => (&day.what, day.day, &day.currency),
             Self::Fix(fix) => fix.what_day_and_currency(),
+            Self::Answer(answer) => (&answer.their_words, answer.starts_on, &answer.currency),
         }
     }
 }
@@ -193,6 +204,7 @@ impl Plan for UndoPlan {
             Standing::Start(start) => start.take_back(save, self.receipt_id).await,
             Standing::Day(day) => day.take_back(save, self.receipt_id).await,
             Standing::Fix(fix) => Box::pin(fix.take_back(save, self.receipt_id)).await,
+            Standing::Answer(answer) => answer.take_back(save, self.receipt_id).await,
         }
     }
 }

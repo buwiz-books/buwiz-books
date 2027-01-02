@@ -868,7 +868,7 @@ async fn a_refused_save_returns_to_its_page_after_signing_in(app: Application) -
     ] {
         let guest = save_from(elsewhere).await;
         guest.assert_redirect_to("/login");
-        sign_in(&guest).await.assert_redirect_to("/w/first");
+        sign_in(&guest).await.assert_redirect_to("/today");
     }
 
     // The page that the person asked for last wins.
@@ -1083,7 +1083,7 @@ async fn keeper_of_two_businesses_opens_carwash(app: &Application) -> laravel::R
         .json(json!({ "email": keeper.email, "password": "password", "remember": true }))
         .await;
     assert_eq!(last_opened(app, &signed_in).await, None);
-    assert_start_page(app, &signed_in, "/w/carinderia").await;
+    assert_start_page(app, &signed_in, "/today").await;
     visit(app, "/w/carwash/transactions", &signed_in).await.assert_ok();
     Ok((keeper, signed_in))
 }
@@ -1115,19 +1115,19 @@ async fn the_business_opened_last_outlives_the_session(app: Application) -> lara
     let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
     app.travel(3.hours());
     assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
-    assert_start_page(&app, &signed_in, "/w/carwash").await;
+    assert_start_page(&app, &signed_in, "/today").await;
 
     app.post("/login")
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
         .json(json!({ "email": keeper.email, "password": "password" }))
         .await
-        .assert_redirect_to("/w/carwash");
+        .assert_redirect_to("/today");
     Ok(())
 }
 
 #[laravel::test]
-async fn a_business_that_the_person_left_gives_way_to_the_oldest(app: Application) -> laravel::Result<()> {
+async fn a_business_that_the_person_left_gives_way_to_the_other_one(app: Application) -> laravel::Result<()> {
     let (keeper, signed_in) = keeper_of_two_businesses_opens_carwash(&app).await?;
     let keeper_id = keeper.id as i64;
     db::query!(
@@ -1187,10 +1187,7 @@ async fn businesses_of_the_same_moment_keep_the_order_of_joining(app: Applicatio
             .update()
             .await?;
         }
-        app.get("/home")
-            .acting_as(&person)
-            .await
-            .assert_redirect_to(format!("/w/{}", order[0]));
+        app.get("/home").acting_as(&person).await.assert_redirect_to("/today");
         let list = app
             .get("/workspaces")
             .acting_as(&person)
@@ -1241,7 +1238,7 @@ async fn a_request_in_the_background_keeps_the_business_opened_last(app: Applica
             .assert_ok();
     }
     assert_eq!(last_opened(&app, &signed_in).await.as_deref(), Some("Carwash"));
-    assert_start_page(&app, &signed_in, "/w/carwash").await;
+    assert_start_page(&app, &signed_in, "/today").await;
     Ok(())
 }
 
