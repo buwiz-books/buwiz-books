@@ -10,11 +10,11 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::today::{Named, OfferedPerson, OfferedShop, offered_people, offered_shops, open_shops};
-use crate::accounting::seconds_until_next_date;
+use super::today::{Named, OfferedPerson, OfferedShop, day_of_the_cards, offered_people, offered_shops, open_shops};
 use crate::actions::evening::shop_today_and_its_end;
 use crate::actions::{Action, start_numbers};
 use crate::http::handlers::workspaces::{current_workspace, shared_workspace_props};
+use crate::models::Shop;
 use crate::tenancy::with_workspace_context;
 
 /// A shop as the blanks of `shop.save`, so that the card sends back what it got.
@@ -55,10 +55,10 @@ struct FirstNumbers {
     people: Vec<OfferedPerson>,
 }
 
-async fn first_numbers(workspace_id: Uuid, timezone: &str) -> laravel::Result<FirstNumbers> {
+async fn first_numbers(workspace_id: Uuid, timezone: &str, open_shops: &[Shop]) -> laravel::Result<FirstNumbers> {
     let mut starts = Vec::new();
-    for shop in open_shops(workspace_id).await? {
-        let (shop_today, _) = shop_today_and_its_end(timezone, &shop);
+    for shop in open_shops {
+        let (shop_today, _) = shop_today_and_its_end(timezone, shop);
         let (receipt, blanks) = match start_numbers::standing(workspace_id, shop.id).await? {
             Some(standing) => (Some(standing.id), Some(standing.blanks)),
             None => (None, None),
@@ -90,16 +90,18 @@ async fn people_who_can_close(workspace_id: Uuid) -> laravel::Result<Vec<Named<S
 }
 
 /// The cards of a shop. A page that is open already asks for JSON, and gets the shops, the people who can close
-/// them, the first numbers, and when the day of the business ends.
+/// them, the first numbers, and when the day of a shop ends.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
     let current = current_workspace(&request)?;
-    let day_ends_in = seconds_until_next_date(laravel::now().timestamp(), &current.workspace.timezone);
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let timezone = current.workspace.timezone.clone();
     let (can_save, can_start) = [Action::ShopSave, Action::StartNumbers]
         .map(|action| action.listed().who.includes(role))
         .into();
-    let (shops, people, first) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
+    let (day_ends_in, shops, people, first) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
+        let open_shops = open_shops(ws_id).await?;
+        // Before the days, so that a day that ends meanwhile is asked for again at once.
+        let (_, day_ends_in) = day_of_the_cards(&open_shops, &timezone);
         // A person who left the business does not close the shop any more, so the blank is empty for them.
         let shops: Vec<LoadedShop> = db::query!(
             "SELECT s.updated_at, s.id::text AS shop, s.name, s.colour, to_char(s.closes_at, 'HH24:MI') AS closes_at, s.open_days,
@@ -118,8 +120,8 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         // Decided: a list that only a card offers is empty for a role without that card, because the page data holds only
         // what the person may use. The price is that a person with a new role loads the page again.
         let people = if can_save { people_who_can_close(ws_id).await? } else { Vec::new() };
-        let first = if can_start { first_numbers(ws_id, &timezone).await? } else { FirstNumbers::default() };
-        Ok((shops, people, first))
+        let first = if can_start { first_numbers(ws_id, &timezone, &open_shops).await? } else { FirstNumbers::default() };
+        Ok((day_ends_in, shops, people, first))
     })
     .await?;
     if request.wants_json() {

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use act_page::{blanks_of, names};
 use app::accounting::{date_in_timezone, seconds_until_next_date};
+use app::models::User;
 use laravel::db;
 use laravel::str;
 use laravel::testing::prelude::*;
@@ -229,6 +230,71 @@ async fn after_midnight_the_card_has_the_day_that_the_door_takes(app: Applicatio
     Ok(())
 }
 
+/// The table in docs/plans/blueprint/steps/step-1.md, "When a page with the day of a shop asks again".
+#[laravel::test]
+async fn a_page_asks_again_when_a_day_that_it_shows_ends(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    let viewer = jen.member("viewer").await?;
+    let asks = async |user: &User, url: &str| -> Value {
+        let asked = app
+            .get(url)
+            .acting_as(user)
+            .header("X-Books-Person", user.id.to_string())
+            .header("Accept", "application/json")
+            .await;
+        asked.assert_status(200);
+        asked.json()
+    };
+    let rows: [(&[&str], &str, &[&str], u64); 11] = [
+        (&[], "18T23:59:59", &[], 1),
+        (&[], "19T00:00:00", &[], 86_400),
+        (&["04:00"], "18T23:59:59", &["18"], 14_401),
+        (&["04:00"], "19T00:00:00", &["18"], 14_400),
+        (&["04:00"], "19T03:59:59", &["18"], 1),
+        (&["04:00"], "19T04:00:00", &["19"], 86_400),
+        (&["04:00"], "19T04:00:01", &["19"], 86_399),
+        (&["04:00", "02:00"], "19T01:59:59", &["18", "18"], 1),
+        (&["04:00", "02:00"], "19T02:00:00", &["18", "19"], 7_200),
+        (&["04:00", "02:00"], "19T03:59:59", &["18", "19"], 1),
+        (&["04:00", "02:00"], "19T04:00:00", &["19", "19"], 79_200),
+    ];
+    let mut shops = Vec::new();
+    for (ends, time, days, seconds) in rows {
+        for (at, end) in ends.iter().copied().enumerate().skip(shops.len()) {
+            let id = jen
+                .save_shop(&format!("shop-key-{at}"), shop(&format!("Shop {at}")))
+                .await;
+            db::query!("UPDATE shops SET day_ends_at = {end}::time WHERE id = {id}")
+                .update()
+                .await?;
+            shops.push(id);
+        }
+        app.travel_to(format!("2027-01-{time}+08:00").parse::<Timestamp>()?);
+        let page = asks(&jen.owner, "/w/carinderia/shop").await;
+        let starts = page["first"]["starts"].as_array().expect("the first numbers");
+        let shown: Vec<_> = shops
+            .iter()
+            .map(|id| starts.iter().find(|start| start["shop"] == json!(id)).expect("a shop")["shop_today"].clone())
+            .collect();
+        let days: Vec<_> = days.iter().map(|day| json!(format!("2027-01-{day}"))).collect();
+        assert_eq!(
+            (shown, &page["day_ends_in"]),
+            (days, &json!(seconds)),
+            "{ends:?} {time}"
+        );
+
+        // Whoever looks, and on the other pages with the day of a shop.
+        for (user, url, seconds) in [
+            (&viewer, "/w/carinderia/shop", seconds),
+            (&jen.owner, "/w/carinderia/today", seconds),
+            (&jen.owner, "/today", seconds.min(3_600)),
+        ] {
+            assert_eq!(asks(user, url).await["day_ends_in"], seconds, "{url} {ends:?} {time}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn the_day_ends_at_midnight_in_the_zone_of_the_business() {
     for (now, timezone, seconds) in [
@@ -263,7 +329,7 @@ async fn an_open_page_gets_only_the_shops_and_who_can_close_them(app: Applicatio
     assert_eq!(
         now.json(),
         json!({
-            "day_ends_in": 12 * 3600, "shops": page["shops"], "people": page["people"], "first": page["first"],
+            "day_ends_in": 16 * 3600, "shops": page["shops"], "people": page["people"], "first": page["first"],
         })
     );
     assert!(now.json()["shops"][0]["updated_at"].is_string());

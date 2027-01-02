@@ -90,10 +90,10 @@ const DONE_START = { answer: 'done', receipt: RECEIPT };
 const LOOK_AT_UNDO = { answer: 'ready', lines: [], seen_hash: 'undo-1' };
 
 /** The page asks when it opens, and gets these first numbers. */
-function serves(start: LoadedStart, more: Partial<TodayShopProps> = {}) {
+function serves(start: LoadedStart, more: Partial<TodayShopProps> & { day_ends_in?: number } = {}) {
     server.page = { ...SHOP, first: first(start), ...more } as unknown as typeof server.page;
 }
-async function openShop(props: Partial<TodayShopProps> = {}): Promise<Mounted> {
+async function openShop(props: Partial<TodayShopProps> & { day_ends_in?: number } = {}): Promise<Mounted> {
     serves(props.first?.starts[0] ?? START, props);
     const mounted = mount(<TodayShop {...SHOP} {...props} />);
     await settle(mounted);
@@ -418,6 +418,49 @@ describe('an owner with two shops taps the other shop and comes back', () => {
         await pick(mounted, 0);
         expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('');
         expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-18');
+    });
+});
+
+describe('the day of the shop ends at four while the page stays open', () => {
+    const TOMORROW = { ...START, shop_today: '2027-01-19' };
+    /** An hour before midnight, and then the seconds go by. Nobody looks at the page or touches it. */
+    async function overnight(
+        during: (mounted: Mounted) => Promise<void>,
+        next: LoadedStart = TOMORROW,
+        start: LoadedStart = START,
+    ) {
+        const now = { first: first(start), day_ends_in: 5 * 3600 };
+        const mounted = await openShop(now);
+        await during(mounted);
+        const before = valueOf(mounted, 'shop-1.first_day');
+        serves(next);
+        await vi.advanceTimersByTimeAsync(5 * 3_600_000);
+        await settle(mounted);
+        expect(valueOf(mounted, 'shop-1.first_day')).toBe(before);
+        expect(server.asked).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await settle(mounted);
+        expect(server.asked).toHaveLength(2);
+        return mounted;
+    }
+
+    it('an untouched card follows to the new day', async () => {
+        const mounted = await overnight(async () => {});
+        expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-19');
+    });
+
+    it('a typed card keeps its day and its numbers', async () => {
+        const mounted = await overnight(async (mounted) => {
+            mounted.change('shop-1.places.0.amount', '2,700');
+            await look(READY_START);
+        });
+        expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-18');
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
+    });
+
+    it('first numbers that stand keep their first day', async () => {
+        const mounted = await overnight(async () => {}, { ...SAVED_START, shop_today: '2027-01-19' }, SAVED_START);
+        expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-15');
     });
 });
 

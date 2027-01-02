@@ -106,6 +106,8 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let ((today, day_ends_in), asked_for, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
+            // Before the evening, so that a day that ends meanwhile is asked for again at once.
+            let day = day_of_the_cards(&open_shops, &timezone);
             let asked_for = evening_of_the_address(ws_id, &timezone, &open_shops, &asked).await?;
             // Only the cards offer people, so a role without a card gets none.
             let people = if can_save || can_close {
@@ -113,12 +115,7 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             } else {
                 Vec::new()
             };
-            Ok((
-                day_of_the_cards(&open_shops, &timezone),
-                asked_for,
-                offered_shops(ws_id).await?,
-                people,
-            ))
+            Ok((day, asked_for, offered_shops(ws_id).await?, people))
         })
         .await?;
     let evening = match asked_for {
@@ -297,6 +294,9 @@ async fn evening(current: &CurrentWorkspace, asked_for: AskedFor) -> laravel::Re
 ///
 /// Decided: it is the earliest "today" of the open shops, by the clock of the door, so that the door takes it for each of
 /// them. The price is that a shop whose day began already starts on the day before while another one is still open.
+///
+/// Decided: every page with the day of a shop takes its seconds from here, because its cards would else stay on a day that
+/// is over. The price is that a page with more shops asks at the end of each of their days.
 pub(super) fn day_of_the_cards(shops: &[Shop], timezone: &str) -> (Date, u64) {
     let days = shops.iter().map(|shop| shop_today_and_its_end(timezone, shop));
     let earliest = days.reduce(|(day, end), (other_day, other_end)| (day.min(other_day), end.min(other_end)));

@@ -1512,6 +1512,19 @@ const AMOUNTS = ['places.0.amount', 'places.1.amount', 'places.3.amount', 'owed_
     (name) => `shop-1.${name}`,
 );
 const FIRST_DAY = 'shop-1.first_day';
+/** The steps in which nobody types or presses on the card of the first numbers. */
+const NOT_ON_THE_CARD = [
+    'waits',
+    'answer',
+    'lost',
+    'every answer',
+    'seen again',
+    'other',
+    'another place',
+    'a night',
+    'reload',
+    'the other shop and back',
+];
 const BANK = { id: 'bank', name: 'BPI', takes_money: true, is_wallet: false };
 /** The blanks as the receipt has them: a line without a place or a name is not there. */
 const asSaved = (blanks: Blanks): Blanks =>
@@ -1544,6 +1557,9 @@ class StartWalk {
     private mounted!: Mounted;
     /** Goes up with each card, so that an answer knows whether its card is still there. */
     private cards = 0;
+    /** Whether the person typed or pressed on the card since it is there. */
+    private isPressedOn = false;
+    private readonly begins = Date.now();
     /** A save or an Undo got its answer on the card, and the page has not asked since. */
     private isAskDue = false;
     /** The receipts that each card heard of. The same one again is no news. */
@@ -1556,10 +1572,47 @@ class StartWalk {
         this.random = randomOf(seed);
     }
 
+    /** The seconds until the day of the shop ends. */
+    private endsIn = () => 86_400 - (Math.floor((Date.now() - this.begins) / 1000) % 86_400);
+
+    private today() {
+        const days = Math.floor((Date.now() - this.begins) / 86_400_000);
+        return new Date(Date.UTC(2027, 0, 18 + days)).toISOString().slice(0, 10);
+    }
+
+    /** This many seconds go by, and every answer arrives in two of them. */
+    private async passes(seconds: number) {
+        for (let gone = 0; gone < seconds; gone += 2) {
+            await vi.advanceTimersByTimeAsync(2_000);
+            await this.settle();
+            await this.answerAll();
+        }
+    }
+
+    /** The page stays open until the day of its shop is over, and every answer arrives. */
+    private async night() {
+        await this.answerAll();
+        const before = this.valueOf(FIRST_DAY);
+        // A page without an answer asks again after a minute.
+        await this.passes(62);
+        await vi.advanceTimersByTimeAsync(this.endsIn() * 1000);
+        // An answer that was late began its seconds later.
+        await this.passes(30);
+        const now = this.valueOf(FIRST_DAY);
+        if (now === undefined || before === undefined || this.pending.length > 0) return;
+        const isKept = [...this.tab.keys(), ...this.phone.keys()].some((name) => name.includes('start.numbers:shop-1'));
+        const stands = this.standing ? this.standing.blanks.first_day : this.today();
+        if (this.mounted.text().includes('Load again')) return;
+        const expected = isKept ? before : stands;
+        // Somebody pressed on it, and nothing is on it: it keeps its day, or is filled again.
+        if (this.isPressedOn && now === before) return;
+        if (now !== expected) this.broken.push(`S10: the first day is ${now}, and not ${expected as string}`);
+    }
+
     private values() {
         const start = {
             shop: 'shop-1',
-            shop_today: '2027-01-18',
+            shop_today: this.today(),
             receipt: this.standing?.id ?? null,
             blanks: this.standing?.blanks ?? null,
         } as LoadedStart;
@@ -1631,7 +1684,7 @@ class StartWalk {
     });
 
     private arrive(url: string, body?: string): object {
-        if (!url.endsWith('/act')) return { day_ends_in: 86_400, ...this.values() };
+        if (!url.endsWith('/act')) return { day_ends_in: this.endsIn(), ...this.values() };
         return this.door(JSON.parse(body!) as Knock);
     }
 
@@ -1808,6 +1861,7 @@ class StartWalk {
             'seen again': () => this.becomesVisible(),
             other: () => this.other(),
             'the other shop and back': () => this.otherShopAndBack(),
+            'a night': () => this.night(),
             'another place': () => {
                 this.places = this.places === CARINDERIA.places ? [...this.places, BANK] : CARINDERIA.places;
             },
@@ -1839,6 +1893,8 @@ class StartWalk {
         ];
         const name = this.random.pick([...often, ...Object.keys(steps)]);
         const said = await steps[name]();
+        if (['reload', 'the other shop and back'].includes(name)) this.isPressedOn = false;
+        if (!NOT_ON_THE_CARD.includes(name)) this.isPressedOn = true;
         this.trace.push(typeof said === 'string' ? `${name}: ${said}` : name);
         await this.settle();
         this.check();
