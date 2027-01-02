@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::forms::Hint;
-use super::numbers::plain_key;
+use super::forms::{Hint, Known, person_in_list, words_of_a_name};
 use super::numbers::{Amount, Ask, Cut, Name, Number, NumberName, PieceKind, Reading, Word, WordName};
 use super::said::{Said, said};
 use crate::actions::day_sum::DRAWER;
@@ -242,7 +241,7 @@ pub fn check(cut: &Cut, lists: &Lists, answer: &Answer) -> Result<Checked, Refus
         }
     }
     ask_about_two_for_one_blank(&mut found, &lines);
-    ask_about_both_lists(&mut found);
+    ask_about_both_lists(&mut found, &Known::of(lists).people);
     Ok(Checked::of(answer.action, found))
 }
 
@@ -518,9 +517,12 @@ fn holds_one_number(goes_to: GoesTo) -> bool {
     }
 }
 
-fn ask_about_both_lists(found: &mut [(NumberName, Found)]) {
-    let key = |person: &Person| match person {
-        Person::Known(name) | Person::New(name) => plain_key(name),
+fn ask_about_both_lists(found: &mut [(NumberName, Found)], people: &[Vec<String>]) {
+    let key = |person: &Person| {
+        let (Person::Known(name) | Person::New(name)) = person;
+        let words = words_of_a_name(name);
+        let said: Vec<&str> = words.iter().map(String::as_str).collect();
+        person_in_list(&said, people).cloned().unwrap_or(words)
     };
     let (mut not_paid, mut paid) = (BTreeSet::new(), BTreeSet::new());
     for (_, found) in found.iter() {

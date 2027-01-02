@@ -204,7 +204,6 @@ fn without_unseen_signs(text: &str) -> String {
     text.chars().filter(|sign| !is_unseen(*sign)).nfc().collect()
 }
 
-/// Whether nobody sees this sign.
 pub(crate) fn is_unseen(sign: char) -> bool {
     matches!(
         sign,

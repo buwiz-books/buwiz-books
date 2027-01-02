@@ -340,7 +340,7 @@ fn the_word_before_says_what_the_first_of_two_numbers_is() {
         ("alas 8 500 yelo", &["time", "ask"]),
         ("ika 8 500 yelo", &["ask", "ask"]),
         ("Enero 8 500 yelo", &["ask", "ask"]),
-        ("Jan. 8 500 yelo", &["8500 or 8 and 500"]),
+        ("Jan. 8 500 yelo", &["ask", "ask"]),
         ("#5 500", &["label", "500"]),
         ("no. 5 500", &["label", "500"]),
         ("table 5 500", &["label", "500"]),
@@ -712,8 +712,14 @@ fn a_spelling_that_no_list_knows_never_changes_an_amount() {
         // A name between two amounts is no part of a number.
         ("Palengke isang libo sweldo limandaan", &["1000", "500"]),
         ("benta tatlong libo renta limandaan", &["3000", "500"]),
+        ("yelo limangraan", &["ask"]),
+        ("Kaha 3,270, palengke limanglibo", &["3270", "5000"]),
+        ("sampunglibo", &["10000"]),
+        ("dalawanglibo't limandaan", &["2500"]),
+        ("twothousand", &["2000"]),
         // The limit: alone and without a word for money it is a word.
-        ("yelo limangraan", &[]),
+        ("yelo singkuwentta", &[]),
+        ("Nakaraan", &[]),
         // A word that is near a number joins no digits, and right after them a scale is asked.
         ("Kuryente 500 kwarto 300", &["500", "300"]),
         ("Sabon 250 shampu 120", &["250", "120"]),
@@ -734,6 +740,10 @@ fn a_word_that_is_nearly_a_scale_is_asked() {
         ("Yelo 3 hunderd sabon 250", &["ask", "250"]),
         ("Yelo ₱3 tousand", &["ask"]),
         ("Yelo 3 kilo 250", &["count", "250"]),
+        ("Bread 60 milk 90", &["60", "90"]),
+        ("Kape 60 oil 90", &["60", "90"]),
+        ("Kape 60 mix 90", &["60", "90"]),
+        ("Kape 60 libro 90", &["60", "90"]),
     ]);
 }
 
@@ -803,11 +813,19 @@ fn a_space_after_the_comma_of_thousands_is_asked() {
         ("₱1, 500", &["1500 or 1 and 500"]),
         ("P1, 500", &["1500 or 1 and 500"]),
         ("Kaha 12, 500.50, yelo 90", &["12500.5 or 12 and 500.5", "90"]),
-        ("1, 200, 300", &["ask"]),
+        ("1, 200, 300", &["1", "200", "300"]),
+        ("Yelo 90, 500, 300 kaha", &["90", "500", "300"]),
+        ("Php 100, 200, 300", &["100", "200", "300"]),
+        ("Yelo 90, 100, 120, 80", &["90", "100", "120", "80"]),
+        ("₱100, ₱200, 300", &["100", "200", "300"]),
+        ("100, 200 pesos, 300 pesos", &["100", "200", "300"]),
         ("GCash 780, 870 pala", &["780870 or 780 and 870"]),
         ("Yelo 90, 25", &["90", "25"]),
         ("1,200, 150", &["1200", "150"]),
         ("January 18, 500", &["date", "500"]),
+        ("Dec. 24 500", &["ask", "500"]),
+        ("Dec. 24 ₱500", &["date", "500"]),
+        ("Dec. 24, 500", &["date", "500"]),
     ]);
 }
 
@@ -839,14 +857,18 @@ fn an_hour_with_its_minutes_is_a_time() {
             "noon", "nn",
         ] {
             let text = format!("{hour} {part}");
-            assert_eq!(readings(&text), ["time"], "{text}");
+            // With a point and only a part of the day it can be a price.
+            let is_sure = hour.contains(':') || part.ends_with(['m', '.']);
+            assert_eq!(readings(&text), [if is_sure { "time" } else { "ask" }], "{text}");
         }
         assert_eq!(readings(&format!("alas {hour}")), ["time"]);
     }
     assert_read(&[
         ("alas-8.30", &["time"]),
         ("8.30pm", &["time"]),
-        ("Closed 8.30 ng gabi kaha 500", &["time", "500"]),
+        ("Closed 8.30 ng gabi kaha 500", &["ask", "500"]),
+        ("Closed 8:30 ng gabi kaha 500", &["time", "500"]),
+        ("Pamasahe 13.50 umaga, 13.50 gabi, kaha 500", &["ask", "ask", "500"]),
         ("Yelo 8.30", &["8.3"]),
         ("Alas otso 500", &["time", "500"]),
         ("Alas dose ₱500", &["time", "500"]),
@@ -895,11 +917,15 @@ fn a_container_is_counted() {
     assert_read(&[
         ("Yelo 3 bags @ 50", &["count", "3 x 50 = 150"]),
         ("3 galon", &["count"]),
-        ("Tubig 3 bote 90", &["count", "90"]),
-        ("Bigas 2 sako 90", &["count", "90"]),
+        ("Tubig 3 bote 90", &["ask", "ask"]),
+        ("Bigas 2 sako 90", &["ask", "ask"]),
+        ("Yelo 50 gallon 300", &["ask", "ask"]),
+        ("Yelo 50 box 200, kaha 500", &["ask", "ask", "500"]),
+        ("Ulam 80 tray 120", &["ask", "ask"]),
+        ("Yelo 3 box 90 each", &["count", "3 x 90 = 270"]),
+        ("Bigas, 2 sako, 2,400", &["count", "2400"]),
         ("Yelo 2 kilong 90", &["count", "90"]),
-        // Also when a place of the list has the word "box".
-        ("Yelo 3 box 90", &["count", "90"]),
+        ("Yelo 3 box 90", &["ask", "ask"]),
         ("Yelo 3 box at home 90", &["ask", "90"]),
     ]);
 }
@@ -1057,6 +1083,29 @@ proptest! {
     ) {
         let text = format!("{label}{number}{small} {word}{end}");
         prop_assert_eq!(&readings(&text)[0], "ask", "{}", text);
+    }
+
+    #[test]
+    fn a_piece_holds_no_more_than_one_choice_of_two_amounts(
+        amounts in proptest::collection::vec(
+            (
+                prop::sample::select(vec!["", "", "", "yelo ", "kaha "]),
+                prop::sample::select(vec!["", "", "", "₱", "Php "]),
+                prop::sample::select(vec!["1", "80", "90", "100", "120", "300", "500", "500.50", "1,200", "limandaan"]),
+                prop::sample::select(vec!["", "", "", " pesos"]),
+            ),
+            2..6,
+        ),
+    ) {
+        let text: Vec<String> = amounts.iter().map(|(label, mark, amount, after)| format!("{label}{mark}{amount}{after}")).collect();
+        let text = text.join(", ");
+        let cut = cut(&text);
+        let places = cut.numbers().map(|number| match number.reading {
+            Reading::Apart { .. } => 2,
+            Reading::One(_) | Reading::Choose(_) | Reading::Ask(_) | Reading::NotMoney(_) | Reading::Weak(_) => 1,
+        });
+        prop_assert!(places.sum::<usize>() >= amounts.len(), "{}", text);
+        prop_assert!(cut.numbers().all(|number| number.shown().matches(", ").count() < 2), "{}", text);
     }
 
     #[test]

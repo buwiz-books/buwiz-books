@@ -192,6 +192,9 @@ fn number_words(key: &str) -> Option<Vec<NumberWord>> {
     if let Some(word) = number_word(&key.replace('-', "")) {
         return Some(vec![word]);
     }
+    if let Some(words) = with_a_scale_at_its_end(key) {
+        return Some(words.to_vec());
+    }
     let parts: Vec<&str> = key.split('-').collect();
     // "Isa-isa" is "one by one".
     if key == "isa-isa" {
@@ -219,6 +222,35 @@ fn joined_words(before: &str, after: &str) -> Option<Vec<NumberWord>> {
         (None, None) => None,
         (Some(_), None) | (None, Some(_)) => Some(vec![LOOSE]),
     }
+}
+
+/// "Limanglibo", "apatnalibo" and "twothousand". The hundreds of Tagalog are in the list.
+fn with_a_scale_at_its_end(key: &str) -> Option<[NumberWord; 2]> {
+    let scales = TAGALOG.iter().chain(SPANISH_STYLE_AND_ENGLISH);
+    let scales = scales.filter(|(part, _)| matches!(part, Part::Hundred | Part::Thousand | Part::Mil));
+    let without_linker = [Some(key), key.strip_suffix("ng"), key.strip_suffix('g')];
+    // "Limangraan" is another spelling of a listed word, so it is asked.
+    let mut scales = scales
+        .flat_map(|(_, words)| *words)
+        .filter(|scale| !matches!(**scale, "daan" | "raan"));
+    scales.find_map(|scale| {
+        let number = without_linker
+            .iter()
+            .flatten()
+            .find_map(|key| key.strip_suffix(scale))?;
+        let number = [Some(number), number.strip_suffix("na"), number.strip_suffix('n')]
+            .into_iter()
+            .flatten()
+            .find_map(number_word)?;
+        Some([number, number_word(scale)?])
+    })
+}
+
+/// On no list a word with such an end is asked, also alone.
+fn ends_with_a_scale(key: &str) -> bool {
+    is_with_a_linker(key, |key| {
+        ["libo", "daan", "raan"].iter().any(|scale| key.ends_with(scale))
+    })
 }
 
 fn number_word(key: &str) -> Option<NumberWord> {
@@ -260,7 +292,6 @@ static PARTS_OF_NUMBER_WORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(||
         .collect()
 });
 
-/// Whether a word that no list knows looks like a number with another spelling.
 fn is_like_a_number(key: &str) -> bool {
     const ENDS: [&str; 12] = [
         "daan", "daang", "raan", "raang", "libo", "libong", "ampu", "ampung", "umpu", "umpung", "yentos", "ientos",
@@ -305,7 +336,6 @@ fn is_like_a_number(key: &str) -> bool {
         || listed_number_words().any(|word| is_near(key, word))
 }
 
-/// Whether two words differ in one letter, or in two when they are long. A short word is near too many others.
 fn is_near(key: &str, word: &str) -> bool {
     let most = match word.len() {
         0..6 => return false,
@@ -318,11 +348,10 @@ fn is_near(key: &str, word: &str) -> bool {
 /// A word that is nearly a scale, such as "tousand", "hunderd" and "libu". It is only asked about after a number.
 fn is_nearly_a_scale(key: &str) -> bool {
     /// Each with how many of its letters can differ.
-    const SCALES: [(&str, usize); 11] = [
+    const SCALES: [(&str, usize); 10] = [
         ("libo", 1),
         ("daan", 1),
         ("raan", 1),
-        ("mil", 1),
         ("thou", 1),
         ("tawsan", 1),
         ("tausan", 1),
@@ -331,7 +360,10 @@ fn is_nearly_a_scale(key: &str) -> bool {
         ("thousand", 2),
         ("hundred", 2),
     ];
-    number_words(key).is_none() && SCALES.iter().any(|(scale, most)| differ_by_at_most(key, scale, *most))
+    // A book is one letter away from a thousand.
+    key != "libro"
+        && number_words(key).is_none()
+        && SCALES.iter().any(|(scale, most)| differ_by_at_most(key, scale, *most))
 }
 
 fn differ_by_at_most(key: &str, word: &str, most: usize) -> bool {
@@ -450,6 +482,14 @@ fn listed_unit(key: &str) -> Option<&'static str> {
     let is_it = |spellings: &[&str]| is_with_a_linker(key, |key| spellings.contains(&key));
     let line = UNITS.iter().find(|(_, spellings)| is_it(spellings));
     line.map(|(unit, _)| *unit)
+}
+
+/// It can be bought too, so "50 box 200" has two prices or a count and a price.
+fn is_container(key: &str) -> bool {
+    matches!(
+        listed_unit(key),
+        Some("box" | "bag" | "pack" | "gallon" | "sack" | "tray" | "bottle" | "can" | "case" | "bundle")
+    )
 }
 
 fn is_measure(key: &str) -> bool {
@@ -609,7 +649,8 @@ mod tests {
             let text = format!("yelo 3 {spelling} 250");
             let count = &readings(&text)[0];
             let is_sure = *count == Reading::NotMoney(NotMoney::Count);
-            assert!(is_sure || (is_asked(count) && has_a_second_meaning(spelling)), "{text}");
+            let can_be_asked = has_a_second_meaning(spelling) || is_container(spelling);
+            assert!(is_sure || (is_asked(count) && can_be_asked), "{text}");
         }
     }
 
@@ -641,6 +682,35 @@ mod tests {
             }
             let (plain, linked) = (format!("{word} piso"), format!("{linked} piso"));
             assert_eq!(readings(&plain), readings(&linked), "{linked}");
+        }
+    }
+
+    #[test]
+    fn every_number_word_joined_to_a_scale_is_a_number() {
+        let words_of = |is_it: fn(Part) -> bool| {
+            let lists = TAGALOG.iter().chain(SPANISH_STYLE_AND_ENGLISH);
+            lists
+                .filter(move |(part, _)| is_it(*part))
+                .flat_map(|(_, words)| *words)
+        };
+        for number in words_of(|part| matches!(part, Part::Unit(_) | Part::Teen(_) | Part::Tens(_))) {
+            for scale in words_of(|part| matches!(part, Part::Hundred | Part::Thousand | Part::Mil)) {
+                for linker in ["", "ng", "g", "na", "n"] {
+                    let joined = format!("{number}{linker}{scale}");
+                    for text in [
+                        joined.clone(),
+                        format!("kaha 3,270, palengke {joined}"),
+                        format!("{joined} sa kaha"),
+                    ] {
+                        let cut = read(&text);
+                        assert!(cut.numbers().any(|number| number.shown() == joined), "{text}");
+                    }
+                    if *scale == "libo" {
+                        let apart = readings(&format!("{number} libo"));
+                        assert!(readings(&joined) == apart || *number == "isa", "{joined}");
+                    }
+                }
+            }
         }
     }
 

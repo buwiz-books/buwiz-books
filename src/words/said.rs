@@ -17,7 +17,6 @@ pub(super) struct Said {
     pub asks: Option<Question>,
 }
 
-/// The pieces between two ends.
 struct Clause<'a> {
     items: Vec<Item<'a>>,
     amounts: Vec<usize>,
@@ -173,13 +172,14 @@ fn signal_at(cut: &Cut, position: usize, can_correct: bool) -> Option<Question> 
     }
 }
 
-/// "Change" alone is the money that is given back.
+/// "Change to 80" and "change yelo 90 to 80". "Change" alone is the money that is given back.
 fn is_change_to(cut: &Cut, position: usize) -> bool {
     let key = |position: usize| match &cut.pieces.get(position)?.kind {
         PieceKind::Word(word) => Some(word.key.as_str()),
         PieceKind::Number(_) | PieceKind::Mark(_) => None,
     };
-    key(position) == Some("change") && key(position + 1) == Some("to")
+    let clause = (position + 1..cut.pieces.len()).take_while(|at| cut.ends[*at] == End::No);
+    key(position) == Some("change") && clause.into_iter().any(|at| key(at) == Some("to"))
 }
 
 fn read_sentence(clauses: &[Clause], known: &Known, is_last: bool, said: &mut [Said]) {

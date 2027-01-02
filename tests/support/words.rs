@@ -150,7 +150,6 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
         };
         let (before, own) = (at(position.checked_sub(1)), texts[position].as_str());
         let after = [1, 2, 3].map(|distance| at(Some(position + distance)));
-        let parts = ["umaga", "tanghali", "hapon", "gabi", "madaling", "noon", "nn"];
         let says_it = match why {
             // See `assert_counts_hide_nothing`.
             NotMoney::Count => true,
@@ -163,7 +162,6 @@ fn assert_what_is_no_money_says_it(cut: &Cut) {
                     || ["am", "pm", "o'clock"].contains(&after[0])
                     || matches!(after, ["a" | "p", ".", "m"])
                     || (own.ends_with(['a', 'p']) && matches!(after, [".", "m", _]))
-                    || (own.contains('.') && parts.contains(&after[usize::from(after[0] == "ng")]))
             }
             NotMoney::Percent => ["%", "percent", "porsyento", "porsiyento"].contains(&after[0]),
             NotMoney::Label => {

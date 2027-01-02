@@ -1044,6 +1044,25 @@ fn what_close_the_day_refuses_is_asked() {
 }
 
 #[test]
+fn a_name_without_its_title_is_the_listed_person_in_both_lists() {
+    let is_open = |people: &[&str]| {
+        let lists = Lists {
+            people: people.iter().map(ToString::to_string).collect(),
+            ..lists()
+        };
+        let cut = cut_with("Utang ni Nene 500, nagbayad si Aling Nene 300.", &lists);
+        let lines = json!([
+            { "number": "n1", "goes_to": "not_paid", "person_words": ["w3"] },
+            { "number": "n2", "goes_to": "old_debts_paid", "person": "p1" },
+        ]);
+        let checked = check_whole(&cut, &lists, &answer("day.close", &lines)).expect("a check");
+        checked.open.iter().all(|open| open.why == Question::InBothLists) && checked.open.len() == 2
+    };
+    assert!(is_open(&["Aling Nene"]));
+    assert!(!is_open(&["Aling Nene", "Ate Nene"]));
+}
+
+#[test]
 fn a_cost_has_its_own_blank() {
     let cost = |action: &str, line: Value| {
         check_whole(

@@ -16,9 +16,9 @@ use super::signals::{
 };
 use super::slip::Lists;
 use super::{
-    NumberWord, Part, can_name_a_cost, has_a_second_meaning, is_a_small_unit, is_any_month, is_counted,
-    is_like_a_number, is_measure, is_money_word, is_money_word_after_its_number, is_nearly_a_scale, is_part_of_the_day,
-    is_percent_word, links_a_count, number_words, unit,
+    NumberWord, Part, can_name_a_cost, ends_with_a_scale, has_a_second_meaning, is_a_small_unit, is_any_month,
+    is_container, is_counted, is_like_a_number, is_measure, is_money_word, is_money_word_after_its_number,
+    is_nearly_a_scale, is_part_of_the_day, is_percent_word, links_a_count, number_words, unit,
 };
 use crate::actions::kinds::{is_unseen, money, name_key};
 
@@ -165,7 +165,6 @@ impl Reading {
         }
     }
 
-    /// An amount for each of several.
     fn for_each(self, count: Option<i64>) -> Self {
         match (self, count) {
             (Self::One(each) | Self::Weak(each), Some(count)) => Self::times(count, &each),
@@ -284,6 +283,7 @@ pub fn cut(text: &str, lists: &Lists) -> Result<Cut, TooLong> {
     find_the_dates(&tokens, &ends, &mut runs);
     ask_about_odd_counts(&tokens, &ends, &mut runs);
     find_the_count(&tokens, &ends, &mut runs);
+    ask_about_containers(&tokens, &ends, &mut runs);
     ask_about_signals(&tokens, &ends, &mut runs);
     if is_turned {
         runs.iter_mut().for_each(|run| run.reading = UNCLEAR);
@@ -314,6 +314,7 @@ struct ReadRun {
     /// Where the thing that it can count ends, when that thing is no name of a cost.
     end_of_the_thing: Option<usize>,
     has_a_measure: bool,
+    has_a_container: bool,
     has_a_point: bool,
 }
 
@@ -366,6 +367,7 @@ fn read_runs(tokens: &[Token], ends: &[End], range: Range<usize>) -> Vec<ReadRun
                 quantity: run.quantity(),
                 end_of_the_thing: run.thing_after().map(|(_, distance)| end + distance),
                 has_a_measure: run.thing_after().is_some_and(|(thing, _)| is_measure(thing)),
+                has_a_container: run.thing_after().is_some_and(|(thing, _)| is_container(thing)),
                 has_a_point: run.own().iter().any(|token| token.key.contains('.')),
                 is_a_candidate: run.counted_thing().is_some()
                     && !matches!(reading, Reading::NotMoney(_) | Reading::Weak(_)),
@@ -429,7 +431,6 @@ fn clauses(ends: &[End]) -> Vec<Range<usize>> {
     clauses
 }
 
-/// The numbers of the date that fills these clauses.
 fn date_in(tokens: &[Token], clauses: Range<usize>, runs: &[ReadRun], is_at_the_start: bool) -> Option<Vec<usize>> {
     let found = matching_a_date(&items(tokens, clauses, runs), is_at_the_start)?;
     let is_sure = |number: &usize| runs[*number].reading == IS_IT_MONEY || runs[*number].has_a_money_mark;
@@ -447,8 +448,18 @@ fn keep_the_thousands_whole(tokens: &[Token], ends: &mut [End]) {
             && !group.has_a_sign_before
             && !(head.key.len() < 3 && (is_a_label(tokens, comma - 1) || is_after_the_word_of_a_day(tokens, comma - 1)))
     };
-    let commas = (1..tokens.len().saturating_sub(1)).filter(|comma| is_it(*comma));
+    let commas = (1..tokens.len().saturating_sub(1)).filter(|comma| is_it(*comma) && !is_in_a_list(tokens, *comma));
     commas.for_each(|comma| ends[comma] = End::No);
+}
+
+/// "90, 500, 300" has three amounts, and only two of them could stay beside one comma.
+fn is_in_a_list(tokens: &[Token], comma: usize) -> bool {
+    let is_comma_and_number = |tokens: &mut dyn Iterator<Item = &Token>| {
+        let mut without_marks = tokens.filter(|token| !token.is_money_mark);
+        without_marks.next().is_some_and(|next| next.sort == Sort::Mark(','))
+            && without_marks.next().is_some_and(Token::is_number)
+    };
+    is_comma_and_number(&mut tokens[..comma - 1].iter().rev()) || is_comma_and_number(&mut tokens[comma + 2..].iter())
 }
 
 fn is_all_digits(text: &str) -> bool {
@@ -511,14 +522,37 @@ fn ask_about_odd_counts(tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
         let [count, amount] = &mut runs[position - 1..=position] else {
             continue;
         };
-        let is_beside = count.end_of_the_thing.is_some_and(|end| {
-            (count.end..amount.start).all(|at| ends[at] == End::No)
-                && (end..amount.start).all(|at| tokens[at].is_money_mark)
-        });
+        let is_beside = is_right_before(tokens, ends, count, amount);
         let is_odd = count.has_a_money_mark
             || count.has_a_point
             || (count.has_a_measure && count.is_larger_than(&amount.reading));
         if is_beside && is_odd && count.is_money() && amount.is_money() {
+            count.reading = UNCLEAR;
+            amount.reading = UNCLEAR;
+        }
+    }
+}
+
+/// Whether only the thing that the first number can count, and a money mark, stand between the two.
+fn is_right_before(tokens: &[Token], ends: &[End], count: &ReadRun, amount: &ReadRun) -> bool {
+    count.end_of_the_thing.is_some_and(|end| {
+        (count.end..amount.start).all(|at| ends[at] == End::No)
+            && (end..amount.start).all(|at| tokens[at].is_money_mark)
+    })
+}
+
+/// Asks about both numbers of "Yelo 50 gallon 300", when no form makes the first one a count: a container can be bought
+/// too, so each of them can be a price.
+fn ask_about_containers(tokens: &[Token], ends: &[End], runs: &mut [ReadRun]) {
+    for position in 1..runs.len() {
+        let [count, amount] = &mut runs[position - 1..=position] else {
+            continue;
+        };
+        if count.has_a_container
+            && count.is_money()
+            && amount.is_money()
+            && is_right_before(tokens, ends, count, amount)
+        {
             count.reading = UNCLEAR;
             amount.reading = UNCLEAR;
         }
@@ -716,7 +750,6 @@ fn for_each(tokens: &[Token], run: &ReadRun) -> Option<ForEach> {
     (is_said && is_one).then_some(ForEach { unit })
 }
 
-/// Whether this token makes another amount of the numbers in its clause.
 fn changes_numbers(tokens: &[Token], position: usize) -> bool {
     let token = &tokens[position];
     match token.sort {
@@ -783,7 +816,6 @@ struct Token {
     /// How the token is compared: in lower case, and with the plain form of each sign. A name has no key, so it is in no
     /// list of words.
     key: String,
-    /// The key of a name.
     name: Option<String>,
     /// The plain form with its capitals, for the codes of money and for names.
     typed: String,
@@ -799,7 +831,6 @@ struct Token {
     has_a_dash_after: bool,
     /// It is a short form with a point, such as "Mr." The point does not end the sentence.
     has_its_point: bool,
-    /// The number in this word.
     parts: Option<Vec<NumberWord>>,
     /// The number in a word for an amount for each one, such as "tiglimandaan".
     parts_for_each: Option<Vec<NumberWord>>,
@@ -1188,7 +1219,7 @@ fn is_after_the_word_of_a_day(tokens: &[Token], start: usize) -> bool {
     is_day
         && start
             .checked_sub(1)
-            .is_some_and(|before| tokens[before].is_word(names_a_day))
+            .is_some_and(|before| tokens[before].is_word(names_a_day) || is_point_of_a_month(tokens, before))
 }
 
 /// The number of a line in a list, as in "1. Yelo 90" and "2) Sabon 250", or what looks like it, as in "1. 500".
@@ -1253,6 +1284,7 @@ fn begins_a_number(tokens: &[Token], ends: &[End], start: usize) -> bool {
         "daan" | "raan" | "daang" | "raang" => next.is_some_and(|next| next.is_word(is_money_word)),
         "grand" => false,
         "a" | "an" => next.is_some_and(Token::is_scale) && is_part(tokens, ends, start + 1),
+        _ if token.is_like_a_number && ends_with_a_scale(&token.key) => true,
         _ if token.is_like_a_number => {
             let joint = usize::from(next.is_some_and(|next| matches!(next.key.as_str(), "at" | "and" | "y")));
             let number = tokens.get(start + 1 + joint);
@@ -1507,7 +1539,6 @@ impl Run<'_> {
         joint.is_some_and(|joint| parts[joint + 1..].iter().all(is_small))
     }
 
-    /// Whether the clause goes on with a word at this distance after the number.
     fn has_a_word_after(&self, distance: usize) -> bool {
         let after = self.tokens.iter().skip(self.end + distance);
         first_with_a_meaning(after)
@@ -1611,15 +1642,12 @@ impl Run<'_> {
             _ => false,
         };
         let says_so = has_points || self.before(1) == "alas" || matches!(self.after(1), "am" | "pm" | "o'clock");
-        // "8.30 ng umaga": with its minutes an hour needs no more than the part of the day.
-        let has_minutes = matches!(self.own(), [only] if only.key.contains(['.', ':']) && is_hour_of_a_day(&only.key));
-        let part = if self.after(1) == "ng" {
-            self.after(2)
-        } else {
-            self.after(1)
-        };
-        let is_clock = has_minutes && (says_so || is_part_of_the_day(part) || matches!(part, "noon" | "nn"));
-        ((is_hour && says_so) || is_clock).then_some(NotMoney::Time)
+        ((is_hour || self.is_an_hour_with_a_point()) && says_so).then_some(NotMoney::Time)
+    }
+
+    /// "8.30", which can be a price too.
+    fn is_an_hour_with_a_point(&self) -> bool {
+        matches!(self.own(), [only] if only.key.contains('.') && is_hour_of_a_day(&only.key))
     }
 
     /// A day beside a month, a year after a day, and an hour before a part of the day. Only the form of a date makes them no
@@ -1662,9 +1690,11 @@ impl Run<'_> {
         let is_a_day = self.own()[0].sort == Sort::Digits && small.is_some_and(|day| (1..=31).contains(&day));
         let are_days = matches!(self.own(), [days] if is_a_range_of_days(&days.key));
         let is_day = (is_a_day && (is_near || ends_a_range)) || (are_days && is_near);
-        let is_hour = small.is_some_and(|hour| (1..=12).contains(&hour))
-            && self.after(1) == "ng"
-            && is_part_of_the_day(self.after(2));
+        let has_ng = self.after(1) == "ng";
+        let part = if has_ng { self.after(2) } else { self.after(1) };
+        let is_small_hour = small.is_some_and(|hour| (1..=12).contains(&hour)) && has_ng && is_part_of_the_day(part);
+        let is_hour = is_small_hour
+            || (self.is_an_hour_with_a_point() && (is_part_of_the_day(part) || matches!(part, "noon" | "nn")));
         (is_a_year || is_day || is_hour).then_some(IS_IT_MONEY)
     }
 
@@ -2092,7 +2122,6 @@ impl WordReader<'_> {
         self.words.get(self.next).map(|word| word.part)
     }
 
-    /// Takes the joint that stands here.
     fn joint(&mut self) -> Option<Part> {
         let joint = self.part().filter(|part| matches!(part, Part::At | Part::And))?;
         self.next += 1;
