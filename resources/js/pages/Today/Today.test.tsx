@@ -22,7 +22,7 @@ vi.mock('react', async (original) => ({
     ...(await import('@/components/reconciliations/testMount')).testHooks,
 }));
 vi.mock('@inertiajs/react', () => ({
-    Link: () => null,
+    Link: 'a',
     router: {
         reload: page.reload,
         post: page.post,
@@ -89,6 +89,7 @@ beforeEach(() => {
         removeEventListener: () => {},
     });
     vi.stubGlobal('window', {
+        location: { hash: '' },
         addEventListener: (_name: string, listener: () => void) => (getsFocus = listener),
         removeEventListener: () => {},
     });
@@ -117,7 +118,8 @@ type Mounted = ReturnType<typeof mount>;
 
 /** The shops as the server has them, when the page asks again. */
 function loadsNext(...shops: LoadedShop[]) {
-    shopsOfTheBusiness = () => new Response(JSON.stringify({ day_ends_in: DAY, shops, people: PEOPLE }));
+    shopsOfTheBusiness = () =>
+        new Response(JSON.stringify({ day_ends_in: DAY, shops, people: PEOPLE, first: NO_START.first }));
 }
 
 async function load(mounted: Mounted, label: string) {
@@ -173,7 +175,8 @@ const CARWASH: LoadedShop = {
     who_closes: '',
 };
 const PEOPLE = [{ id: '1', name: 'Jen' }];
-const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave shops={shops} people={PEOPLE} />;
+const NO_START = { canStart: false, first: { starts: [], shops: [], people: [] } };
+const shopPage = (...shops: LoadedShop[]) => <TodayShop canSave {...NO_START} shops={shops} people={PEOPLE} />;
 
 const valueOf = (mounted: Mounted, id: string) => mounted.find((props) => props.id === id).value;
 const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in props).disabled;
@@ -224,24 +227,57 @@ it('a page that stays open asks again when the day of the business ends, and a t
     expect(valueOf(touched, 'what')).toBe('Ice');
 });
 
-it.each([
-    'This day is saved. Take the day back, add the cost, and close it again.',
-    'This is before the first day of Cash on Hand, 2027-01-18.',
-])('a cost that is refused says why and stays open for a change: %s', async (why) => {
+it.each(['This day is after today.', 'This is before the first day of Cash on Hand, 2027-01-18.'])(
+    'a cost that is refused says why and stays open for a change: %s',
+    async (why) => {
+        const mounted = mount(<TodayShow {...TODAY} />);
+        mounted.change('amount', '90');
+        await look(READY);
+        await save(mounted, { answer: 'refused', why });
+        expect(mounted.text()).toContain(why);
+        expect(isReadOnly(mounted)).toBe(false);
+        expect(phone.size).toBe(0);
+
+        mounted.change('day', '2027-01-19');
+        expect(mounted.text()).not.toContain(why);
+        await look({ ...READY, seen_hash: 'hash-2' });
+        await save(mounted, ICE);
+        expect(sent.at(-1)).toMatchObject({
+            save: true,
+            seen_hash: 'hash-2',
+            blanks: { amount: '90', day: '2027-01-19' },
+        });
+        expect(mounted.text()).toContain('₱90.00');
+    },
+);
+
+const FIX_DAY = { shop: 'shop-1', day: '2027-01-18' };
+const fixLink = (mounted: Mounted) => mounted.find((props) => String(props.href).endsWith('#fix')).href;
+
+it('a cost from the drawer of a saved day leads to the fix of that day', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
     mounted.change('amount', '90');
     await look(READY);
-    await save(mounted, { answer: 'refused', why });
-    expect(mounted.text()).toContain(why);
-    expect(isReadOnly(mounted)).toBe(false);
-    expect(phone.size).toBe(0);
+    const why = 'This day is saved. Fix the day to add this cost.';
+    await save(mounted, { answer: 'refused', why, fix_day: FIX_DAY });
+    expect(mounted.text()).toContain(`${why}Fix the day`);
+    expect(fixLink(mounted)).toBe('/w/carinderia/today?shop=shop-1&day=2027-01-18#fix');
+    expect(valueOf(mounted, 'amount')).toBe('90');
 
+    // Another day is another question.
     mounted.change('day', '2027-01-19');
-    expect(mounted.text()).not.toContain(why);
-    await look({ ...READY, seen_hash: 'hash-2' });
-    await save(mounted, ICE);
-    expect(sent.at(-1)).toMatchObject({ save: true, seen_hash: 'hash-2', blanks: { amount: '90', day: '2027-01-19' } });
-    expect(mounted.text()).toContain('₱90.00');
+    expect(() => fixLink(mounted)).toThrow();
+});
+
+it('the Undo of a cost of a saved day leads to the fix of that day', async () => {
+    replies.push(READY);
+    const mounted = mount(<UndoButton receiptId="receipt-1" onUndone={() => {}} />);
+    await vi.advanceTimersByTimeAsync(0);
+    const why = 'This cost is counted in a saved day. Fix the day to change it.';
+    replies.push({ answer: 'refused', why, fix_day: FIX_DAY });
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain(`${why}Fix the day`);
+    expect(fixLink(mounted)).toBe('/w/carinderia/today?shop=shop-1&day=2027-01-18#fix');
 });
 
 it('a page that gets no new day when the day ends asks again each minute until it has it', async () => {
@@ -800,7 +836,14 @@ it('a new person who closes the shop stays on the card that is loaded', async ()
     await save(mounted, { answer: 'done', receipt: { ...RECEIPT, blanks: { name: 'Carwash' } } });
     const people = [...PEOPLE, { id: '2', name: 'Dado' }];
     shopsOfTheBusiness = () =>
-        new Response(JSON.stringify({ day_ends_in: DAY, shops: [{ ...CARWASH, who_closes: '2' }], people }));
+        new Response(
+            JSON.stringify({
+                day_ends_in: DAY,
+                shops: [{ ...CARWASH, who_closes: '2' }],
+                people,
+                first: NO_START.first,
+            }),
+        );
     await load(mounted, 'Shops');
     expect(valueOf(mounted, 'who_closes')).toBe('2');
 });
@@ -986,7 +1029,7 @@ it('a person who does not close the shop any more stays on its card, and the doo
     const first = mount(shopPage({ ...CARWASH, who_closes: '1' }));
     await save(first, 'lost');
     replies.push({ answer: 'refused', why: 'The person who closes is not in this business.' });
-    const again = mount(<TodayShop canSave shops={[CARWASH]} people={[]} />);
+    const again = mount(<TodayShop canSave {...NO_START} shops={[CARWASH]} people={[]} />);
     await vi.advanceTimersByTimeAsync(0);
     const has = () => again.text().includes('Who closes?—');
     expect(has()).toBe(true);

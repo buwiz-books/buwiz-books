@@ -155,6 +155,8 @@ it('a person who may not save sees no Save', () => {
     expect(draw({ ...TODAY, canSave: false, canSetUpShops: false })).not.toMatch(/<button|<input/);
     const shop: TodayShopProps = {
         canSave: false,
+        canStart: false,
+        first: { starts: [], shops: [], people: [] },
         people: [],
         shops: [
             {

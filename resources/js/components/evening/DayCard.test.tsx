@@ -163,12 +163,14 @@ describe('the table of the evening', () => {
             'open',
             'kept',
         ],
-    ])('%s', async (_name, replies, shows, card, key) => {
+    ])('%s', async (name, replies, shows, card, key) => {
         const mounted = await openWithCount();
         await save(mounted, ...replies);
         await settle(mounted);
         expect(mounted.text()).toContain(shows);
-        expect(mounted.text()).not.toContain('Fix the day');
+        // The saved day has it, and a sentence that names a day to fix.
+        const hasFix = ['done', 'already done', 'saved with another card', 'refused with a day to fix'].includes(name);
+        expect(mounted.text().includes('Fix the day')).toBe(hasFix);
 
         const ofTheCard = server.sent.filter(({ action }) => action === 'day.close');
         expect(new Set(ofTheCard.map((request) => request.repeat_key)).size).toBe(1);

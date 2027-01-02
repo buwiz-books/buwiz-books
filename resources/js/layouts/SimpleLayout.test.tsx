@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
+import { brokenIds } from '@/components/evening/testEvening';
 import { tellSaved } from '@/lib/atHand';
 import { SimpleLayout } from './SimpleLayout';
 
@@ -102,6 +103,7 @@ describe('the way to a question that waits', () => {
             waiting = now;
             tellSaved();
             await settle();
+            expect(brokenIds(view)).toEqual([]);
             if (line) expect(view.text()).toContain(line);
             else expect(view.text()).not.toContain('for you');
         }
