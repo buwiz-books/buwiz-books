@@ -33,7 +33,7 @@ pub(super) fn ask_about_lost_names<Id: Copy + PartialEq>(
     all.sort_by_key(|(_, _, near)| near.len());
     let mut taken: Vec<(usize, bool)> = Vec::new();
     for (mention, piece, near) in all {
-        let is_place = !mention.places.is_empty();
+        let is_place = mention.is_place();
         let (have, have_not): (Vec<usize>, Vec<usize>) =
             near.into_iter().partition(|at| has(&placed[*at], mention, names));
         if let Some(line) = have.into_iter().find(|at| !taken.contains(&(*at, is_place))) {
@@ -45,12 +45,12 @@ pub(super) fn ask_about_lost_names<Id: Copy + PartialEq>(
         };
         if placed[*nearest].goes.is_ok() {
             placed[*nearest].goes = Err(if is_place { Question::WhichPlace } else { Question::Who });
-            add(&mut placed[*nearest], mention);
+            add(&mut placed[*nearest], mention, names);
         } else {
             // Nobody knows yet which of the numbers that wait it is about.
             let waiting = have_not.iter().filter(|at| placed[**at].goes.is_err()).copied();
             for at in waiting.collect::<Vec<usize>>() {
-                add(&mut placed[at], mention);
+                add(&mut placed[at], mention, names);
             }
         }
     }
@@ -96,10 +96,10 @@ fn around(cut: &Cut, piece: usize, ends: impl Fn(End) -> bool) -> Range<usize> {
 
 /// In "2 box" it is what is counted, and not the box at home.
 fn is_a_container<Id: Copy + PartialEq>(cut: &Cut, names: &Names<Id>, mention: &Mention<Id>, piece: usize) -> bool {
-    let is_box = mention
-        .places
-        .iter()
-        .all(|id| names.sort_of(*id) == Some(PlaceSort::Box));
+    let mut places = mention.places.iter();
+    let is_the_word = matches!(&cut.pieces[piece].kind, PieceKind::Word(word) if word.key == "box");
+    let is_box =
+        places.all(|id| names.sort_of(*id) == Some(PlaceSort::Box)) && (is_the_word || !mention.places.is_empty());
     let before = piece.checked_sub(1).map(|before| &cut.pieces[before].kind);
     let is_counted = matches!(before, Some(PieceKind::Number(number))
         if matches!(number.reading, Reading::NotMoney(NotMoney::Count) | Reading::Ask(_)));
@@ -132,9 +132,12 @@ fn has<Id: Copy + PartialEq>(placed: &Placed<Id>, mention: &Mention<Id>, names: 
     }
 }
 
-fn add<Id: Copy + PartialEq>(placed: &mut Placed<Id>, mention: &Mention<Id>) {
+/// For a place that the shop does not have, the person picks from all that it has.
+fn add<Id: Copy + PartialEq>(placed: &mut Placed<Id>, mention: &Mention<Id>, names: &Names<Id>) {
     let known = &mut placed.known;
-    for id in &mention.places {
+    let all: Vec<Id> = names.places.iter().map(|place| place.id).collect();
+    let is_of_the_shop = !mention.is_place() || !mention.places.is_empty();
+    for id in if is_of_the_shop { &mention.places } else { &all } {
         if !known.places.contains(id) {
             known.places.push(*id);
         }

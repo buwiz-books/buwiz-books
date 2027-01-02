@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { isAnythingUnsaved } from '@/lib/act';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
 import { storageOf } from '@/lib/testStorage';
@@ -572,8 +573,10 @@ class Walk {
     private keptWords = new Map<string, string>();
     /** What was typed for each number of the words that waits. */
     private typedFor = new Map<string, string>();
-    /** In which cards of each tab the person took the boxes, by the address of the card. */
-    private byHand = [new Set<string>(), new Set<string>()];
+    /** For which day the person took the boxes, in each tab and by the address of the card. */
+    private byHand = [new Map<string, string>(), new Map<string, string>()];
+    /** The same for boxes that held something: numbers of a day that was taken back, or of a card that was kept. */
+    private held = [new Map<string, string>(), new Map<string, string>()];
     /** The last button that could ask was "Say it again". */
     private isAgain = false;
 
@@ -900,7 +903,8 @@ class Walk {
         this.pending = this.pending.filter((other) => other !== request);
         const { knock, visit } = request;
         this.cause = request;
-        if (knock && request.order === this.newestOf.get(knock.action))
+        // The card says that no answer came only after a press. Else the sentence of the last answer stays.
+        if (knock && request.isPressed && request.order === this.newestOf.get(knock.action))
             this.newestSaid.set(knock.action, { answer: 'none' });
         if (knock?.save) this.tries.set(knock.repeat_key, (this.tries.get(knock.repeat_key) ?? 0) + 1);
         if (!visit) return request.reject(new TypeError('Failed to fetch'));
@@ -972,7 +976,8 @@ class Walk {
         // A fix ends with every receipt.
         if (action === 'day.fix' && said.receipt && isSure) this.isFixOver = true;
         const isEnded = action === 'day.fix' && said.answer === 'already_taken_back';
-        if (isEnded && isSure) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
+        // A card that waits for the answer to its save takes no change, so what is typed on another card changes nothing.
+        if (isEnded && (save || isSure)) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
         if (isDone) textsIn(blanks).forEach((text) => this.settled.add(text));
         // What was said is saved with its evening, also a number that the person left out.
         if (isDone && action === 'day.close') {
@@ -985,7 +990,11 @@ class Walk {
         if (isDone && (save || isSure)) {
             const texts = textsIn(blanks).filter((text) => this.unsaved.delete(text));
             // The next evening begins with the box for the words.
-            if (action === 'day.close') this.byHand[0].clear();
+            if (action === 'day.close') {
+                // An Undo brings the boxes of that day back.
+                this.byHand[0].forEach((day, address) => this.held[0].set(address, day));
+                this.byHand[0].clear();
+            }
             if (action === 'day.close') this.saved = { receipt: said.receipt!.id, day: blanks.day as string, texts };
         }
         if (action === 'cost.save') {
@@ -1099,10 +1108,14 @@ class Walk {
         );
     }
 
-    /** Whether the fix in front changes something. The cards behind it stay when the person leaves it. */
+    /** Whether the fix in front changes something: a text, or the place of a cost. The cards behind it stay when the person leaves it. */
     private isFixUnsaved(): boolean {
         const kept = this.keptHere('day.fix');
-        return kept !== null && textsIn(kept.blanks).some((text) => this.unsaved.has(text));
+        const costs = (kept?.blanks.paid_out ?? []) as Array<{ from?: string }>;
+        return (
+            kept !== null &&
+            (textsIn(kept.blanks).some((text) => this.unsaved.has(text)) || costs.some(({ from }) => Boolean(from)))
+        );
     }
 
     private valueOf(id: string): string {
@@ -1146,8 +1159,11 @@ class Walk {
         }
         if (asks || label === 'Say it again') this.isAgain = label === 'Say it again';
         const address = dayIn(page.url) ?? '';
-        if (label === 'Fill the boxes yourself.') this.byHand[0].add(address);
-        if (label === 'Say it' || label === 'Say it again') this.byHand[0].delete(address);
+        if (label === 'Fill the boxes yourself.') this.byHand[0].set(address, this.shownDay());
+        if (label === 'Say it' || label === 'Say it again') {
+            this.byHand[0].delete(address);
+            this.held[0].delete(address);
+        }
         if (label === 'Fill the boxes yourself.')
             for (const request of this.pending) if (request.words) request.isGivenUp = true;
         const [ofCost] = this.openIn(this.keptCost());
@@ -1162,7 +1178,13 @@ class Walk {
             const waiting = cards.flatMap((words) => (words && !words.read ? [words.text] : []));
             this.said.forEach((text) => !waiting.includes(text) && this.unsaved.delete(text));
         }
-        if (goesTo) this.nextDay = `2027-01-${goesTo}`;
+        if (goesTo) {
+            this.nextDay = `2027-01-${goesTo}`;
+            // The choice ends with the card of this day, or stays when the visit gets no answer.
+            const ofDay = this.byHand[0].get(address);
+            if (ofDay !== undefined) this.held[0].set(address, ofDay);
+            this.byHand[0].delete(address);
+        }
         const isUnsaved = isOfFix ? this.isFixUnsaved() : this.isUnsavedHere();
         if (label === 'Leave them' || (label === 'Leave it' && !this.mounted.text().includes('It may be saved.'))) {
             // Words go back into their box at once, and everything else waits for what takes its place.
@@ -1356,6 +1378,7 @@ class Walk {
                 () => {
                     this.tabs[0].clear();
                     this.byHand[0].clear();
+                    this.held[0].clear();
                     // Typed numbers end with their tab, and words without a card stay.
                     for (const text of this.unsaved)
                         if (
@@ -1373,6 +1396,7 @@ class Walk {
                 () => {
                     this.tabs.reverse();
                     this.byHand.reverse();
+                    this.held.reverse();
                     return this.open(page.url);
                 },
             ],
@@ -1447,6 +1471,21 @@ class Walk {
             );
         if (this.says)
             ways.push(
+                [
+                    2,
+                    'take the boxes, and the day moves on',
+                    async () => {
+                        if (this.labels().includes('Fill the boxes yourself.')) this.press('Fill the boxes yourself.');
+                        const day = Number(world.today.slice(-2));
+                        if (day < 28) world.today = `2027-01-${day + 1}`;
+                        await vi.advanceTimersByTimeAsync(61_000);
+                        await this.answerAll();
+                        const goOn = this.labels().find((label) => label.startsWith('Go on to'));
+                        if (goOn && random.chance(0.5)) this.press(goOn);
+                        await this.answerAll();
+                    },
+                    true,
+                ],
                 [
                     3,
                     'type a number, delete it, and say another',
@@ -1653,8 +1692,21 @@ class Walk {
             fail('I20: the box for the words is beside the boxes');
         // The words of another tab, and those that wait behind a card that was left, have a box of their own.
         const isSaid = this.keptHere('day.close')?.words !== undefined || this.valueOf('say') !== '';
-        if (this.byHand[0].has(address ?? '') && this.hasForm('Say your day') && !isSaid)
+        const isOfDay = (taken: Map<string, string>) => taken.get(address ?? '') === day;
+        if (isOfDay(this.byHand[0]) && this.hasForm('Say your day') && !isSaid)
             fail('I24: the box for the words came without "Say it"');
+        if (this.says && this.hasBoxes()) {
+            const isAnyInBoxes = this.inputs().some(
+                ({ id, value }) => !['amount', 'what'].includes(id as string) && value,
+            );
+            if (isAnyInBoxes) this.held[0].set(address ?? '', day);
+            else if (!isSaid && !isHeld && !isOfDay(this.byHand[0]) && !isOfDay(this.held[0]))
+                fail('I24: the day began with the boxes, and not with the box for the words');
+        }
+        const isKept = (text: string) =>
+            [this.tabs[0], this.phone].some((kept) => [...kept.values()].some((card) => card.includes(`"${text}"`)));
+        if ([...this.unsaved].some(isKept) && !isAnythingUnsaved('1'))
+            fail('I26: a sign-out would not ask about what is kept and not saved');
         if (this.hasOpenNumber() && evening.includes('Sold')) fail('I19: a sum without a number of the words');
         const { words, blanks } = this.keptHere('day.close') ?? {};
         if (words && blanks) this.keptWords.set(blanks.day as string, words.text);

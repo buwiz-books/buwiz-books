@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { BOX, EDGE } from '@/components/act/Blank';
 import { useFocusAfterPress } from '@/components/act/QuestionCard';
-import { NEW_LINE, useFullNames, type List, type NamedPerson, type OfferedShop } from '@/components/evening/Boxes';
+import {
+    moneyPlaces,
+    NEW_LINE,
+    useFullNames,
+    type List,
+    type NamedPerson,
+    type OfferedShop,
+} from '@/components/evening/Boxes';
 import { AskFirst, type Unsaved } from '@/components/evening/RestCard';
 import type { Card } from '@/lib/act';
 import { useTexts } from '@/lib/texts';
@@ -98,8 +105,14 @@ export function usePlacesOfDay(
             named(withDrawer).map(({ person, place, label }) =>
                 line('paid_out', labelled(t('Paid out'), what, label), { what: what ?? '', person, from: place }),
             );
+        // Money comes in to no card. When the words name only such a place, the person picks from the others.
+        const taking = moneyPlaces(shop).map(({ id }) => id);
+        const allowed = places.filter((place) => taking.includes(place));
+        const into = places.length > 0 && allowed.length === 0 ? taking : allowed;
+        const cameIn = (withDrawer = false) =>
+            namedBy({ ...open, known: { ...open.known, places: into } }, shop, withDrawer);
         const oldDebt = (withDrawer = false) =>
-            named(withDrawer).map(({ person, place, label }) =>
+            cameIn(withDrawer).map(({ person, place, label }) =>
                 line('old_debts_paid', labelled(t('Old debt paid'), label), { person, place }),
             );
         const notPaid = namedBy({ ...open, known: { ...open.known, places: [] } }, shop).map(({ person, label }) =>
@@ -127,7 +140,7 @@ export function usePlacesOfDay(
                 ...oldDebt(true),
                 ...alone('i_took', labelled(t('I took'), drawer), shop.has_drawer),
                 ...alone('stays_for_tomorrow', t('Stays for tomorrow'), shop.has_drawer && shop.has_box),
-                ...named().map(({ person, place, label }) =>
+                ...cameIn().map(({ person, place, label }) =>
                     line('money_in_no_sale', labelled(t('Money in, no sale'), label), { person, place }),
                 ),
                 ...alone('said_total', t('Total by the register')),

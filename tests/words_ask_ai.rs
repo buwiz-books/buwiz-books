@@ -632,6 +632,67 @@ fn a_number_has_only_what_its_line_can_take() {
     assert!(counts.0 > 100 && counts.1 > 25, "{counts:?}");
 }
 
+/// A place that is said is never silently the drawer, for a shop with BPI Savings and without Maya.
+#[test]
+fn a_place_that_is_not_one_of_the_shop_is_asked() {
+    let mut names = names();
+    names.places.truncate(3);
+    names.places.push(Place {
+        id: 106,
+        name: "BPI Savings".into(),
+        sort: PlaceSort::Bank,
+    });
+    let paid = |more: Value| {
+        let mut line = json!({ "number": "n1", "goes_to": "paid_out", "what": ["w1"] });
+        line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({ "action": "day.close", "lines": [line] })
+    };
+    let cost = json!({ "action": "cost.save", "lines": [{ "number": "n1", "goes_to": "cost_total", "what": ["w1"] }] });
+    let all = [101, 102, 103, 106];
+    for (sentence, answer, places) in [
+        ("Ice 90 from BPI", paid(json!({})), &[106][..]),
+        ("Ice 90 from Maya", paid(json!({})), &all),
+        ("Ice 90 bank", paid(json!({})), &[106]),
+        ("Ice 90 from Maya", cost, &all),
+    ] {
+        let found = names.find(sentence);
+        let cut = cut(sentence, &found.lists()).unwrap();
+        let answer: Answer = serde_json::from_value(answer).unwrap();
+        let card = Card::of(&cut, &names, &found, &check(&cut, &found.lists(), &answer).unwrap());
+        let [open] = card.open.as_slice() else {
+            panic!("{sentence} waits: {card:?}");
+        };
+        assert_eq!(
+            (open.why, open.known.places.as_slice()),
+            (Question::WhichPlace, places),
+            "{sentence}"
+        );
+        assert_eq!(open.known.what.as_deref(), Some("Ice"), "{sentence}");
+    }
+}
+
+/// The point of "Sta." ends no sentence, so the number before it keeps its line.
+#[test]
+fn the_point_in_a_listed_name_ends_no_sentence() {
+    let mut names = names();
+    names.places[4].name = "Sta. Cruz Coop".into();
+    let sentence = "Ice 90. Soap from Sta. Cruz Coop 500";
+    let found = names.find(sentence);
+    let cut = cut(sentence, &found.lists()).unwrap();
+    let lines = json!([
+        { "number": "n1", "goes_to": "paid_out", "what": ["w1"] },
+        { "number": "n2", "goes_to": "paid_out", "what": ["w2"] },
+    ]);
+    let answer: Answer = serde_json::from_value(json!({ "action": "day.close", "lines": lines })).unwrap();
+    let card = Card::of(&cut, &names, &found, &check(&cut, &found.lists(), &answer).unwrap());
+    let open: Vec<(&str, &[u32])> = card
+        .open
+        .iter()
+        .map(|one| (one.number.as_str(), one.known.places.as_slice()))
+        .collect();
+    assert_eq!(open, [("500", &[105][..])]);
+}
+
 /// A new name for one cost is not on a button, because the door takes only people whom the business has.
 #[test]
 fn a_cost_that_waits_keeps_no_new_name() {

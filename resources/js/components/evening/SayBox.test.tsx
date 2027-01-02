@@ -680,7 +680,7 @@ function refused(line: Partial<Blanks>, { what, person, place }: Takes[string]):
         amount: () => true,
         what: () => what,
         person: (value) => person === 'anybody' || (person === 'known' && isKnown(value)),
-        place: (value) => place && CARINDERIA.places.some(({ id }) => id === value),
+        place: (value) => place && ['visa', ...CARINDERIA.places.map(({ id }) => id)].includes(value as string),
     };
     const kindOf: Record<string, string> = { from: 'place', paid_from: 'place', who_got_it: 'person' };
     return Object.entries(line)
@@ -692,13 +692,13 @@ function refused(line: Partial<Blanks>, { what, person, place }: Takes[string]):
 it('every button on a number that waits makes a line that the door takes', () => {
     const offers: { day?: (open: OpenNumber) => Offered; costs: Array<(open: OpenNumber) => Offered> } = { costs: [] };
     const people = PAGE.people!;
-    const { shop: _shop, day: _day, ...boxes } = emptyEvening(OPEN, CARINDERIA).blanks;
+    const visa = { id: 'visa', name: 'Visa', takes_money: false, is_wallet: false };
+    const shop = { ...CARINDERIA, places: [...CARINDERIA.places, visa] };
+    const { shop: _shop, day: _day, ...boxes } = emptyEvening(OPEN, shop).blanks;
     const COST_BOXES = { what: '', amount: '', paid_from: 'drawer', who_got_it: '' };
     const Offers = () => {
-        offers.day = usePlacesOfDay(boxes, CARINDERIA, people);
-        offers.costs = ['', '40'].map((amount) =>
-            usePlacesOfCost({ ...COST_BOXES, amount }, CARINDERIA, people, COST_BOXES),
-        );
+        offers.day = usePlacesOfDay(boxes, shop, people);
+        offers.costs = ['', '40'].map((amount) => usePlacesOfCost({ ...COST_BOXES, amount }, shop, people, COST_BOXES));
         return null;
     };
     mount(<Offers />).text();
@@ -709,7 +709,7 @@ it('every button on a number that waits makes a line that the door takes', () =>
         // A number keeps somebody new only when a line of its card can have one.
         const canBeNew = (ofCost ? ['cost_total'] : kinds).some((kind) => TAKES[kind].person === 'anybody');
         for (const named of [[], ['tess'], ['tess', 'dodong'], ...(canBeNew ? [['Baby'], ['Baby', 'tess']] : [])])
-            for (const places of [[], ['drawer'], ['gcash'], ['gcash', 'box']]) {
+            for (const places of [[], ['drawer'], ['gcash'], ['gcash', 'box'], ['visa'], ['visa', 'gcash']]) {
                 const known = { goes_to, what: 'Ice', people: named, places };
                 const { first, others } = offered(openNumber({ number: '90', known }) as OpenNumber);
                 for (const { name, put, next } of [...first, ...others]) {
@@ -721,8 +721,15 @@ it('every button on a number that waits makes a line that the door takes', () =>
                                   (line) => [kind, line] as const,
                               ),
                           );
-                    for (const [kind, line] of lines)
+                    for (const [kind, line] of lines) {
                         wrong.push(...refused(line, TAKES[kind]).map((why) => `${name}: ${why}`));
+                        if (['old_debts_paid', 'money_in_no_sale'].includes(kind) && line.place === 'visa')
+                            wrong.push(`${name}: money came in to a card`);
+                        // A place was named, so the button does not take the drawer without its name.
+                        const isSilent =
+                            places.length > 0 && TAKES[kind].place && !(line.place || line.from || line.paid_from);
+                        if (isSilent && line.amount) wrong.push(`${name}: no place`);
+                    }
                 }
             }
     };
@@ -855,4 +862,43 @@ it('words about a cost wait while the Undo of the cost before has no answer', as
     await settle(mounted);
     expect(mounted.text()).toContain('Taken back');
     expect(server.asked.length).toBeGreaterThan(asked);
+});
+
+it('another day begins with the box for the words, and the same day keeps the boxes', async () => {
+    const TUESDAY = '2027-01-19';
+    const tuesday = { ...PAGE, canSay: true, today: TUESDAY, evening: { ...OPEN, day: TUESDAY, shop_today: TUESDAY } };
+    const openByHand = async () => {
+        const mounted = await openToSay();
+        await tap(mounted, 'Fill the boxes yourself.');
+        expect(has(mounted, 'say')).toBe(false);
+        return mounted;
+    };
+    // The boxes are empty, and the page follows the shop.
+    const followed = await openByHand();
+    server.page = tuesday;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(followed);
+    expect(has(followed, 'say')).toBe(true);
+    server.tab.clear();
+
+    // The person goes on and leaves a number.
+    server.page = null;
+    const left = await openByHand();
+    left.change('drawer_now', '3');
+    await look(READY);
+    await settle(left);
+    server.page = tuesday;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(left);
+    await tap(left, 'Go on to January 19, 2027');
+    await tap(left, 'Leave them');
+    await settle(left);
+    expect(has(left, 'say')).toBe(true);
+    server.tab.clear();
+
+    // A page that opens on the next day.
+    server.page = null;
+    await openByHand();
+    const opened = await open(tuesday);
+    expect(has(opened, 'say')).toBe(true);
 });

@@ -4,7 +4,7 @@
 use std::iter;
 use std::ops::Range;
 
-use super::forms::{common_place, is_title, words_of_a_name};
+use super::forms::{can_mean_a_place, common_place, length_of_a_name};
 use super::numbers::{Spelled, spelled};
 use super::slip::Lists;
 use crate::actions::day_sum::DRAWER;
@@ -46,13 +46,20 @@ pub struct Spoken<Id> {
     pub ids: Vec<Id>,
 }
 
-/// A place in the sentence where a name of a list stands. The same words can name a person and a place.
+/// Where the sentence names somebody or a place. The same words can name both. A place that is said and is none of this
+/// shop has no ID.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mention<Id> {
     /// The bytes of the sentence.
     pub at: Range<usize>,
     pub people: Vec<Id>,
     pub places: Vec<Id>,
+}
+
+impl<Id> Mention<Id> {
+    pub fn is_place(&self) -> bool {
+        !self.places.is_empty() || self.people.is_empty()
+    }
 }
 
 /// What a sentence names, each once.
@@ -99,7 +106,10 @@ struct Heard<'a> {
 }
 
 /// The names of a list, each in the pieces of the same cut.
-type Listed<Key> = Vec<(Key, Vec<String>)>;
+type Listed<Key> = Vec<(Key, Vec<Spelled>)>;
+
+/// How many pieces a name has, and whom it fits.
+type Fits<Id> = Option<(usize, Vec<Id>)>;
 
 impl<Id: Copy + PartialEq> Names<Id> {
     /// What the sentence names.
@@ -113,10 +123,13 @@ impl<Id: Copy + PartialEq> Names<Id> {
             pieces: spelled(sentence),
         };
         let (listed_people, listed_places) = (self.listed_people(), self.listed_places());
-        let people = spoken(&heard, |run| people_called(&listed_people, run));
-        let places = spoken(&heard, |run| self.places_called(&listed_places, run));
+        let people = spoken(&heard, |rest| people_called(&listed_people, rest));
+        let places = spoken(&heard, |rest| self.places_called(&listed_places, rest));
+        let mut mentions = mentions(&people, &places);
+        mentions.extend(self.places_to_ask(&heard, &listed_places, &mentions));
+        mentions.sort_by_key(|mention| mention.at.start);
         Found {
-            mentions: mentions(&people, &places),
+            mentions,
             people: once(people.into_iter().map(|(_, person)| person)),
             places: self.listed(places),
             costs: self.costs_in(&heard),
@@ -125,12 +138,38 @@ impl<Id: Copy + PartialEq> Names<Id> {
 
     /// Everybody in the business with this name, by the same rule as for a name in the sentence.
     pub fn person(&self, name: &str) -> Vec<Id> {
-        people_called(&self.listed_people(), &words_of_a_name(name))
+        let name = spelled(name);
+        let fits = people_called(&self.listed_people(), &name);
+        fits.filter(|(length, _)| *length == name.len())
+            .map_or_else(Vec::new, |(_, ids)| ids)
+    }
+
+    /// The words for a place that are no whole name of one: "BPI" when the shop has BPI Savings, and "Maya" when it has no
+    /// Maya.
+    ///
+    /// Decided: such a word is a place that the card asks about, and not a line of the short lists, because the drawer in
+    /// its place would be wrong without a sign of it. "Cash" means the drawer of the shop, also when another place has the
+    /// word in its name. The price is a question when the word meant something else.
+    fn places_to_ask(&self, heard: &Heard, places: &Listed<Id>, named: &[Mention<Id>]) -> Vec<Mention<Id>> {
+        let is_named = |at: &Range<usize>| named.iter().any(|one| one.at.start <= at.start && at.end <= one.at.end);
+        let asked = heard.pieces.iter().filter_map(|piece| {
+            let word = piece.token.as_deref()?;
+            let has_it = |name: &[Spelled]| name.iter().any(|part| part.key == word);
+            let having = places.iter().filter(|(_, name)| has_it(name));
+            let places: Vec<Id> = having.map(|(id, _)| *id).collect();
+            let is_place = is_word_of_a_place(word) || (!places.is_empty() && can_mean_a_place(word));
+            (is_place && !is_named(&piece.at)).then(|| Mention {
+                at: piece.at.clone(),
+                people: Vec::new(),
+                places,
+            })
+        });
+        asked.collect()
     }
 
     fn listed_people(&self) -> Listed<Id> {
         let people = self.people.iter();
-        people.map(|(id, name)| (*id, words_of_a_name(name))).collect()
+        people.map(|(id, name)| (*id, spelled(name))).collect()
     }
 
     /// The drawer and the box at home have only the words that everybody has for them.
@@ -140,20 +179,20 @@ impl<Id: Copy + PartialEq> Names<Id> {
             PlaceSort::Wallet | PlaceSort::Bank | PlaceSort::Card | PlaceSort::Other => true,
         };
         let places = self.places.iter().filter(has_a_name);
-        places.map(|place| (place.id, words_of_a_name(&place.name))).collect()
+        places.map(|place| (place.id, spelled(&place.name))).collect()
     }
 
     pub(super) fn sort_of(&self, id: Id) -> Option<PlaceSort> {
         self.places.iter().find(|place| place.id == id).map(|place| place.sort)
     }
 
-    fn places_called(&self, places: &Listed<Id>, run: &[String]) -> Vec<Id> {
-        let called = places.iter().filter(|(_, name)| name == run);
-        let named: Vec<Id> = called.map(|(id, _)| *id).collect();
-        match run {
-            [word] if named.is_empty() => self.places_by_a_common_word(word),
-            _ => named,
-        }
+    fn places_called(&self, places: &Listed<Id>, rest: &[Spelled]) -> Fits<Id> {
+        longest(places, rest).or_else(|| {
+            let word = rest.first()?.token.as_deref()?;
+            let ids = self.places_by_a_common_word(word);
+            let length = rest.iter().position(|piece| piece.is_end)? + 1;
+            (!ids.is_empty()).then_some((length, ids))
+        })
     }
 
     /// The short list of these places, where the drawer and the box at home have a name of their own.
@@ -181,23 +220,20 @@ impl<Id: Copy + PartialEq> Names<Id> {
             (_, Some("card")) => of(PlaceSort::Card),
             (_, Some(wallet)) => ids(self.places.iter().filter(|place| {
                 place.sort == PlaceSort::Wallet
-                    && words_of_a_name(&place.name)
+                    && spelled(&place.name)
                         .iter()
-                        .any(|word| common_place(word) == Some(wallet))
+                        .any(|piece| piece.token.as_deref().and_then(common_place) == Some(wallet))
             })),
-            ("box" | "bahay" | "home", None) => of(PlaceSort::Box),
+            (word, None) if is_word_of_a_place(word) => of(PlaceSort::Box),
             (_, None) => Vec::new(),
         }
     }
 
     fn costs_in(&self, heard: &Heard) -> Vec<String> {
-        let costs: Vec<Vec<String>> = self.costs.iter().map(|cost| words_of_a_name(cost)).collect();
-        let found = spoken(heard, |run| {
-            costs
-                .iter()
-                .position(|cost| cost == run)
-                .into_iter()
-                .collect::<Vec<_>>()
+        let costs = self.costs.iter().enumerate();
+        let costs: Listed<usize> = costs.map(|(at, cost)| (at, spelled(cost))).collect();
+        let found = spoken(heard, |rest| {
+            longest(&costs, rest).map(|(length, all)| (length, vec![all[0]]))
         });
         once(found.into_iter().map(|(_, cost)| cost))
             .into_iter()
@@ -206,43 +242,58 @@ impl<Id: Copy + PartialEq> Names<Id> {
     }
 }
 
+/// The words that name a place of money for everybody: those of `common_place`, and the ones for the box at home.
+fn is_word_of_a_place(word: &str) -> bool {
+    common_place(word).is_some() || matches!(word, "box" | "bahay" | "home")
+}
+
 fn ids<'a, Id: Copy + 'a>(places: impl Iterator<Item = &'a Place<Id>>) -> Vec<Id> {
     places.map(|place| place.id).collect()
 }
 
-fn people_called<Id: Copy>(people: &Listed<Id>, run: &[String]) -> Vec<Id> {
-    let with = |fits: &dyn Fn(&[String]) -> bool| -> Vec<Id> {
-        let fitting = people.iter().filter(|(_, name)| fits(name));
-        fitting.map(|(id, _)| *id).collect()
-    };
-    let exact = with(&|name| name == run);
-    let rest = without_titles(run);
-    if !exact.is_empty() || rest.is_empty() {
-        return exact;
+/// Everybody and everything whose whole name these pieces begin with. The longest name counts.
+fn longest<Id: Copy>(listed: &Listed<Id>, rest: &[Spelled]) -> Fits<Id> {
+    let fitting = listed
+        .iter()
+        .filter_map(|(id, name)| Some((length_of_a_name(name, rest)?, *id)));
+    let fitting: Vec<(usize, Id)> = fitting.collect();
+    let most = fitting.iter().map(|(length, _)| *length).max()?;
+    let ids = fitting.iter().filter(|(length, _)| *length == most);
+    Some((most, ids.map(|(_, id)| *id).collect()))
+}
+
+/// A title counts only for who is listed with this very one.
+fn people_called<Id: Copy>(people: &Listed<Id>, rest: &[Spelled]) -> Fits<Id> {
+    let exact = longest(people, rest);
+    let titles = length_of_titles(rest);
+    let without_titles: Listed<Id> = people
+        .iter()
+        .map(|(id, name)| (*id, name[length_of_titles(name)..].to_vec()))
+        .collect();
+    let other = longest(&without_titles, &rest[titles..]).map(|(length, ids)| (titles + length, ids));
+    match (exact, other) {
+        (Some(exact), Some(other)) if other.0 > exact.0 => Some(other),
+        (Some(exact), _) => Some(exact),
+        (None, other) => other,
     }
-    with(&|name| without_titles(name) == rest)
 }
 
-fn without_titles(words: &[String]) -> Vec<&String> {
-    words.iter().filter(|word| !is_title(word)).collect()
+/// The titles before a name, each with its point.
+fn length_of_titles(name: &[Spelled]) -> usize {
+    let mut length = 0;
+    while name.get(length).is_some_and(|piece| piece.is_a_title) {
+        length += name[length..].iter().take_while(|piece| !piece.is_end).count() + 1;
+        length += usize::from(name.get(length).is_some_and(|piece| piece.key == "."));
+    }
+    length
 }
 
-/// More words and signs than any name has.
-const MOST_PIECES: usize = 12;
-
-/// The names of a list in the order of the sentence, and where each stands. Where a longer and a shorter name begin, the
-/// longer one counts.
-fn spoken<Id>(heard: &Heard, ids_of: impl Fn(&[String]) -> Vec<Id>) -> Vec<(Range<usize>, Spoken<Id>)> {
-    let keys: Vec<String> = heard.pieces.iter().map(|piece| piece.key.clone()).collect();
+/// The names of a list in the order of the sentence, and where each stands.
+fn spoken<Id>(heard: &Heard, called: impl Fn(&[Spelled]) -> Fits<Id>) -> Vec<(Range<usize>, Spoken<Id>)> {
     let mut found = Vec::new();
     let mut at = 0;
-    while at < keys.len() {
-        let rest = &keys[at..];
-        let longest = (1..=rest.len().min(MOST_PIECES)).rev().find_map(|length| {
-            let ids = ids_of(&rest[..length]);
-            (!ids.is_empty()).then_some((length, ids))
-        });
-        let Some((length, ids)) = longest else {
+    while at < heard.pieces.len() {
+        let Some((length, ids)) = called(&heard.pieces[at..]) else {
             at += 1;
             continue;
         };

@@ -274,7 +274,7 @@ pub fn cut(text: &str, lists: &Lists) -> Result<Cut, TooLong> {
     find_the_marks(&mut tokens);
     let mut ends = ends(&tokens);
     keep_the_thousands_whole(&tokens, &mut ends);
-    find_the_names(&mut tokens, &ends, &Known::of(lists));
+    find_the_names(text, &mut tokens, &mut ends, &Known::of(lists));
     keep_the_dates_whole(&tokens, &mut ends);
     let is_turned = text
         .chars()
@@ -626,7 +626,7 @@ fn items<'a>(tokens: &'a [Token], clause: Range<usize>, runs: &[ReadRun]) -> Vec
             match token.sort {
                 _ if token.is_money_mark => {}
                 Sort::Mark(',' | ';') => items.push(Item::Comma),
-                Sort::Mark('.') if is_point_of_a_month(tokens, at) => {}
+                Sort::Mark('.') if token.is_in_a_name || is_point_of_a_month(tokens, at) => {}
                 Sort::Mark(sign) => items.push(Item::Sign(sign)),
                 Sort::Word | Sort::Digits => items.push(word),
             }
@@ -956,39 +956,68 @@ impl Plain {
     }
 }
 
-/// A word, a number or a sign of a text, as a name is compared with it.
+/// The letters, the digits or the sign of a text that stand together, as a name is compared with it.
+#[derive(Debug, Clone)]
 pub(super) struct Spelled {
     /// The bytes of the text.
     pub at: Range<usize>,
     pub key: String,
+    /// The whole token, on the first piece of it: "ma'am" and "7.50" are one.
+    pub token: Option<String>,
+    /// Whether the token ends with this piece.
+    pub is_end: bool,
     pub is_a_sign: bool,
+    pub is_a_title: bool,
 }
 
 /// A text as names are looked for in it.
 ///
 /// Decided: names and numbers come out of one cut, because a name that a second cut does not see is lost without a
-/// question. The price is that a sign inside a listed name has to be in the sentence too. An underscore is a space, and
-/// the point of a short word or a title, such as "Mr.", is a part of it.
+/// question. What stands beside a name can join or part its signs, so a name is compared by the pieces of its tokens, and
+/// begins and ends with a token. The price is that a sign inside a listed name has to be in the sentence too. An
+/// underscore is a space.
 pub(super) fn spelled(text: &str) -> Vec<Spelled> {
     let Plain { signs, places } = Plain::of(text);
     let mut all: Vec<Spelled> = Vec::new();
-    for token in split(&signs) {
-        let is_passed_over = match token.sort {
-            Sort::Mark('_') => true,
-            Sort::Mark('.') => all
-                .last()
-                .is_some_and(|before| before.key.chars().count() <= 2 || is_title(&before.key)),
-            Sort::Mark(_) | Sort::Digits | Sort::Word => false,
-        };
-        if !is_passed_over {
-            all.push(Spelled {
-                at: places[token.start].start..places[token.end_of_all - 1].end,
-                key: name_key(&token.typed),
-                is_a_sign: matches!(token.sort, Sort::Mark(_)),
+    for token in split(&signs).into_iter().filter(|token| token.sort != Sort::Mark('_')) {
+        let key = name_key(&token.typed);
+        let is_a_title = is_title(&key);
+        let mut whole = Some(key);
+        let mut start = token.start;
+        while start < token.end_of_all {
+            let kind = kind_of(signs[start]);
+            let same = signs[start..token.end_of_all].iter().take_while(|sign| {
+                let other = kind_of(**sign);
+                kind != Kind::Sign && (other == kind || unicode_normalization::char::is_combining_mark(**sign))
             });
+            let end = start + same.count().max(1);
+            all.push(Spelled {
+                at: places[start].start..places[end - 1].end,
+                key: name_key(&signs[start..end].iter().collect::<String>()),
+                token: whole.take(),
+                is_end: end == token.end_of_all,
+                is_a_sign: kind == Kind::Sign,
+                is_a_title,
+            });
+            start = end;
         }
     }
     all
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Letter,
+    Digit,
+    Sign,
+}
+
+fn kind_of(sign: char) -> Kind {
+    match sign {
+        _ if sign.is_numeric() => Kind::Digit,
+        _ if is_letter_or_digit(sign) => Kind::Letter,
+        _ => Kind::Sign,
+    }
 }
 
 fn is_letter_or_digit(sign: char) -> bool {
@@ -1097,15 +1126,19 @@ fn find_the_marks(tokens: &mut [Token]) {
     }
 }
 
-/// A number and a word for money are never a name: an amount must not vanish. No name goes over the end of a sentence.
-fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
-    let mut end_of_a_listed_name = 0;
+/// A number and a word for money are never a name: an amount must not vanish. No name goes over the end of a sentence, and
+/// the point in a listed name ends none.
+fn find_the_names(text: &str, tokens: &mut [Token], ends: &mut [End], known: &Known) {
+    let whole_names = known.whole_names(text);
     for position in 0..tokens.len() {
-        let here = tokens[position..].iter().map(|token| match token.sort {
-            Sort::Mark(_) => token.typed.as_str(),
-            Sort::Digits | Sort::Word => token.said(),
-        });
-        end_of_a_listed_name = end_of_a_listed_name.max(position + known.length_of_a_name(here));
+        let at = tokens[position].at.clone();
+        let name = whole_names
+            .iter()
+            .find(|name| name.start <= at.start && at.end <= name.end);
+        let is_whole = name.is_some();
+        if name.is_some_and(|name| at.end < name.end) {
+            ends[position] = End::No;
+        }
         let token = &tokens[position];
         let can_be_one = token.sort == Sort::Word
             && !token.is_number()
@@ -1118,9 +1151,9 @@ fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
             .take_while(|at| ends[*at] != End::Sentence);
         let before = before.filter(|at| tokens[*at].sort != Sort::Mark('.'));
         let before = before.map(|at| tokens[at].said());
-        let is_whole = position < end_of_a_listed_name;
         let is_a_name = can_be_one && known.is_a_name_here(before, (&token.key, &token.typed), is_whole);
-        tokens[position].is_in_a_name = is_whole && tokens[position].is_number();
+        tokens[position].is_in_a_name =
+            is_whole && (tokens[position].is_number() || tokens[position].sort == Sort::Mark('.'));
         if is_a_name {
             tokens[position].name = Some(std::mem::take(&mut tokens[position].key));
         }

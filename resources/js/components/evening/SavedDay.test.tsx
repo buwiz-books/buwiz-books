@@ -683,6 +683,25 @@ describe('an Undo whose day is not read', () => {
     });
 });
 
+it('no number stays as the one of the day when the page knows a newer save and the door gives no answer', async () => {
+    const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+    server.page = null;
+    await tap(mounted, 'Undo', UNDONE, DAY, LOOK_AT_UNDO);
+    expect(mounted.text()).toContain('Sold');
+    expect(mounted.text()).toContain('No answer yet.');
+
+    // Another request brings the newest values.
+    server.page = { ...PAGE, evening: { ...SAVED, receipt_id: 'receipt-9' } };
+    server.replies.push('lost');
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settle(mounted);
+    expect(mounted.text()).not.toContain('Sold');
+    expect(mounted.text()).toContain('No answer yet. Try again.');
+    await tap(mounted, 'Load again', { ...DAY, receipt_id: 'receipt-9' }, LOOK_AT_UNDO);
+    expect(mounted.text()).toContain('Sold');
+    expect(mounted.text()).not.toContain('No answer yet.');
+});
+
 describe('a press waits for an answer of the page that takes 8 seconds', () => {
     const comesLate = async (mounted: Mounted) => {
         await vi.advanceTimersByTimeAsync(8_000);

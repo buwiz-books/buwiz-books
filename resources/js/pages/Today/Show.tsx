@@ -89,7 +89,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, canSay, ..
         const [shop, day] = [names.get('shop'), names.get('day')];
         if (given.evening || !shop || !day || !shops.some(({ id }) => id === shop)) return;
         const isKept = (action: string) =>
-            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`, isEmptyEvening);
+            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`);
         const isFix = isKept('day.fix');
         if (!isFix && !isKept('day.close') && !isKept('day.rest')) return;
         const shop_today = given.today;
@@ -694,6 +694,7 @@ function EveningOfShop({
                 day={day}
                 known={newest}
                 knownTurn={doorSays ? doorSays.turn : told.current.turn}
+                pageTurn={told.current.turn}
                 shopName={shop.name}
                 why={savedDay?.why}
                 canUndo={canClose}

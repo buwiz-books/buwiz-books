@@ -367,7 +367,10 @@ impl Said<'_> {
 }
 
 fn short(words: &str) -> Option<String> {
-    let count = spelled(words).iter().filter(|piece| !piece.is_a_sign).count();
+    let count = spelled(words)
+        .iter()
+        .filter(|piece| piece.token.is_some() && !piece.is_a_sign)
+        .count();
     (1..=MOST_WORDS).contains(&count).then(|| words.to_owned())
 }
 

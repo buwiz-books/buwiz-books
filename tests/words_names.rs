@@ -1,6 +1,8 @@
 //! Who and what a sentence names, by the table in docs/plans/blueprint/steps/step-1.md.
 
 use app::words::names::{Found, Names, Place, PlaceSort};
+use proptest::prelude::*;
+use proptest::sample::select;
 
 const DODONG: u32 = 1;
 const TESS: u32 = 2;
@@ -212,6 +214,101 @@ fn a_name_beside_a_number_is_found_whatever_sign_joins_them() {
         lost.len(),
         lost[..lost.len().min(20)].join("\n")
     );
+}
+
+/// One to four words, as a business writes the name of a person or of a place.
+fn a_listed_name() -> impl Strategy<Value = String> {
+    const FORMS: [&str; 16] = [
+        "Sta.", "Sto.", "Brgy.", "Bros.", "Jr.", "Blk.", "St.", "J.P.", "Mr.", "Ma.", "P.", "Php.", "G-Cash", "Ma'am",
+        "7-Eleven", "5x",
+    ];
+    let word = prop_oneof![
+        3 => "[A-Za-zñÑ]{1,7}",
+        3 => select(&FORMS[..]).prop_map(str::to_owned),
+        1 => "[0-9]{1,4}",
+        1 => "[A-Za-zñ]{1,5}[-&'.][A-Za-zñ]{1,5}",
+        1 => "[A-Z]{1,3}[0-9]{1,3}",
+        1 => "[(][A-Za-zñ]{1,5}[)]",
+        1 => select(&["&", "-"][..]).prop_map(str::to_owned),
+    ];
+    prop::collection::vec(word, 1..=4).prop_map(|words| words.join(" "))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(20_000))]
+
+    /// This is a guarantee, and no list of forms.
+    #[test]
+    fn a_name_that_is_written_as_it_is_listed_is_found(
+        name in a_listed_name(),
+        before in select(&["", "sa ", "galing sa ", "from ", "by ", "via ", "kay ", "si ", "ni ", "Ice 90 from ", "Ice 90, "][..]),
+        after in select(&["", " 500", ", 500", ". Ice 90", " owes 20", " Php 500"][..]),
+    ) {
+        let sentence = format!("{before}{name}{after}");
+        let (people, places) = (vec![(1, name.clone())], Vec::new());
+        let person = Names { people, places, costs: Vec::new() }.find(&sentence);
+        let places = vec![Place { id: 2, name: name.clone(), sort: PlaceSort::Other }];
+        let place = Names { people: Vec::new(), places, costs: vec![name.clone()] }.find(&sentence);
+        for (found, id) in [(&person, 1), (&place, 2)] {
+            let is_it = found.mentions.iter().any(|one| {
+                [&one.people[..], &one.places].concat() == [id] && sentence[one.at.clone()].contains(&name)
+            });
+            prop_assert!(is_it, "{sentence:?}: {found:?}");
+        }
+        prop_assert_eq!(place.costs.len(), 1);
+    }
+}
+
+/// Its point can be left out, and no other one comes into a name.
+#[test]
+fn a_point_of_a_name_can_be_left_out() {
+    let mut names = names();
+    names.places[3].name = "Sta. Cruz Coop".into();
+    names.people[0].1 = "Ben Cruz".into();
+    for (sentence, bank) in [
+        ("Ice 90 from Sta. Cruz Coop", &[BPI][..]),
+        ("Ice 90 from Sta Cruz Coop", &[BPI]),
+        ("Ice 90 from Santa Cruz Store", &[]),
+    ] {
+        let found = names.find(sentence);
+        let ids: Vec<u32> = found.places.iter().flat_map(|place| place.ids.clone()).collect();
+        assert_eq!(ids, bank, "{sentence}");
+    }
+    assert!(names.find("Paid Ben. Cruz owes 20").person("Ben. Cruz").is_empty());
+}
+
+/// A word for a place that is no whole name of one: the place is asked, and is no line of the short lists.
+#[test]
+fn a_place_that_is_said_and_not_named_is_a_mention() {
+    let mut names = names();
+    names.places[0].name = "Cash on Hand".into();
+    let all: &[(&str, Option<&[u32]>)] = &[
+        ("Water 520 from BPI", Some(&[BPI])),
+        ("Water 520 from bpi, ice 90", Some(&[BPI])),
+        ("Water 520 sa savings", Some(&[BPI])),
+        ("Ice 90 from Maya", Some(&[])),
+        ("Ice 90 from PayMaya", Some(&[])),
+        ("Ice 90 sa bahay", Some(&[BOX])),
+        // The drawer, and words that name no place.
+        ("Ice 90 cash", Some(&[DRAWER])),
+        ("Ice 90 on hand", None),
+        ("Ice 90", None),
+    ];
+    for (sentence, places) in all {
+        let found = names.find(sentence);
+        let mentions: Vec<&[u32]> = found.mentions.iter().map(|one| one.places.as_slice()).collect();
+        assert_eq!(mentions, places.iter().copied().collect::<Vec<_>>(), "{sentence}");
+        let is_listed = places.is_some_and(|places| places == [DRAWER] || places == [BOX]);
+        assert_eq!(found.places.len(), usize::from(is_listed), "{sentence}");
+    }
+    // Somebody with this name is who is meant.
+    names.places[2].name = "GCash of Tess".into();
+    assert!(names.find("Tess owes 20").mentions[0].places.is_empty());
+    // Without a drawer and a box their words are asked too.
+    names.places.drain(..2);
+    for sentence in ["Ice 90 cash", "Ice 90 sa bahay"] {
+        assert!(matches!(names.find(sentence).mentions.as_slice(), [one] if one.is_place() && one.places.is_empty()));
+    }
 }
 
 #[test]

@@ -64,7 +64,7 @@ const KEPT: Array<[string, object]> = [
     ['a save without an answer', { blanks: {}, isLocked: true }],
 ];
 
-it.each(PLACES)('a sign-out asks about a day that is not saved: %s', (_name, place) => {
+it.each(PLACES)('a sign-out asks about what is not saved: %s', (_name, place) => {
     const open = () => mount(place as ReactElement<Record<string, unknown>>);
     const press = (mounted: ReturnType<typeof open>) =>
         (
@@ -81,10 +81,10 @@ it.each(PLACES)('a sign-out asks about a day that is not saved: %s', (_name, pla
         phone = new Map([['books.act.1:7:carinderia:day.close:shop-1:card-1', JSON.stringify(card)]]);
         const mounted = open();
         press(mounted);
-        expect(mounted.text(), what).toContain('A day is not saved yet. It goes from this phone. Sign out?');
+        expect(mounted.text(), what).toContain('Something is not saved yet. It goes from this phone. Sign out?');
         expect(signOut).not.toHaveBeenCalled();
         mounted.click('Keep');
-        expect(mounted.text()).not.toContain('A day is not saved yet.');
+        expect(mounted.text()).not.toContain('Something is not saved yet.');
         press(mounted);
         press(mounted);
         expect(signOut).toHaveBeenCalledExactlyOnceWith('7');

@@ -1,12 +1,14 @@
 //! The clause forms: the only clauses with a signal that say something sure. The tables in section 12 of
 //! docs/plans/blueprint/steps/step-1.md have the same rows.
 
-use super::numbers::spelled;
-use super::signals::{has_its_own_meaning, is_doubt};
+use std::ops::Range;
+
+use super::numbers::{Spelled, spelled};
+use super::signals::{has_its_own_meaning, is_doubt, is_harmless};
 use super::slip::Lists;
 use super::{
-    can_name_a_cost, has_a_second_meaning, is_any_month, is_container, is_counted, is_measure, is_month,
-    is_percent_word,
+    can_name_a_cost, has_a_second_meaning, is_any_month, is_container, is_counted, is_measure, is_money_word, is_month,
+    is_percent_word, number_words,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +194,7 @@ impl<'a> Item<'a> {
 pub(super) struct Known {
     pub people: Vec<Vec<String>>,
     pub places: Vec<Vec<String>>,
+    spelled: Vec<Vec<Spelled>>,
 }
 
 impl Known {
@@ -205,6 +208,12 @@ impl Known {
         Self {
             people: lists.people.iter().map(|name| words_of_a_name(name)).collect(),
             places: lists.places.iter().map(words_of_a_place).collect(),
+            spelled: lists
+                .people
+                .iter()
+                .chain(&lists.places)
+                .map(|name| spelled(name))
+                .collect(),
         }
     }
 
@@ -212,14 +221,26 @@ impl Known {
         self.people.iter().chain(&self.places)
     }
 
-    /// How many of these words are a whole name of the lists.
-    pub fn length_of_a_name<'a>(&self, words: impl Iterator<Item = &'a str> + Clone) -> usize {
-        let is_here = |name: &&Vec<String>| {
-            let mut words = words.clone();
-            name.iter()
-                .all(|name| words.next().is_some_and(|word| is_same_word(name, word)))
+    /// Where a whole name of the lists stands in this text, also a common place in another spelling.
+    pub fn whole_names(&self, text: &str) -> Vec<Range<usize>> {
+        let pieces = spelled(text);
+        let same_place = |name: &[Spelled], first: &Spelled| {
+            let is_one = name.iter().filter(|piece| piece.token.is_some()).count() == 1;
+            let place = |piece: &Spelled| piece.token.as_deref().and_then(common_place);
+            is_one
+                && place(first)
+                    .is_some_and(|common| name[0].token.as_deref() == Some(common) || place(&name[0]) == Some(common))
         };
-        self.names().filter(is_here).map(Vec::len).max().unwrap_or(0)
+        (0..pieces.len())
+            .filter_map(|at| {
+                let rest = &pieces[at..];
+                let token = rest.iter().position(|piece| piece.is_end).map_or(1, |end| end + 1);
+                let lengths = self.spelled.iter().filter_map(|name| {
+                    length_of_a_name(name, rest).or_else(|| same_place(name, &rest[0]).then_some(token))
+                });
+                lengths.max().map(|length| rest[0].at.start..rest[length - 1].at.end)
+            })
+            .collect()
     }
 
     /// Whether a word is a name where it stands: a word of a whole listed name, a word that only one listed name has and
@@ -235,15 +256,29 @@ impl Known {
         is_whole: bool,
     ) -> bool {
         let has_it = |name: &&Vec<String>| name.iter().any(|word| is_same_word(word, key));
-        let can_stand_alone =
-            key.chars().count() > 1 && !has_its_own_meaning(key, typed) && !is_percent_word(key) && key != "change";
-        let is_listed = || is_whole || (can_stand_alone && self.names().filter(has_it).count() == 1);
+        let is_listed = || is_whole || (can_stand_alone(key, typed) && self.names().filter(has_it).count() == 1);
         let mut follows = || {
             let link = before.find(|word| !is_title(word));
             matches!(link, Some("si" | "sina" | "ni" | "nina" | "kay" | "kina"))
         };
         !is_no_name(key) && (is_listed() || follows())
     }
+}
+
+/// Whether a word of a name says nothing else when it is alone.
+fn can_stand_alone(key: &str, typed: &str) -> bool {
+    key.chars().count() > 1 && !has_its_own_meaning(key, typed) && !is_percent_word(key) && key != "change"
+}
+
+/// Whether one word of a longer name of a place can mean that place. A small word, a title and a word for an amount do not.
+pub(super) fn can_mean_a_place(key: &str) -> bool {
+    can_stand_alone(key, key)
+        && !is_no_name(key)
+        && !is_title(key)
+        && !is_money_word(key)
+        && !is_harmless(key)
+        && !matches!(key, "on" | "in")
+        && number_words(key).is_none()
 }
 
 /// Whether a word is this one of a listed name, also in another spelling of a common place.
@@ -548,6 +583,28 @@ pub(super) fn common_place(key: &str) -> Option<&'static str> {
 
 /// The words of a name in a short list, such as "box_at_home" and "Aling Nene".
 pub(super) fn words_of_a_name(name: &str) -> Vec<String> {
-    let words = spelled(name).into_iter().map(|word| word.key);
+    let words = spelled(name).into_iter().filter_map(|piece| piece.token);
     words.filter(|word| word != ".").collect()
+}
+
+/// How many of these pieces are this name, when they begin with it.
+///
+/// Decided: a name that is written as it is listed is found, whatever stands beside it, and a point after its letters can
+/// be left out. A point that the name does not have is only in it after a title or a word of two letters, because every
+/// other one ends a sentence. The price is that "Cruz Mfg" does not find "Cruz M.f.g".
+pub(super) fn length_of_a_name(name: &[Spelled], rest: &[Spelled]) -> Option<usize> {
+    rest.first()?.token.as_ref()?;
+    let mut at = 0;
+    for (position, piece) in name.iter().enumerate() {
+        let is = |at: usize, key: &str| rest.get(at).is_some_and(|said| said.key == key);
+        let is_short = at > 0 && (rest[at - 1].is_a_title || rest[at - 1].key.chars().count() <= 2);
+        let is_after_letters = position > 0 && name[position - 1].key.chars().all(char::is_alphabetic);
+        at += match piece.key.as_str() {
+            key if is(at, key) => 1,
+            "." if is_after_letters => 0,
+            key if is_short && is(at, ".") && is(at + 1, key) => 2,
+            _ => return None,
+        };
+    }
+    (at > 0 && rest[at - 1].is_end).then_some(at)
 }
