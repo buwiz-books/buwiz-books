@@ -1,8 +1,9 @@
 //! Reads a sentence about an evening. Text goes in, and numbers with names and a checked answer come out. Only `ask_ai`
-//! asks somebody else. This file holds the words of languages, not of countries.
+//! and `exam` ask somebody else. This file holds the words of languages, not of countries.
 
 pub mod ask_ai;
 pub mod card;
+pub mod exam;
 pub mod forms;
 pub mod names;
 pub mod numbers;

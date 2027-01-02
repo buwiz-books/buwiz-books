@@ -27,6 +27,12 @@ const WORDS: &[(&[&str], Meaning)] = &[
     ),
 ];
 
+/// The words that the table knows.
+pub(crate) fn listed() -> Vec<String> {
+    let words = WORDS.iter().flat_map(|(words, _)| *words);
+    words.map(|word| (*word).to_owned()).collect()
+}
+
 /// Decided: a word counts only when it is all that the person wrote, so "water bottles to sell" is not the water bill.
 /// The price is that "market, fish" goes to Operating Expenses. The person sees the account before they save.
 fn meaning(what: &str) -> Option<Meaning> {

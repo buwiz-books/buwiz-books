@@ -1709,6 +1709,19 @@ The short lists have each name once, in the words of the sentence. Decided: a na
 | A wrong shape two times, or no answer two times in 15 seconds | 2, and the card is empty |
 | The right shape about a number, a word or a name that is not there | 1, and the card is empty |
 
+**When a model passes** (`a_model_passes_by_this_table` and the file tests/words_exam_runner.rs)
+
+| Of 200 runs | It has to be |
+|---|---|
+| Wrong: an amount, a place, a person, the words of a cost or a direction that the sentence does not say, or a number that is called no money or taken back and is money | 0 |
+| The 40 runs of the 8 sentences that have to ask | 40 ask |
+| The 160 runs of the others | 128 or more go straight in |
+| Back within 8 seconds | 190 or more |
+
+Decided: a blank that is wrong counts also when another number still waits, because the answer to that number would save it. The price is a stricter exam. A reading starts only when the most that it can cost fits under the cap. The cap is the one of the config, and never more than 5 dollars. The report has no key: an error is there only by its class. The command prints the line for passed.json, and a person puts it there.
+
+To run it, copy exam/evening/config.example.json, set the keys that it names in the shell, and run `cargo run -- exam:evening <the copy>`.
+
 **Tests**
 
 - `one_sentence_then_save_gives_3850`: sentence 01, then 02 in Tagalog: the same card, one receipt.
