@@ -211,7 +211,7 @@ function EveningOfShop({
      * Decided: the first fix that the page shows uses it up, also one that was kept, because a fix that is saved or left
      * is over. The price is one more tap for a second fix.
      */
-    const [isFixAsked, setIsFixAsked] = useState(() => url.endsWith('#fix'));
+    const [isFixAsked, setIsFixAsked] = useState(false);
     /** The day with an Undo on this page. Its card stays, whatever the page knows of it. */
     const [undone, setUndone] = useState('');
     /**
@@ -381,9 +381,14 @@ function EveningOfShop({
         if (opened?.action !== 'day.fix' || !fixing.isEmpty || isHeldBy(fix)) return;
         if (version !== '' && opened.version !== version) setOpened(null);
     }, [opened, fixing.isEmpty, fix.view.busy, version]);
-    // The address asks once, and not again after a reload.
+    /**
+     * Decided: the mark leaves the page that the history keeps too, and not only the address, because Back and Forward
+     * show that page. The price is one more drawing. The address is read, because a page that the browser loads has no mark.
+     */
     useEffect(() => {
-        if (isFixAsked) window.history.replaceState(window.history.state, '', url.split('#')[0]);
+        if (window.location.hash !== '#fix') return;
+        setIsFixAsked(true);
+        router.replace({ url: url.split('#')[0], preserveState: true, preserveScroll: true });
     }, []);
     // Only a saved day can be fixed.
     const isMarkUsed = work.action === 'day.fix' || state === 'open' || state === 'rest';

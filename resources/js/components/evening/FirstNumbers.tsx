@@ -26,7 +26,7 @@ import {
     type OfferedShop,
 } from '@/components/evening/Boxes';
 import { filledBlanks, useCard, type Filling } from '@/lib/act';
-import { WAIT_MS, type PageAnswer } from '@/lib/askPage';
+import { PAGE_WAIT_MS, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { dayInWords } from '@/lib/dayInWords';
 import { useTexts } from '@/lib/texts';
 import type { Blanks, Line, Shown } from '@/types/act';
@@ -123,6 +123,12 @@ export function FirstNumbers({
         if (isFree && !card.act.isUntouched && !isSame) card.act.change({ places });
     }, [shop, isFree, blanks.places]);
 
+    // The card of this shop can go and come back, and then it shows what the page knows.
+    const saved = says?.kind === 'saved' ? says : undefined;
+    useEffect(() => {
+        if (saved) void ask(saved.isPressed ? WAIT_MS : PAGE_WAIT_MS);
+    }, [saved?.receipt]);
+
     const loadAgain = async (onLoaded: (filling: Filling) => void): Promise<Loaded> => {
         const answer = await ask(WAIT_MS);
         if (answer.kind !== 'values') return answer.kind;
@@ -134,15 +140,18 @@ export function FirstNumbers({
         return 'loaded';
     };
 
-    if (says?.kind === 'saved') {
+    if (saved) {
         return (
             <SavedCard
-                saved={says}
+                saved={saved}
                 title={t('First numbers')}
-                detail={`${shop.name} · ${dayInWords(String(says.receipt.blanks.first_day), locale)}`}
+                detail={`${shop.name} · ${dayInWords(String(saved.receipt.blanks.first_day), locale)}`}
                 hasUndo
                 // What was typed is saved nowhere then, so it stays for the next card.
-                onUndone={() => card.act.takeBack()}
+                onUndone={() => {
+                    card.act.takeBack();
+                    void ask(WAIT_MS);
+                }}
                 nextLabel={t('Change these numbers')}
                 // Typed numbers go on from nothing, because their save was taken back. So the card sees what stands by now.
                 onNext={() => loadAgain((now) => card.act.next(now))}

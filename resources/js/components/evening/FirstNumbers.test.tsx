@@ -347,6 +347,80 @@ it('each of two cards has its own IDs, and a label reaches the box of its card',
     expect(mounted.find(({ id }) => id === label.htmlFor)['aria-describedby']).toBe('shop-2.places.2.amount-why');
 });
 
+describe('an owner with two shops taps the other shop and comes back', () => {
+    const OTHER = { ...START, shop: 'shop-2' };
+    const both = (start: LoadedStart) => ({
+        canSave: true,
+        shops: [LOADED, { ...LOADED, shop: 'shop-2', name: 'The Carwash' }],
+        first: { ...first(start, OTHER), shops: [CARINDERIA, { ...CARINDERIA, id: 'shop-2', name: 'The Carwash' }] },
+    });
+    const pick = async (mounted: Mounted, at: number) => {
+        const radios = tagsOf(mounted).filter(({ type, name }) => type === 'radio' && name === 'shop');
+        (radios[at].onChange as () => void)();
+        await settle(mounted);
+    };
+    /** The numbers of the first shop are typed and saved, and from then on the server has them. */
+    async function saved(): Promise<Mounted> {
+        const mounted = await openShop(both(START));
+        mounted.change('shop-1.places.0.amount', '2,700');
+        await look(READY_START);
+        serves(SAVED_START, both(SAVED_START));
+        await saveStart(mounted, DONE_START, LOOK_AT_UNDO);
+        return mounted;
+    }
+    const undone = { answer: 'done', receipt: { ...RECEIPT, id: 'undo-1', action: 'undo' } };
+
+    it('after a save the card shows the saved numbers, also when the page gets no answer any more', async () => {
+        const mounted = await saved();
+        server.page = null;
+        await pick(mounted, 1);
+        expect(valueOf(mounted, 'shop-2.places.0.amount')).toBe('');
+        await pick(mounted, 0);
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2700');
+        expect(valueOf(mounted, 'shop-1.we_owe.0.amount')).toBe('1150');
+    });
+
+    it('after an Undo the card shows that nothing stands, also when the page gets no answer any more', async () => {
+        const mounted = await saved();
+        serves(START, both(START));
+        await tap(mounted, 'Undo', undone);
+        expect(mounted.text()).toContain('Taken back');
+        server.page = null;
+        await pick(mounted, 1);
+        await pick(mounted, 0);
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('');
+    });
+
+    it('while "Load again" is on its way, and the typed numbers stay, also after a reload', async () => {
+        const mounted = await openShop(both(START));
+        mounted.change('shop-1.places.0.amount', '2,700');
+        await look({ ...READY_START, start_now: { receipt: 'start-1' } });
+        serves(SAVED_START, both(SAVED_START));
+        server.pageAfter = 1_000;
+        await tap(mounted, 'Load again');
+        await pick(mounted, 1);
+        server.replies.push({ ...READY_START, start_now: { receipt: 'start-1' } });
+        await pick(mounted, 0);
+        await vi.advanceTimersByTimeAsync(1_000);
+        await settle(mounted);
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('2,700');
+        expect([...server.tab.values()].join()).toContain('2,700');
+    });
+
+    it('while the Undo is on its way, and the card shows what stands after it', async () => {
+        const mounted = await saved();
+        let answer = (_reply: object) => {};
+        await tap(mounted, 'Undo', new Promise<object>((come) => (answer = come)));
+        await pick(mounted, 1);
+        serves(START, both(START));
+        answer(undone);
+        await settle(mounted);
+        await pick(mounted, 0);
+        expect(valueOf(mounted, 'shop-1.places.0.amount')).toBe('');
+        expect(valueOf(mounted, 'shop-1.first_day')).toBe('2027-01-18');
+    });
+});
+
 describe('typed numbers keep the receipt that they were typed against', () => {
     /** The person saves and takes it back, and then this stands. */
     async function takenBack(stands: LoadedStart): Promise<Mounted> {

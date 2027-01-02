@@ -437,7 +437,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 "Nothing goes out" covers what a person can connect or send from inside the business: keys, connections to other programs (AI providers too) and invitations. The server's own services (its AI models, its sign-in mails) are not part of it.
 
-**Routes.** GET /w/{slug}/today, which gives the day, the shops with their places and the people to a request for JSON. GET /w/{slug}/shop, which gives only the shops and the people who can close them to a request for JSON.
+**Routes.** GET /w/{slug}/today, which gives the day, the shops with their places and the people to a request for JSON. GET /w/{slug}/shop, which gives only the shops, the people who can close them and the first numbers to a request for JSON. Both give a list for a card only to a role that has the card (8).
 
 **What a card does with an answer.** This table is the rule. `act.test: the table of the answers` walks every row, and after each one the same check runs: every request of one card has one key, nothing is saved that was not shown, the tab holds the key and the numbers until a receipt of that key is on the card, and the phone holds them exactly while the card is locked.
 
@@ -763,6 +763,8 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | The Undo is done, or already_taken_back | "Taken back". "Change these numbers" has what was typed in the boxes again, under a new key and over nothing. When somebody else saved meanwhile, it is the next row |
 | Somebody else saved or took back the first numbers since the card was filled | "These numbers were changed. Load them again." No Save: "Load again" fills the card with what stands |
 | The shop gets a place of money, or loses one, while the card is in work | the numbers stay. A new place gets an empty box after the others, and "Not known yet" names it. An empty box of a place that is gone is no line. So it is after a reload too, and a locked card changes once it has its answer |
+| The first numbers are saved, or their Undo is done | the page asks for the newest values, as after every card, and so it does when the owner taps another shop. The card that comes back shows what stands. What was typed and taken back stays only while its card is there |
+| The owner taps another shop while an answer is on its way | the answer changes nothing on the card that comes back, and nothing that is kept of it. A save without an answer comes back locked |
 | A page with a card for each shop | each ID on a card begins with its shop, so a label reaches the box of its own card |
 
 Every answer that shows first numbers has `start_now`: the receipt of the save that stands, or null. The card compares it with the receipt that it was filled from, as a shop card does with `updated_at`. `the_page_and_the_door_name_the_first_numbers_that_stand`. `first_numbers_that_changed_after_the_look_are_shown_again`.
@@ -770,6 +772,10 @@ Every answer that shows first numbers has `start_now`: the receipt of the save t
 Decided: first numbers that somebody saved after the card was filled are not saved over. Reason: a save replaces all lines, so the old card would take theirs out. Price: the person types again.
 
 Decided: a card has the receipt that its numbers came from, and never a newer one that the page names. Reason: a save over it would take out lines that the person never saw. Price: after an Undo and a save by somebody else, the typed numbers wait beside "Load again" and go with it.
+
+Decided: a card that is gone takes no answer, and the page asks again when its shop is tapped. Reason: two cards of one shop would change each other. Price: one more request for each tap.
+
+Decided: a list that only a card offers is empty for a role without that card: on Shops the first numbers with their shops and people for who may not book, and who can close a shop for who may not change one, and on Today the people for who may not book. Reason: the page data holds only what the person may use. Price: a person with a new role loads the page again. `act_page::the_page_opens_for_a_person_who_may_book` has the table of the roles.
 
 Decided: an ID stands once on a page, and a card that a page can have twice puts what it is about before its IDs. Reason: a label reaches the first box with its ID. Price: longer IDs.
 
@@ -974,7 +980,7 @@ All of them take the row of the shop day first, and then the row of the shop, as
 | one_invoice | the total of a saved day, when the rule of the country of the business asks for one invoice. Else nothing |
 | receipt_id | the save that the state and the amount belong to. Only of a saved day |
 | shop_today | the day the shop has now by the clock of the door, also when the address names another day |
-| people | each active person. Two whose names are the same for the door also have what tells them apart: the type and the contact of the list of people, and the day on which each was added |
+| people | none for a role without a card. Else each active person. Two whose names are the same for the door also have what tells them apart: the type and the contact of the list of people, and the day on which each was added |
 
 Every request of an open page for its newest values names the shop and the day on the card, and the answer is about exactly that day. What the page knows of a day is only what the handler or `day.show` said about that day.
 
@@ -1104,7 +1110,7 @@ Decided: only a card that holds something keeps a day: a closing with a box or a
 | another save | "January 18, 2027 was changed. Load it again." with "Load again", which asks the same. Save stays, because the door can take both changes | the saved day as it is now |
 | open or a rest day | "January 18, 2027 is not saved any more. Nothing was changed." with "Load again", and no Save | the boxes, or "Closed" |
 
-A cost of a saved day and its Undo have the button "Fix the day" beside the sentence of the door, wherever it is said: on the cost card, under Undo, and on the page of an entry. It is a link to `/today?shop=…&day=…#fix`. The page reads that day and opens its fix once: the first fix that the page shows uses the mark up, also one that was kept. After that fix is saved or left, none opens by itself. The mark leaves the address, so a reload shows what is kept. On a day that is not saved, and for a person who may not close, it opens nothing.
+A cost of a saved day and its Undo have the button "Fix the day" beside the sentence of the door, wherever it is said: on the cost card, under Undo, and on the page of an entry. It is a link to `/w/{slug}/today?shop=…&day=…#fix`, in the business of the receipt, also on the page of all businesses. Where no business is known there is no link. The page reads that day and opens its fix once: the first fix that the page shows uses the mark up, also one that was kept. After that fix is saved or left, none opens by itself. The mark leaves the address and the page that the history of the browser keeps, so a reload, Back and Forward show what is kept, or the saved day. On a day that is not saved, and for a person who may not close, it opens nothing.
 
 Decided: the card of a fix holds only what changes, and the boxes show it over the day as it was opened. Reason: two fixes of other numbers then both count, and no line moves under the finger. Price: the boxes can show an older number until "Load again".
 
@@ -1112,9 +1118,13 @@ Decided: a fix ends with every receipt, and nothing of it is kept after its Undo
 
 Decided: an emptied box of a fix means "as it was saved", and 0 takes the number or the line out. Reason: the door reads an empty blank so. Price: one sentence under the boxes.
 
-Decided: `#fix` is a mark in the address and no blank for the server. Reason: GET /today takes only the shop and the day, and shows the same to everyone. Price: without JavaScript the mark does nothing, as every card.
+Decided: `#fix` is a mark in the address and no blank for the server. Reason: GET /today takes only the shop and the day. Price: without JavaScript the mark does nothing, as every card.
 
 Decided: the first fix on the page uses the mark up. Reason: a fix that is saved or left is over. Price: a second fix is one more tap.
+
+Decided: the router of the page replaces the address without the mark. Reason: Back and Forward show the page that the router keeps, with the address in it. Price: one more drawing when the mark is used.
+
+Decided: a link to a day names the business of the receipt before the business of the page. Reason: a page can show receipts of more than one. Price: no link where neither is known.
 
 Decided: a choice on a fix shows exactly what is sent, with the drawer that the day counted. Reason: the door fixes the day with that drawer. Price: a saved choice can not be emptied.
 
@@ -1190,10 +1200,12 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
 | 14 | A fix says that its day was changed exactly while the newest answer names another save than the one under its boxes |
 | 15 | Every choice of a place on a fix says what is sent for it |
-| 16 | A fix that was saved or left never opens again by itself |
+| 16 | A fix that was saved or left never opens again by itself, and the address has no `#fix` once an evening is shown |
 | 17 | An ID stands once on the page, and every label, list and description names one that is there |
 
-A second walk goes over the card of the first numbers, with another person who saves and takes back, and a shop that gets a place and loses it: no typed number goes without a press that leaves it, no save replaces numbers that never stood in the boxes, each place of the shop has a box, an ID stands once, a locked card has "Save again", and no Save stands beside "Load again".
+A reload in this walk opens the address that the router has, as Back does, so rule 16 holds for both.
+
+A second walk goes over the card of the first numbers, of an owner with two shops, with another person who saves and takes back, and a shop that gets a place and loses it: no typed number goes without a press that leaves it, no save replaces numbers that never stood in the boxes, each place of the shop has a box, an ID stands once, a locked card has "Save again", no Save stands beside "Load again", the page asks after every save and Undo, and a card shows what stands after the owner taps the other shop and comes back.
 
 **Tests**
 

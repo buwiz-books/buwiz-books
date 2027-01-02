@@ -167,7 +167,11 @@ function EditShop({
                                 type="radio"
                                 name="shop"
                                 checked={blanks.shop === shop.shop}
-                                onChange={() => card.act.load(fillingOf(shop))}
+                                onChange={() => {
+                                    card.act.load(fillingOf(shop));
+                                    // A save or an Undo can have got its answer while its card was not there.
+                                    void ask(PAGE_WAIT_MS);
+                                }}
                                 className={CHIP_INPUT}
                             />
                             {shop.shop ? shop.name : t('New shop')}

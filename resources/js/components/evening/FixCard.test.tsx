@@ -25,7 +25,7 @@ import {
     type Reply,
 } from './testEvening';
 
-const page = vi.hoisted(() => ({ url: '' }));
+const page = vi.hoisted(() => ({ url: '', replace: vi.fn<(visit: object) => void>() }));
 
 vi.mock('react', async (original) => ({
     ...(await original<object>()),
@@ -33,7 +33,7 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
-    router: {},
+    router: { replace: page.replace },
     usePage: () => ({
         url: page.url,
         props: {
@@ -532,18 +532,34 @@ describe('after a reload', () => {
 });
 
 describe('the button "Fix the day" of a cost leads to an address', () => {
-    const replaceState = vi.fn<(state: unknown, title: string, url: string) => void>();
+    const address = '/w/carinderia/today?shop=shop-1&day=2027-01-18';
     beforeEach(() => {
-        page.url = '/w/carinderia/today?shop=shop-1&day=2027-01-18#fix';
-        replaceState.mockReset();
-        Object.assign(window, { history: { state: null, replaceState } });
+        page.url = `${address}#fix`;
+        page.replace.mockReset();
+        window.location.hash = '#fix';
     });
 
-    it('which opens the fix of that day, and a reload does not open it again', async () => {
+    it('which opens the fix of that day, and the page in the history has no mark after it', async () => {
         const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
         expect(valueOf(mounted, 'paid_out.0.amount')).toBe('1500');
         expect(server.focused).toEqual([]);
-        expect(replaceState.mock.calls).toEqual([[null, '', '/w/carinderia/today?shop=shop-1&day=2027-01-18']]);
+        expect(page.replace.mock.calls).toEqual([[{ url: address, preserveState: true, preserveScroll: true }]]);
+    });
+
+    it('which opens the fix of a page that the browser loads, whose own address has no mark', async () => {
+        page.url = address;
+        const mounted = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        expect(valueOf(mounted, 'paid_out.0.amount')).toBe('1500');
+        expect(page.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it('which opens nothing when Back brings the page without the mark', async () => {
+        await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        page.url = (page.replace.mock.lastCall![0] as { url: string }).url;
+        window.location.hash = '';
+        const back = await open({ evening: SAVED }, DAY, LOOK_AT_UNDO);
+        expect(has(back, 'paid_out.0.amount')).toBe(false);
+        expect(back.text()).toContain('Saved at 8:41 pm.');
     });
 
     it('which shows an open day with its boxes, also when it is saved later', async () => {
@@ -572,10 +588,9 @@ describe('the button "Fix the day" of a cost leads to an address', () => {
             },
         ],
     ])('which shows a kept fix, and no other one when that %s', async (_name, end) => {
-        const address = page.url;
-        page.url = address.replace('#fix', '');
+        window.location.hash = '';
         await openChanged();
-        page.url = address;
+        window.location.hash = '#fix';
         const again = await open({ evening: SAVED }, DAY, FIX_READY);
         await settle(again);
         expect(valueOf(again, 'paid_out.0.amount')).toBe('1,400');

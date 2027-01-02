@@ -84,6 +84,8 @@ export class Act {
     private isBegun = false;
     /** Only the answer to the newest request counts. */
     private newest = 0;
+    /** Nobody sees this card any more, and another one can hold what is kept of it. */
+    private isGone = false;
     private boxes = new Set<string>();
     private timer: ReturnType<typeof setTimeout> | undefined;
     private show: (view: ActView) => void = () => {};
@@ -138,6 +140,7 @@ export class Act {
 
     open(show: (view: ActView) => void) {
         this.show = show;
+        this.isGone = false;
         const kept = this.firstKept();
         if (kept) this.bringBack(kept);
         else if (this.options.onlyShows) void this.press();
@@ -146,6 +149,7 @@ export class Act {
 
     /** An answer that nobody sees does not count, so the card asks again when it is opened. */
     close() {
+        this.isGone = true;
         clearTimeout(this.timer);
         this.newest++;
         this.show = () => {};
@@ -186,7 +190,7 @@ export class Act {
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
     load({ blanks, filledFrom, under }: Filling) {
-        if (this.view.busy || this.view.isLocked) return;
+        if (this.isGone || this.view.busy || this.view.isLocked) return;
         this.forget();
         this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under });
     }
@@ -294,7 +298,7 @@ export class Act {
      */
     next(empty: Filling, saved: Filling = { blanks: {}, filledFrom: '' }) {
         const says = this.view.says;
-        if (says?.kind !== 'saved') return;
+        if (this.isGone || says?.kind !== 'saved') return;
         if (this.isSaved) return this.start(empty);
         this.forget();
         const typed = { ...this.view.blanks, ...saved.blanks };

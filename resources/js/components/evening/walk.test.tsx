@@ -30,7 +30,11 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('@inertiajs/react', () => ({
     Link: 'a',
-    router: { visit: (url: string, options: VisitOptions) => page.visit(url, options) },
+    router: {
+        visit: (url: string, options: VisitOptions) => page.visit(url, options),
+        // A reload and the history of the browser have only what the router was told.
+        replace: ({ url }: { url: string }) => (page.url = url),
+    },
     usePage: () => ({
         url: page.url,
         props: {
@@ -555,8 +559,12 @@ class Walk {
             },
             ...listens,
         });
-        const history = { state: null, replaceState: (_state: null, _title: string, url: string) => (page.url = url) };
-        vi.stubGlobal('window', { ...listens, history });
+        const location = {
+            get hash() {
+                return page.url.match(/#.*/)?.[0] ?? '';
+            },
+        };
+        vi.stubGlobal('window', { ...listens, location });
         vi.stubGlobal('fetch', (url: string, init: RequestInit) => this.fetch(url, init));
         page.visit = (url, visit) => {
             this.pending.push({
@@ -1348,6 +1356,7 @@ class Walk {
         for (const sent of this.sentDays) if (!known.has(sent)) fail(`I4: asked for ${sent} on ${day}`);
 
         if (hasFix && this.isFixOver && !this.isAnyKeptFix()) fail('I16: a fix that is over opened again by itself');
+        if (this.shownDay() && page.url.includes('#fix')) fail('I16: the mark is still in the address');
         if (this.wasFix && !hasFix) this.isFixOver = true;
         this.wasFix = hasFix;
         for (const words of brokenIds(this.mounted)) fail(`I17: ${words}`);
@@ -1513,7 +1522,7 @@ const asSaved = (blanks: Blanks): Blanks =>
         ]),
     );
 
-/** The card of the first numbers on the page of the shops, with a second person and a network that answers late. */
+/** The card of the first numbers on the page of the shops, for its owner with two shops, with a second person and a network that answers late. */
 class StartWalk {
     readonly trace: string[] = [];
     private readonly random: ReturnType<typeof randomOf>;
@@ -1533,6 +1542,12 @@ class StartWalk {
     private readonly tab = new Map<string, string>();
     private becomesVisible = () => {};
     private mounted!: Mounted;
+    /** Goes up with each card, so that an answer knows whether its card is still there. */
+    private cards = 0;
+    /** A save or an Undo got its answer on the card, and the page has not asked since. */
+    private isAskDue = false;
+    /** The receipts that each card heard of. The same one again is no news. */
+    private readonly heard = new Set<string>();
     /** What the person typed since the card was filled, by its box. */
     private typed = new Map<string, string>();
     private readonly broken: string[] = [];
@@ -1550,10 +1565,18 @@ class StartWalk {
         } as LoadedStart;
         const of = { shop: 'shop-1', name: 'The Carinderia', closes_at: '20:30', open_days: '123456' };
         const shop = { ...of, updated_at: '1' } as LoadedShop;
+        const carwash = { id: 'shop-2', name: 'The Carwash' };
         return {
-            shops: [shop],
+            shops: [shop, { ...shop, shop: carwash.id, name: carwash.name }],
             people: [],
-            first: { starts: [start], shops: [{ ...CARINDERIA, places: this.places }], people: PAGE.people },
+            first: {
+                starts: [start, { ...start, shop: carwash.id, receipt: null, blanks: null }],
+                shops: [
+                    { ...CARINDERIA, places: this.places },
+                    { ...CARINDERIA, ...carwash },
+                ],
+                people: PAGE.people,
+            },
         };
     }
 
@@ -1568,6 +1591,9 @@ class StartWalk {
 
     private door({ action, repeat_key: key, save, seen_hash: seen, blanks }: Knock): object {
         const before = this.keys.get(key);
+        // The owner never saves the shop itself here.
+        if (action === 'shop.save')
+            return { answer: 'ready', lines: [], seen_hash: 'shop', shop_now: { updated_at: '1' } };
         if (action === 'undo') {
             const isLast = this.standing?.id === blanks.receipt;
             if (!save) return { answer: 'ready', lines: [], seen_hash: 'undo' };
@@ -1614,6 +1640,8 @@ class StartWalk {
         new Promise<Response>((answer, fail) => {
             const said = this.arrive(url, init.body as string | undefined);
             const order = this.order++;
+            const card = this.cards;
+            if (!url.endsWith('/act')) this.isAskDue = false;
             const go = (isLost: boolean) => {
                 if (isLost) return fail(new TypeError('Failed to fetch'));
                 const first = (said as { first?: FirstValues }).first;
@@ -1621,6 +1649,10 @@ class StartWalk {
                 const isStart = (said as { receipt?: { action: string } }).receipt?.action === 'start.numbers';
                 if (first && order > this.offered.order) this.offered = { order, places: first.shops[0].places };
                 if (receipt && isStart) this.known.add(receipt);
+                if (receipt && card === this.cards && !this.heard.has(`${card} ${receipt}`)) {
+                    this.heard.add(`${card} ${receipt}`);
+                    this.isAskDue = true;
+                }
                 answer(new Response(JSON.stringify(said)));
             };
             const what = url.endsWith('/act') ? (JSON.parse(init.body as string) as Knock).action : 'the page';
@@ -1650,7 +1682,9 @@ class StartWalk {
 
     private async open() {
         this.offered = { order: this.order++, places: this.places };
-        const props: TodayShopProps = { canSave: false, canStart: true, ...this.values() };
+        this.cards++;
+        this.isAskDue = false;
+        const props: TodayShopProps = { canSave: true, canStart: true, ...this.values() };
         this.mounted = mount(<TodayShop {...props} />);
         await this.settle();
     }
@@ -1670,6 +1704,31 @@ class StartWalk {
         }
     }
 
+    /** The tags of the card of the first numbers, which is under the card of the shop. */
+    private tagsOfStart() {
+        const tags = tagsOf(this.mounted);
+        return tags.slice(tags.findIndex((props) => props['aria-label'] === 'First numbers'));
+    }
+
+    /** The owner taps the other shop and comes back. What was typed and taken back stays only while its card is there. */
+    private async otherShopAndBack() {
+        if (this.valueOf(FIRST_DAY) === undefined) this.typed.clear();
+        for (const at of [1, 0]) {
+            const shops = tagsOf(this.mounted).filter(({ type, name }) => type === 'radio' && name === 'shop');
+            (shops[at].onChange as () => void)();
+            this.cards++;
+            await this.settle();
+            if (this.random.chance(0.5)) await this.answerAll();
+        }
+        await this.answerAll();
+        const drawer = this.valueOf('shop-1.places.0.amount');
+        const isKept = [...this.tab.keys(), ...this.phone.keys()].some((name) => name.includes('start.numbers:shop-1'));
+        const lines = (this.standing?.blanks.places ?? []) as Line[];
+        const stands = lines.find(({ place }) => place === 'drawer')?.amount ?? '';
+        if (drawer !== undefined && !isKept && this.pending.length === 0 && drawer !== stands)
+            this.broken.push(`S9: the card shows ${drawer}, and ${stands} stands`);
+    }
+
     private hasButton = (label: string) => this.mounted.text().includes(label);
 
     private type() {
@@ -1680,7 +1739,7 @@ class StartWalk {
             return 'a line';
         }
         const field = this.mounted.find((props) => props.id === id);
-        const isLocked = this.mounted.find((props) => 'disabled' in props).disabled as boolean;
+        const isLocked = this.tagsOfStart().find((props) => 'disabled' in props)!.disabled as boolean;
         if (field.readOnly || isLocked) return 'nothing';
         const value = String(1 + Math.floor(this.random.pick([1, 2, 3, 4, 5]) * 100));
         this.mounted.change(id, value);
@@ -1692,6 +1751,12 @@ class StartWalk {
         if (!this.hasButton(label)) return false;
         this.mounted.click(label);
         return true;
+    }
+
+    /** The card holds its Undo back while the next card loads. */
+    private undo() {
+        const isHeldBack = tagsOf(this.mounted).some(({ disabled }) => disabled === true);
+        if (this.hasButton('UndoChange') && !isHeldBack) this.press('Undo');
     }
 
     /** Somebody else saves, changes or takes back the first numbers. */
@@ -1721,14 +1786,14 @@ class StartWalk {
                 await this.answerAll();
             },
             'take back': async () => {
-                if (this.hasButton('UndoChange')) this.press('Undo');
+                this.undo();
                 await this.settle();
                 await this.answerAll();
             },
             answer: () => this.answer(false),
             lost: () => this.answer(true),
             'every answer': () => this.answerAll(),
-            undo: () => this.hasButton('UndoChange') && this.press('Undo'),
+            undo: () => this.undo(),
             next: () => {
                 // The saved card goes, and the boxes hold what stands.
                 const isBack = this.hasButton('Taken back');
@@ -1742,6 +1807,7 @@ class StartWalk {
             },
             'seen again': () => this.becomesVisible(),
             other: () => this.other(),
+            'the other shop and back': () => this.otherShopAndBack(),
             'another place': () => {
                 this.places = this.places === CARINDERIA.places ? [...this.places, BANK] : CARINDERIA.places;
             },
@@ -1768,6 +1834,7 @@ class StartWalk {
             'save when the sum is there',
             'save when the sum is there',
             'take back',
+            'the other shop and back',
             'next',
         ];
         const name = this.random.pick([...often, ...Object.keys(steps)]);
@@ -1779,7 +1846,7 @@ class StartWalk {
 
     private save() {
         if (this.valueOf(FIRST_DAY) === undefined) return;
-        const form = this.mounted.find((props) => 'onSubmit' in props);
+        const form = this.tagsOfStart().find((props) => 'onSubmit' in props)!;
         (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
     }
 
@@ -1799,13 +1866,15 @@ class StartWalk {
     }
 
     private check() {
-        const text = this.mounted.text();
+        const page = this.mounted.text();
+        const text = page.slice(page.lastIndexOf('First numbers'));
         for (const words of brokenIds(this.mounted)) this.broken.push(`S7: ${words}`);
         for (const { value } of tagsOf(this.mounted)) {
             const id = this.ofOthers.get(value as string);
             if (id) this.known.add(id);
         }
         const isSavedCard = this.valueOf(FIRST_DAY) === undefined;
+        if (isSavedCard && this.isAskDue) this.broken.push('S8: the page did not ask after a save or an Undo');
         if (isSavedCard) {
             if (![...this.known].some(Boolean)) this.broken.push('S2: the card says saved, and no answer said it');
         } else {

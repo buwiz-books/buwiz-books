@@ -100,15 +100,24 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
     let current = current_workspace(&request)?;
     let timezone = current.workspace.timezone.clone();
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
+    let (can_save, can_close) = [Action::CostSave, Action::DayClose]
+        .map(|action| action.listed().who.includes(role))
+        .into();
     let ((today, day_ends_in), asked_for, shops, people) =
         with_workspace_context(ws_id, Some(user_id), role, async move |_| {
             let open_shops = open_shops(ws_id).await?;
             let asked_for = evening_of_the_address(ws_id, &timezone, &open_shops, &asked).await?;
+            // Only the cards offer people, so a role without a card gets none.
+            let people = if can_save || can_close {
+                offered_people(ws_id, &timezone).await?
+            } else {
+                Vec::new()
+            };
             Ok((
                 day_of_the_cards(&open_shops, &timezone),
                 asked_for,
                 offered_shops(ws_id).await?,
-                offered_people(ws_id, &timezone).await?,
+                people,
             ))
         })
         .await?;
@@ -129,8 +138,8 @@ pub async fn show(inertia: Inertia, Query(asked): Query<TodayQuery>, request: Re
             props! {
                 workspace => workspace,
                 realtime => realtime,
-                canSave => Action::CostSave.listed().who.includes(role),
-                canClose => Action::DayClose.listed().who.includes(role),
+                canSave => can_save,
+                canClose => can_close,
                 canSetUpShops => Action::ShopSave.listed().who.includes(role),
                 today => today,
                 shops => shops,

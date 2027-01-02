@@ -89,6 +89,7 @@ beforeEach(() => {
         removeEventListener: () => {},
     });
     vi.stubGlobal('window', {
+        location: { hash: '' },
         addEventListener: (_name: string, listener: () => void) => (getsFocus = listener),
         removeEventListener: () => {},
     });

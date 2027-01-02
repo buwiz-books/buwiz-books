@@ -46,8 +46,8 @@ struct LoadedStart {
     blanks: Option<Value>,
 }
 
-/// What the cards of the first numbers show and offer.
-#[derive(Serialize)]
+/// What the cards of the first numbers show and offer. Empty for a role that has no such card.
+#[derive(Default, Serialize)]
 struct FirstNumbers {
     starts: Vec<LoadedStart>,
     /// The shops with their places of money, as the page Today has them.
@@ -77,6 +77,18 @@ async fn first_numbers(workspace_id: Uuid, timezone: &str) -> laravel::Result<Fi
     })
 }
 
+async fn people_who_can_close(workspace_id: Uuid) -> laravel::Result<Vec<Named<String>>> {
+    db::query!(
+        "SELECT u.id::text AS id, u.name
+         FROM workspace_members m
+         JOIN users u ON u.id = m.user_id
+         WHERE m.workspace_id = {workspace_id}
+         ORDER BY lower(u.name), u.id"
+    )
+    .select_as()
+    .await
+}
+
 /// The cards of a shop. A page that is open already asks for JSON, and gets the shops, the people who can close
 /// them, the first numbers, and when the day of the business ends.
 pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Response> {
@@ -84,6 +96,9 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
     let day_ends_in = seconds_until_next_date(laravel::now().timestamp(), &current.workspace.timezone);
     let (ws_id, user_id, role) = (current.workspace.id, current.member.user_id, current.role);
     let timezone = current.workspace.timezone.clone();
+    let (can_save, can_start) = [Action::ShopSave, Action::StartNumbers]
+        .map(|action| action.listed().who.includes(role))
+        .into();
     let (shops, people, first) = with_workspace_context(ws_id, Some(user_id), role, async move |_| {
         // A person who left the business does not close the shop any more, so the blank is empty for them.
         let shops: Vec<LoadedShop> = db::query!(
@@ -100,16 +115,11 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
         )
         .select_as()
         .await?;
-        let people: Vec<Named<String>> = db::query!(
-            "SELECT u.id::text AS id, u.name
-             FROM workspace_members m
-             JOIN users u ON u.id = m.user_id
-             WHERE m.workspace_id = {ws_id}
-             ORDER BY lower(u.name), u.id"
-        )
-        .select_as()
-        .await?;
-        Ok((shops, people, first_numbers(ws_id, &timezone).await?))
+        // Decided: a list that only a card offers is empty for a role without that card, because the page data holds only
+        // what the person may use. The price is that a person with a new role loads the page again.
+        let people = if can_save { people_who_can_close(ws_id).await? } else { Vec::new() };
+        let first = if can_start { first_numbers(ws_id, &timezone).await? } else { FirstNumbers::default() };
+        Ok((shops, people, first))
     })
     .await?;
     if request.wants_json() {
@@ -125,10 +135,10 @@ pub async fn show(inertia: Inertia, request: Request) -> laravel::Result<Respons
             props! {
                 workspace => workspace,
                 realtime => realtime,
-                canSave => Action::ShopSave.listed().who.includes(role),
+                canSave => can_save,
                 shops => shops,
                 people => people,
-                canStart => Action::StartNumbers.listed().who.includes(role),
+                canStart => can_start,
                 first => first,
             },
         )

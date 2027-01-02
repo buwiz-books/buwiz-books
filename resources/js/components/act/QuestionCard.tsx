@@ -142,12 +142,18 @@ function Line({ words }: { words: string }) {
     );
 }
 
-/** One line about the last answer. The blanks and the questions speak for themselves. */
+/**
+ * One line about the last answer. The blanks and the questions speak for themselves.
+ *
+ * Decided: the link to a day names the business of the receipt, because a page can show receipts of more than one. The
+ * price is that there is no link where no business is known.
+ */
 export function Note({
     says,
     isLocked = false,
     isKept = false,
     isUndo = false,
+    business,
     whenChanged,
 }: {
     says: Says | null;
@@ -156,12 +162,14 @@ export function Note({
     isKept?: boolean;
     /** An Undo has no numbers of its own. */
     isUndo?: boolean;
+    /** The business of the receipt, when the page does not say it. */
+    business?: string;
     /** What was changed by somebody else, when it is not the shop. */
     whenChanged?: string;
 }) {
     const { t, said } = useTexts();
     const { url, props } = usePage<SharedProps>();
-    const { workspace } = props;
+    const slug = business ?? props.workspace?.slug;
     const words = () => {
         switch (says?.kind) {
             case undefined:
@@ -192,9 +200,9 @@ export function Note({
     return (
         <div role="status">
             {line && <Line words={line} />}
-            {says?.kind === 'refused' && says.fixDay && (
+            {says?.kind === 'refused' && says.fixDay && slug && (
                 <Link
-                    href={`${workspacePath(workspace?.slug ?? '', '/today')}?${new URLSearchParams({ ...says.fixDay }).toString()}#fix`}
+                    href={`${workspacePath(slug, '/today')}?${new URLSearchParams({ ...says.fixDay }).toString()}#fix`}
                     className={`${QUIET_BUTTON} mt-3`}
                 >
                     {t('Fix the day')}

@@ -26,6 +26,13 @@ async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::
     let (jen, shop_id) = Business::with_shop(&app, "carinderia").await?;
     let ice = jen.ice(shop_id).await?;
     let start = json!({ "shop": shop_id, "first_day": "2027-01-18" });
+    let (ws_id, party_id) = (jen.id, str::uuid());
+    db::query!(
+        "INSERT INTO parties (id, workspace_id, name, party_type) VALUES ({party_id}, {ws_id}, 'Dodong', 'employee')"
+    )
+    .insert()
+    .await?;
+    let count = |list: &Value| list.as_array().expect("a list").len();
     for (role, may_add_a_cost, may_set_up_a_shop) in [
         ("owner", true, true),
         ("admin", true, false),
@@ -44,6 +51,29 @@ async fn the_page_opens_for_a_person_who_may_book(app: Application) -> laravel::
         let shops = jen.card_page(&user, "shop").await?;
         assert_eq!(shops["canSave"], may_set_up_a_shop, "{role}");
         assert_eq!(shops["canStart"], may_add_a_cost, "{role}");
+
+        // A list that only a card offers is there only for who has that card, also when the open page asks.
+        for (page, props) in [("today", today), ("shop", shops)] {
+            let asked = app
+                .get(format!("/w/carinderia/{page}"))
+                .acting_as(&user)
+                .header("X-Books-Person", user.id.to_string())
+                .header("Accept", "application/json")
+                .await
+                .json();
+            for values in [&props, &asked] {
+                assert_eq!(count(&values["shops"]), 1, "{role} {page}");
+                if page == "today" {
+                    assert_eq!(count(&values["people"]) == 1, may_add_a_cost, "{role} {page}");
+                    continue;
+                }
+                assert_eq!(count(&values["people"]) > 0, may_set_up_a_shop, "{role} {page}");
+                for list in ["starts", "shops", "people"] {
+                    let first = &values["first"][list];
+                    assert_eq!(count(first), usize::from(may_add_a_cost), "{role} {page} {list}");
+                }
+            }
+        }
 
         // The page says the same as the door.
         for (action, blanks, may) in [

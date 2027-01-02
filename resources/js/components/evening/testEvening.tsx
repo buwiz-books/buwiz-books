@@ -203,7 +203,7 @@ export function startServer() {
         },
         ...listens,
     });
-    vi.stubGlobal('window', listens);
+    vi.stubGlobal('window', { ...listens, location: { hash: '' } });
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         expect(new Headers(init.headers).get('X-Books-Person')).toBe('1');
         if (!url.endsWith('/act')) {
