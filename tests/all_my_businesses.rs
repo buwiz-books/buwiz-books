@@ -417,3 +417,65 @@ async fn the_shops_of_a_business_make_one_line(app: Application) -> laravel::Res
     // A day without a sale is saved too, and its number is 0.
     Ok(())
 }
+
+/// The table "The day of a business". The number, the word and the lines speak about the same day.
+#[laravel::test]
+async fn the_page_speaks_about_the_day_of_the_shop(app: Application) -> laravel::Result<()> {
+    let jen = Business::without_vat(&app, "carinderia").await?;
+    app.travel_to("2027-01-18T12:00:00Z".parse::<Timestamp>()?);
+    let only_gcash = json!({ "drawer": false, "box_at_home": false, "stays_in_drawer": "" });
+    let food = jen
+        .save_shop("shop-key-1", with(shop::shop("The Carinderia"), only_gcash.clone()))
+        .await;
+    written_at(&jen, "2027-01-17T08:00:00Z").await?;
+    let close = async |key: &str, shop: laravel::str::Uuid, day: &str, at: &str| -> laravel::Result<String> {
+        app.travel_to(at.parse::<Timestamp>()?);
+        let wallet_in = jen.places(&[("10120", "700")]).await?;
+        let blanks = json!({ "shop": shop, "day": day, "wallet_in": wallet_in });
+        let receipt = jen.done("day.close", key, blanks, json!({})).await?;
+        written_at(&jen, at).await?;
+        Ok(receipt)
+    };
+    let assert_says = async |at: &str, state: &str, sold: Value, lines: &[&str]| -> laravel::Result<()> {
+        app.travel_to(at.parse::<Timestamp>()?);
+        let page = jen.all_businesses(&jen.owner).await?;
+        assert_eq!(numbers(&page), [line("carinderia", state, sold)], "{at}");
+        let happened = page["happened"].as_array().expect("lines");
+        let said: Vec<String> = happened
+            .iter()
+            .map(|line| format!("{} {}", line["action"], line["what"]).replace('"', ""))
+            .collect();
+        assert_eq!(said, lines, "{at}");
+        Ok(())
+    };
+    let (sold, none) = (json!("700"), json!(null));
+    let closed = ["day.close The Carinderia"];
+
+    // The times of the business are 8 hours ahead of these.
+    assert_says("2027-01-18T15:59:00Z", "open", none.clone(), &[]).await?;
+    let receipt = close("day-key-1", food, "2027-01-18", "2027-01-18T16:40:00Z").await?;
+    assert_says("2027-01-18T16:40:00Z", "saved", sold.clone(), &closed).await?;
+    assert_says("2027-01-18T19:59:59Z", "saved", sold.clone(), &closed).await?;
+    assert_says("2027-01-18T20:00:00Z", "open", none.clone(), &[]).await?;
+    assert_says("2027-01-19T04:00:00Z", "open", none.clone(), &[]).await?;
+
+    // Monday is saved late, at noon on Tuesday.
+    assert_eq!(jen.undo(&receipt, json!({})).await?["answer"], "done");
+    close("day-key-2", food, "2027-01-18", "2027-01-19T04:00:00Z").await?;
+    assert_says("2027-01-19T04:01:00Z", "open", none, &[]).await?;
+    close("day-key-3", food, "2027-01-19", "2027-01-19T12:00:00Z").await?;
+    assert_says("2027-01-19T12:00:00Z", "saved", sold.clone(), &closed).await?;
+
+    // Another shop whose day ends at 2:00. At 3:00 only the Carinderia still has Tuesday.
+    let night = jen
+        .save_shop("shop-key-2", with(shop::shop("Night Food"), only_gcash))
+        .await;
+    written_at(&jen, "2027-01-17T08:00:00Z").await?;
+    db::query!("UPDATE shops SET day_ends_at = '02:00' WHERE id = {night}")
+        .update()
+        .await?;
+    close("day-key-4", night, "2027-01-19", "2027-01-19T17:00:00Z").await?;
+    let both = ["day.close Night Food", "day.close The Carinderia"];
+    assert_says("2027-01-19T17:59:59Z", "saved", json!("1400"), &both).await?;
+    assert_says("2027-01-19T19:00:00Z", "open", sold, &closed).await
+}

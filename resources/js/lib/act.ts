@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { isSignedOut, nextTurn, WAIT_MS } from '@/lib/askPage';
+import { tellSaved } from '@/lib/atHand';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
 import { mayKeep, shownAt } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
@@ -371,6 +372,8 @@ export class Act {
             blanks: this.view.blanks,
             answers: this.answers,
         });
+        // Also when this card is gone by now, because the save is there.
+        if (seenHash !== undefined || 'receipt' in outcome) tellSaved();
         if (mine !== this.newest) return;
         // The answer can open the card, and what it says depends on the card that asked.
         const wasLocked = this.view.isLocked;

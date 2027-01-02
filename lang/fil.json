@@ -254,5 +254,7 @@
     "This question is answered already.": "Nasagot na ang tanong na ito.",
     "This account is not in this business, or takes no costs.": "Wala sa negosyong ito ang account na ito, o hindi ito para sa gastos.",
     "The answer of this receipt is gone": "Wala na ang sagot ng resibong ito",
-    "A newer answer took the place of this one.": "May mas bagong sagot na pumalit dito."
+    "A newer answer took the place of this one.": "May mas bagong sagot na pumalit dito.",
+    "1 question for you": "1 tanong para sa iyo",
+    ":count questions for you": ":count tanong para sa iyo"
 }

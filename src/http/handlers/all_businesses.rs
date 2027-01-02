@@ -10,14 +10,14 @@ use laravel::lang;
 use laravel::numeric::Decimal;
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
-use laravel::time::civil::{Date, Time};
+use laravel::time::civil::Time;
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::actions::Action;
-use crate::actions::answers::{self, Asks, Offered, Waiting};
-use crate::actions::evening::shop_today_and_its_end;
-use crate::actions::receipts::{self, StandingSave};
+use crate::actions::answers::{self, Asks, Offered, Standing, Waiting};
+use crate::actions::evening::{shop_today_and_its_end, start_of_day};
+use crate::actions::receipts::{self, DayNow, StandingSave};
 use crate::http::handlers::today::{day_of_the_cards, day_of_the_door, open_shops};
 use crate::models::{User, WorkspaceRole};
 use crate::tenancy::{with_admin_context, with_workspace_context};
@@ -98,6 +98,15 @@ struct Asked {
     question: Waiting,
 }
 
+/// An answer that holds always, with the business that it is for.
+#[derive(Serialize)]
+struct Taught {
+    slug: String,
+    business: String,
+    #[serde(flatten)]
+    answer: Standing,
+}
+
 /// What one business gives to the page.
 struct Read {
     state: State,
@@ -107,6 +116,12 @@ struct Read {
     /// The first question, and how many there are.
     question: Option<Asked>,
     questions: usize,
+    taught: Vec<Taught>,
+}
+
+/// What waits for the person, for a page that is open already.
+pub async fn at_hand(Authenticated(user): Authenticated<User>) -> laravel::Result<Response> {
+    Ok(Json(answers::at_hand(user.id as i64).await?).into_response())
 }
 
 /// A page that is open already asks for JSON, and gets everything that it shows.
@@ -120,6 +135,7 @@ pub async fn index(
     let mut happened = Vec::new();
     let mut asked = Vec::new();
     let mut questions = 0;
+    let mut taught = Vec::new();
     // The page asks again after an hour at the latest.
     let mut day_ends_in = 3600;
     for business in my_businesses(user_id).await? {
@@ -134,6 +150,7 @@ pub async fn index(
         happened.extend(read.happened);
         asked.extend(read.question);
         questions += read.questions;
+        taught.extend(read.taught);
         lines.push(BusinessLine {
             name: business.name,
             slug: business.slug,
@@ -151,7 +168,7 @@ pub async fn index(
     if request.wants_json() {
         return Ok(Json(json!({
             "day_ends_in": day_ends_in, "businesses": lines, "together": together, "happened": happened,
-            "question": question, "questions": questions,
+            "question": question, "questions": questions, "taught": taught,
         }))
         .into_response());
     }
@@ -164,6 +181,7 @@ pub async fn index(
                 happened => happened,
                 question => question,
                 questions => questions,
+                taught => taught,
             },
         )
         .with_view_data("page_language", lang::locale())
@@ -217,6 +235,7 @@ impl Read {
             happened: Vec::new(),
             question: None,
             questions: 0,
+            taught: Vec::new(),
         }
     }
 }
@@ -227,11 +246,29 @@ async fn read(user_id: i64, business: &MyBusiness) -> laravel::Result<Read> {
     let workspace_id = business.id;
     let role: WorkspaceRole = business.role.parse().map_err(laravel::Error::msg)?;
     let timezone = &business.timezone;
-    let (shops, day_ends_in, saves, waiting, accounts) =
+    let (shops, days, day_ends_in, saves, waiting, accounts, standing) =
         with_workspace_context(workspace_id, Some(user_id), role, async move |_| {
             let shops = open_shops(workspace_id).await?;
             let (first_day, day_ends_in) = day_of_the_cards(&shops, timezone);
-            let since = start_of(first_day, timezone);
+            let days: Vec<DayNow> = shops
+                .iter()
+                .map(|shop| {
+                    let (day, _) = shop_today_and_its_end(timezone, shop);
+                    let since = start_of_day(day, shop.day_ends_at, timezone);
+                    DayNow {
+                        shop: Some(shop.id),
+                        day,
+                        since,
+                    }
+                })
+                .collect();
+            let first_start = days.iter().map(|now| now.since).min();
+            let other = DayNow {
+                shop: None,
+                day: first_day,
+                since: first_start.unwrap_or_else(|| start_of_day(first_day, Time::midnight(), timezone)),
+            };
+            let saves = receipts::standing_today(workspace_id, &days, &other, MOST_LINES).await?;
             let waiting = answers::waiting(workspace_id, role).await?;
             let accounts = if waiting.is_empty() {
                 Vec::new()
@@ -240,18 +277,19 @@ async fn read(user_id: i64, business: &MyBusiness) -> laravel::Result<Read> {
             };
             Ok((
                 shops,
+                days,
                 day_ends_in,
-                receipts::standing_since(workspace_id, since, MOST_LINES).await?,
+                saves,
                 waiting,
                 accounts,
+                answers::standing(workspace_id, role).await?,
             ))
         })
         .await?;
 
     let (mut sold, mut is_open, mut is_rest) = (None::<Decimal>, false, false);
-    for shop in &shops {
-        let (day, _) = shop_today_and_its_end(timezone, shop);
-        let shown = day_of_the_door(workspace_id, user_id, role, shop.id, day)
+    for (shop, now) in shops.iter().zip(&days) {
+        let shown = day_of_the_door(workspace_id, user_id, role, shop.id, now.day)
             .await?
             .map_err(laravel::Error::msg)?;
         match shown["state"].as_str() {
@@ -287,17 +325,15 @@ async fn read(user_id: i64, business: &MyBusiness) -> laravel::Result<Read> {
             .collect(),
         question,
         questions,
+        taught: standing
+            .into_iter()
+            .map(|answer| Taught {
+                slug: business.slug.clone(),
+                business: business.name.clone(),
+                answer,
+            })
+            .collect(),
     })
-}
-
-/// Midnight of this day. It is the one of UTC when the time zone is unknown, as for the day of a shop.
-fn start_of(day: Date, timezone: &str) -> Timestamp {
-    let midnight = day.to_datetime(Time::midnight());
-    midnight
-        .in_tz(timezone.trim())
-        .or_else(|_| midnight.in_tz("UTC"))
-        .expect("UTC is a time zone")
-        .timestamp()
 }
 
 /// The line about a save. An action that the app does not know any more has none.

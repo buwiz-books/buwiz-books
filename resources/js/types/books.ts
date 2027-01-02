@@ -63,6 +63,14 @@ declare module '@inertiajs/core' {
     }
 }
 
+/** What waits on the page of all businesses for the person. */
+export interface AtHand {
+    /** Questions without an answer. */
+    waiting: number;
+    /** Answers that hold always and can be forgotten. */
+    standing: number;
+}
+
 export interface SharedProps {
     [key: string]: unknown;
     auth: {
@@ -82,6 +90,7 @@ export interface SharedProps {
     chat_open?: boolean;
     sign_up_open?: boolean;
     can_create_workspace?: boolean;
+    at_hand?: AtHand | null;
 }
 
 export interface WorkspaceMember {

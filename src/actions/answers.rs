@@ -243,3 +243,70 @@ pub(crate) async fn offered_accounts(workspace_id: Uuid) -> laravel::Result<Vec<
     .select_as()
     .await
 }
+
+/// An answer that holds always and that nobody took back.
+#[derive(Debug, Serialize, db::FromRow)]
+pub(crate) struct Standing {
+    /// What Forget takes back.
+    pub receipt_id: Uuid,
+    pub what: String,
+    pub account: String,
+}
+
+/// Decided: every standing answer is listed for the people who may teach, whatever its age and also when its account takes
+/// no costs any more, because nobody can forget what they do not see. The price is a list that grows with the answers.
+pub(crate) async fn standing(workspace_id: Uuid, role: WorkspaceRole) -> laravel::Result<Vec<Standing>> {
+    if !FOR.0.includes(role) {
+        return Ok(Vec::new());
+    }
+    let action = Action::QuestionAnswer.listed().name;
+    db::query!(
+        "SELECT r.id AS receipt_id, l.their_words AS what, a.name AS account
+         FROM learned_answers l
+         JOIN accounts a ON a.workspace_id = l.workspace_id AND a.id = l.account_id
+         JOIN action_receipts r ON r.workspace_id = l.workspace_id AND r.action = {action}
+                               AND r.records->0->>'id' = l.id::text
+         WHERE l.workspace_id = {workspace_id} AND l.always AND l.taken_back_at IS NULL
+         ORDER BY l.words_key, l.id"
+    )
+    .select_as()
+    .await
+}
+
+/// What the page of all businesses has for a person to answer or to forget.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct AtHand {
+    /// The questions that wait.
+    pub waiting: i64,
+    /// The answers that hold always.
+    pub standing: i64,
+}
+
+/// Decided: it is counted from the questions and the answers each time, with the same rules as `waiting` and `standing`,
+/// because a number that is kept can be wrong. The price is one query more for each page.
+pub(crate) async fn at_hand(user_id: i64) -> laravel::Result<AtHand> {
+    let (who, for_right) = FOR;
+    let kinds = Asks::ALL.map(Asks::as_str).join(",");
+    let businesses: Vec<(String, i64, i64)> = with_admin_context(async move || {
+        db::query!(
+            "SELECT wm.role,
+                    (SELECT COUNT(*) FROM questions q
+                     WHERE q.workspace_id = wm.workspace_id AND q.state = 'open' AND q.for_right = {for_right}
+                       AND q.kind = ANY (string_to_array({kinds}, ','))),
+                    (SELECT COUNT(*) FROM learned_answers l
+                     WHERE l.workspace_id = wm.workspace_id AND l.always AND l.taken_back_at IS NULL
+                       AND l.account_id IS NOT NULL)
+             FROM workspace_members wm
+             WHERE wm.user_id = {user_id}"
+        )
+        .select_as()
+        .await
+    })
+    .await?;
+    let may_teach = |role: &str| role.parse().is_ok_and(|role: WorkspaceRole| who.includes(role));
+    let counted = businesses.into_iter().filter(|(role, ..)| may_teach(role));
+    Ok(counted.fold(AtHand::default(), |all, (_, waiting, standing)| AtHand {
+        waiting: all.waiting + waiting,
+        standing: all.standing + standing,
+    }))
+}

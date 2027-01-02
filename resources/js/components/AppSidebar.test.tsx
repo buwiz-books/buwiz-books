@@ -9,6 +9,7 @@ const page = vi.hoisted(() => ({
         workspace: { slug: 'acme', name: 'Acme', role: 'owner' },
         workspaces: [] as object[],
         can_open_migration: false,
+        at_hand: undefined as object | undefined,
     },
 }));
 
@@ -56,4 +57,24 @@ it('lists Today only for a business with a shop', () => {
     expect(sidebar.text()).toContain('Today');
     expect(sidebar.find((props) => props.href === '/w/acme/today')).toBeDefined();
     page.props.workspaces = [];
+});
+
+it('lists the page of all businesses when it has something for the person', () => {
+    const one = [{ slug: 'acme' }];
+    for (const [workspaces, atHand, isThere] of [
+        [one, { waiting: 0, standing: 0 }, false],
+        [one, { waiting: 1, standing: 0 }, true],
+        [one, { waiting: 0, standing: 1 }, true],
+        [[...one, { slug: 'other' }], { waiting: 0, standing: 0 }, true],
+    ] as const) {
+        page.props.workspaces = [...workspaces];
+        page.props.at_hand = atHand;
+        expect(
+            mount(<AppSidebar />)
+                .text()
+                .includes('All my businesses'),
+        ).toBe(isThere);
+    }
+    page.props.workspaces = [];
+    page.props.at_hand = undefined;
 });

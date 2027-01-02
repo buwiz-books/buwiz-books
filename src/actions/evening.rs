@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use laravel::db;
 use laravel::numeric::Decimal;
 use laravel::str::{self, Uuid};
-use laravel::time::civil::Date;
+use laravel::time::Timestamp;
+use laravel::time::civil::{Date, Time};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,14 +75,20 @@ pub(crate) async fn takes_day(workspace_id: Uuid, timezone: &str, shop: &Shop, d
 pub(crate) fn shop_today_and_its_end(timezone: &str, shop: &Shop) -> (Date, u64) {
     let today = shop_today(timezone, shop);
     let tomorrow = today.tomorrow().expect("a day follows the day of a clock");
-    let end = tomorrow.to_datetime(shop.day_ends_at);
-    // The same time zone as for `shop_today`.
-    let end = end
-        .in_tz(timezone.trim())
-        .or_else(|_| end.in_tz("UTC"))
-        .expect("UTC is a time zone");
-    let left = end.timestamp().as_millisecond() - laravel::now().timestamp().as_millisecond();
+    let end = start_of_day(tomorrow, shop.day_ends_at, timezone);
+    let left = end.as_millisecond() - laravel::now().timestamp().as_millisecond();
     (today, left.max(0).unsigned_abs().div_ceil(1000))
+}
+
+/// The moment when this day takes the place of the day before, which ends at `day_ends_at`.
+pub(crate) fn start_of_day(day: Date, day_ends_at: Time, timezone: &str) -> Timestamp {
+    let start = day.to_datetime(day_ends_at);
+    // The same time zone as for `shop_today`.
+    start
+        .in_tz(timezone.trim())
+        .or_else(|_| start.in_tz("UTC"))
+        .expect("UTC is a time zone")
+        .timestamp()
 }
 
 /// The first and the last saved day of this shop from `from` on that counted its drawer.

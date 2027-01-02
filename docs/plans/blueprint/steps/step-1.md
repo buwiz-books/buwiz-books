@@ -1175,7 +1175,8 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | src/http/handlers/all_businesses.rs | new | GET /today reads each business alone, with the person's own role there. |
 | src/http/handlers/auth.rs, src/routes/web.rs | exists | With two or more businesses /home goes to /today. |
 | resources/js/pages/Today/Index.tsx | new | The three numbers, the sum, what happened, one question at a time. |
-| resources/js/components/SimpleMenu.tsx, lang/fil.json | made in 2 | The line "All my businesses". Texts. |
+| resources/js/components/SimpleMenu.tsx, resources/js/components/AppSidebar.tsx, lang/fil.json | made before | The line "All my businesses". Texts. |
+| resources/js/components/WaitingLine.tsx, resources/js/lib/atHand.ts | new | The line "1 question for you" in both layouts. |
 | tests/all_my_businesses.rs, tests/questions.rs | new | The tests below. |
 
 **Migration**
@@ -1236,14 +1237,51 @@ Decided: receipts that do not fit leave one question without an answer, and the 
 | All in one currency, one is still open or not loaded | "Sold so far" |
 | In two currencies | none |
 
-Decided: what happened shows the newest 5 saves of each business since its day began, without what was taken back. Reason: the page is light. Price: older ones are in the business itself.
+**The day of a business.** The page speaks about one day for each business: the day of its shop, which begins at `day_ends_at`. The number, "Still open" and "What happened" use the same day and the same start. Jen closes January 18 at 00:40 on January 19, and the day ends at 4:00:
+
+| The time | The day of the shop | The page says | What happened |
+|---|---|---|---|
+| January 18, 23:59, before she closes | January 18 | Still open | – |
+| January 19, 00:40 | January 18 | What was sold | Jen closed The Carinderia |
+| January 19, 3:59:59 | January 18 | What was sold | Jen closed The Carinderia |
+| January 19, 4:00 | January 19 | Still open | – |
+| January 19, 12:00 | January 19 | Still open | – |
+| January 19, 12:00, January 18 is saved only now | January 19 | Still open | – |
+
+In a business with more shops each save follows the day of the shop that it names. A save without an open shop follows the shop whose day began first.
+
+Decided: what happened shows the newest 5 saves of each business since that day began, without what was taken back and without a save that names another day. Reason: the page is light, and "Jen closed The Carinderia" beside "Still open" would be about two days. Price: the others are in the business itself, also a day that is saved late.
+
+**The way to a question.** A person who may answer a waiting question always has a way to it from the page that they land on. The question is answered only on /today.
+
+| The person | Waits | On every page but /today | "All my businesses" in the menu |
+|---|---|---|---|
+| May book, one business | 1 question | "1 question for you", opens /today | there |
+| May book, one business | nothing, but an answer holds always | – | there, for Forget |
+| May book, one business | nothing | – | – |
+| Two or more businesses | 1 question that they may answer | "1 question for you", opens /today | there |
+| May not book there | 1 question | – | only with two or more businesses |
+
+Decided: the number is counted from the questions each time, when a page opens, after each save and when the page is seen again. Reason: a number that is kept can be wrong, and the closing of another phone asks too. Price: a small request each time.
+
+**Answers that stand.** A standing answer can be forgotten for as long as it stands. /today lists every "From now on" answer of each business for the people who may teach there: the word, where it goes, and Forget.
+
+| The answer | In the list |
+|---|---|
+| "From now on", of any age, whatever was saved after it | yes |
+| "From now on", and its account takes no costs any more | yes |
+| "From now on", forgotten or replaced by a newer one | no |
+| "Only this time" | no, because it holds nothing. Its Undo is in what happened of that day |
+
+Decided: the list has no end. Reason: nobody forgets what they do not see. Price: it grows with the answers.
 
 Decided: a person with two or more businesses opens /today, also when one is only for practice. Reason: no business is the first one. Price: one tap more for who works in only one of them.
 
-**Routes.** GET /today.
+**Routes.** GET /today. GET /today/at-hand: how many questions wait for the person, and how many answers stand.
 
 **Tests**
 
+- `the_page_speaks_about_the_day_of_the_shop`, `the_page_of_one_business_leads_to_its_question`, `a_standing_answer_can_be_forgotten_as_long_as_it_stands`: the three tables above.
 - `three_numbers_and_one_sum`: 4,200 + 3,850 + 5,000 = 13,050. The 29,400 is not in it.
 - `one_day_is_still_open`: before Jen saves, the sum is 9,200 and the page says "Still open", never 0.
 - `what_happened_has_undo`: after Undo on Jen's day the sum is 9,200. `undo_needs_the_right`: as admin yes, as viewer 403 and no button.

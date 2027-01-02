@@ -29,7 +29,8 @@ const device = vi.hoisted(() => ({ isTouch: true }));
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => page }));
 vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => device.isTouch }));
 
-const menu = () => renderToStaticMarkup(<SimpleMenu />);
+const NOTHING = { waiting: 0, standing: 0 };
+const menu = (atHand = NOTHING) => renderToStaticMarkup(<SimpleMenu atHand={atHand} />);
 const links = () => [...menu().matchAll(/href="([^"]*)"/g)].map(([, href]) => href);
 
 afterEach(() => {
@@ -99,16 +100,21 @@ it('has the line for the phone only on a phone or tablet', () => {
     expect(links()).toEqual(['/w/carinderia/today', '/today', '/account#language', '/w/carinderia']);
 });
 
-it('has the line of all businesses only with two or more', () => {
+it('has the line of all businesses with two or more, or with something to answer or to forget', () => {
     page.url = '/today';
     expect(menu()).toMatch(/href="\/today" aria-current="page"/);
     expect(menu()).toContain('All my businesses');
     page.props.workspaces = page.all.slice(1);
     expect(links()).not.toContain('/today');
+    for (const atHand of [
+        { waiting: 1, standing: 0 },
+        { waiting: 0, standing: 1 },
+    ])
+        expect(menu(atHand)).toContain('href="/today"');
 });
 
 it('signs out the person of the page', () => {
-    mount(<SimpleMenu />).click('Sign out');
+    mount(<SimpleMenu atHand={NOTHING} />).click('Sign out');
     expect(signOut).toHaveBeenCalledWith('7');
 });
 

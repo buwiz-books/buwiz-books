@@ -110,6 +110,9 @@ pub fn routes(route: &mut Router) {
             route
                 .get("/today", all_businesses::index)
                 .middleware(require_person_of_page);
+            route
+                .get("/today/at-hand", all_businesses::at_hand)
+                .middleware(require_person_of_page);
             route.get("/verify-email", email_verifications::create);
             route
                 .post("/verify-email", email_verifications::store)

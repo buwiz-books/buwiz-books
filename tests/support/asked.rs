@@ -153,10 +153,40 @@ impl Business {
             .header("X-Books-Person", user.id.to_string())
             .await
             .json();
-        for name in ["businesses", "together", "happened", "question", "questions"] {
+        for name in ["businesses", "together", "happened", "question", "questions", "taught"] {
             assert_eq!(asked[name], props[name], "{name}");
         }
+        // Each other page counts the same as this one shows, unless a business could not be read here.
+        let businesses = props["businesses"].as_array().expect("businesses");
+        if businesses.iter().all(|business| business["state"] != "not_loaded") {
+            let shown = json!({
+                "waiting": props["questions"],
+                "standing": props["taught"].as_array().expect("answers").len(),
+            });
+            assert_eq!(props["at_hand"], shown);
+            assert_eq!(self.at_hand(user).await, shown);
+        }
         Ok(props)
+    }
+
+    /// What an open page is told about the questions and the answers of this person.
+    pub async fn at_hand(&self, user: &User) -> Value {
+        let told = self
+            .app
+            .get("/today/at-hand")
+            .acting_as(user)
+            .header("Accept", "application/json")
+            .header("X-Books-Person", user.id.to_string())
+            .await;
+        told.assert_status(200);
+        told.json()
+    }
+
+    /// What this page says about them when it opens.
+    pub async fn at_hand_on(&self, path: &str, user: &User) -> Value {
+        let opened = self.app.get(path).acting_as(user).header("X-Inertia", "true").await;
+        opened.assert_status(200);
+        opened.json()["props"]["at_hand"].clone()
     }
 }
 

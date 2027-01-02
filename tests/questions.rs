@@ -1,6 +1,7 @@
 //! The questions that wait for the people who may book, and what an answer teaches the app.
 
 use app::actions::receipts::check_receipts;
+use app::models::User;
 use laravel::db;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -392,5 +393,115 @@ async fn receipts_that_do_not_fit_are_asked_about_once(app: Application) -> lara
         assert_eq!(jen.questions().await?, asked(&[("receipts.fit", state)]));
         jen.assert_the_questions_fit().await?;
     }
+    Ok(())
+}
+
+/// The page that a person with one business lands on knows each question that they may answer, and nobody else's.
+#[laravel::test]
+async fn the_page_of_one_business_leads_to_its_question(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let landing = "/w/carinderia/today";
+    app.get("/home").acting_as(&jen.owner).await.assert_redirect_to(landing);
+    let (admin, bookkeeper, viewer) = (
+        jen.member("admin").await?,
+        jen.member("bookkeeper").await?,
+        jen.member("viewer").await?,
+    );
+    let assert_told = async |waiting: i64, standing: i64| {
+        for (user, told) in [
+            (&jen.owner, json!({ "waiting": waiting, "standing": standing })),
+            (&admin, json!({ "waiting": waiting, "standing": standing })),
+            (&bookkeeper, json!({ "waiting": 0, "standing": 0 })),
+            (&viewer, json!({ "waiting": 0, "standing": 0 })),
+        ] {
+            for path in [landing, "/w/carinderia", "/account", "/today"] {
+                assert_eq!(jen.at_hand_on(path, user).await, told, "{path}");
+            }
+            assert_eq!(jen.at_hand(user).await, told);
+        }
+    };
+    assert_told(0, 0).await;
+    let evening = jen.evening_of_the_carinderia(shop_id).await?;
+    jen.saved("day.close", "day-key-1", evening).await?;
+    assert_told(1, 0).await;
+    let answer = jen.answer_to(ICE, COST_OF_FOOD, "always").await?;
+    jen.saved("question.answer", "answer-key-1", answer).await?;
+    assert_told(0, 1).await;
+
+    app.get("/today/at-hand").await.assert_redirect_to("/login");
+    app.get("/today/at-hand")
+        .acting_as(&viewer)
+        .header("Accept", "application/json")
+        .header("X-Books-Person", jen.owner.id.to_string())
+        .await
+        .assert_status(401);
+    Ok(())
+}
+
+/// Every answer that holds always is on the page with its Forget, whatever its age and what came after it.
+#[laravel::test]
+async fn a_standing_answer_can_be_forgotten_as_long_as_it_stands(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = Business::carinderia_with_numbers(&app, "carinderia").await?;
+    let mut answered = Vec::new();
+    for (position, (what, account, holds)) in [
+        ("Soap", COST_OF_FOOD, "always"),
+        ("Ice", RENT, "always"),
+        ("Gas", RENT, "once"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        jen.saved(
+            "cost.save",
+            &format!("cost-key-{position}"),
+            cost(&jen, shop_id, what, "90").await?,
+        )
+        .await?;
+        let key = format!("cost.word:{}", what.to_lowercase());
+        let answer = jen.answer_to(&key, account, holds).await?;
+        answered.push(
+            jen.saved("question.answer", &format!("answer-key-{position}"), answer)
+                .await?,
+        );
+    }
+    let taught = async |user: &User| -> laravel::Result<Value> {
+        let page = jen.all_businesses(user).await?;
+        let taught = page["taught"].as_array().expect("answers");
+        Ok(taught
+            .iter()
+            .map(|one| json!([one["slug"], one["what"], one["account"], one["receipt_id"]]))
+            .collect())
+    };
+    let soap = json!(["carinderia", "Soap", "Cost of Goods Sold", answered[0]]);
+    let rent = jen.account(RENT).await?;
+    let rent_name: Option<String> = db::query!("SELECT name FROM accounts WHERE id = {rent}")
+        .scalar()
+        .await?;
+    let ice = json!(["carinderia", "Ice", rent_name, answered[1]]);
+    let both = json!([ice, soap]);
+    assert_eq!(taught(&jen.owner).await?, both);
+    for (role, sees) in [("accountant", true), ("bookkeeper", false), ("viewer", false)] {
+        let expected = if sees { both.clone() } else { json!([]) };
+        let member = jen.member(role).await?;
+        assert_eq!(taught(&member).await?, expected, "{role}");
+    }
+
+    // Six more saves, another month, and an account that takes no costs any more.
+    for position in 0..6 {
+        let amount = (position + 10).to_string();
+        let market = cost(&jen, shop_id, "Market", &amount).await?;
+        jen.saved("cost.save", &format!("market-key-{position}"), market)
+            .await?;
+    }
+    db::query!("UPDATE accounts SET is_active = FALSE WHERE id = {rent}")
+        .update()
+        .await?;
+    app.travel_to("2027-03-01T02:00:00Z".parse::<laravel::time::Timestamp>()?);
+    assert_eq!(taught(&jen.owner).await?, both);
+
+    assert_eq!(jen.undo(&answered[1], json!({})).await?["answer"], "done");
+    assert_eq!(taught(&jen.owner).await?, json!([soap]));
+    let page = jen.all_businesses(&jen.owner).await?;
+    assert_eq!(page["question"]["blanks"], json!({ "what": "Ice" }));
     Ok(())
 }

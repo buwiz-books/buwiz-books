@@ -34,6 +34,14 @@ export interface HappenedLine {
     may_undo: boolean;
 }
 
+export interface TaughtAnswer {
+    receipt_id: string;
+    slug: string;
+    business: string;
+    what: string;
+    account: string;
+}
+
 export interface AskedQuestion {
     id: string;
     slug: string;
@@ -54,12 +62,15 @@ export interface TodayIndexProps {
     question: AskedQuestion | null;
     /** How many questions wait, with the one that is shown. */
     questions: number;
+    /** Every answer that holds always, in the businesses where the person may teach. */
+    taught: TaughtAnswer[];
 }
 
-function isWhole({ businesses, together, happened, question, questions }: Partial<TodayIndexProps>): boolean {
+function isWhole({ businesses, together, happened, question, questions, taught }: Partial<TodayIndexProps>): boolean {
     return (
         Array.isArray(businesses) &&
         Array.isArray(happened) &&
+        Array.isArray(taught) &&
         together !== undefined &&
         question !== undefined &&
         typeof questions === 'number'
@@ -69,7 +80,7 @@ function isWhole({ businesses, together, happened, question, questions }: Partia
 export default function TodayIndex(given: TodayIndexProps) {
     const { t } = useTexts();
     const { newest, ask } = useNewest<TodayIndexProps>('/today', given, isWhole);
-    const { businesses, together, happened, question, questions } = newest;
+    const { businesses, together, happened, question, questions, taught } = newest;
     const askAgain = () => void ask(WAIT_MS);
     const { isLoading, failure, start } = useLoad(async () => {
         const answer = await ask(WAIT_MS);
@@ -125,6 +136,24 @@ export default function TodayIndex(given: TodayIndexProps) {
                     others={questions - 1}
                     onAnswered={askAgain}
                 />
+            )}
+            {taught.length > 0 && (
+                <section className={CARD}>
+                    <h2 className="text-base font-bold">{t('From now on')}</h2>
+                    <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {taught.map(({ receipt_id: id, slug, business, what, account }) => (
+                            <LineWithUndo
+                                key={id}
+                                receiptId={id}
+                                slug={slug}
+                                words={`${what} → ${account}`}
+                                detail={business}
+                                undo={t('Forget')}
+                                onUndone={askAgain}
+                            />
+                        ))}
+                    </ul>
+                </section>
             )}
         </SimpleLayout>
     );
@@ -198,28 +227,48 @@ function wordsOf({ action, person, what, account }: HappenedLine, t: Translate):
     }
 }
 
+function Happened({ line, onUndone }: { line: HappenedLine; onUndone: () => void }) {
+    const { t } = useTexts();
+    const business = line.business === line.what ? null : line.business;
+    const amount = line.amount && formatMoney(line.amount, line.currency, { hideZeroCentavos: true });
+    const undo = line.action === 'question.answer' ? t('Forget') : t('Undo');
+    return (
+        <LineWithUndo
+            receiptId={line.receipt_id}
+            slug={line.slug}
+            words={wordsOf(line, t)}
+            detail={[business, amount].filter(Boolean).join(' · ')}
+            undo={line.may_undo ? undo : null}
+            onUndone={onUndone}
+        />
+    );
+}
+
+interface LineProps {
+    receiptId: string;
+    slug: string;
+    words: string;
+    detail: string;
+    /** The word on the small button. Nothing for a person who can not take it back. */
+    undo: string | null;
+    onUndone: () => void;
+}
+
 /**
  * Decided: a small button opens the Undo of a line, because a long list would ask the door about each line when the page
  * opens. The price is a second press.
  */
-function Happened({ line, onUndone }: { line: HappenedLine; onUndone: () => void }) {
-    const { t } = useTexts();
+function LineWithUndo({ receiptId, slug, words, detail, undo, onUndone }: LineProps) {
     const [isOpen, setIsOpen] = useState(false);
     const focus = useFocusAfterPress();
-    const words = wordsOf(line, t);
-    const undo = line.action === 'question.answer' ? t('Forget') : t('Undo');
-    const business = line.business === line.what ? null : line.business;
-    const amount = line.amount && formatMoney(line.amount, line.currency, { hideZeroCentavos: true });
     return (
         <li className="space-y-3 py-2">
             <div className="flex min-h-11 items-center justify-between gap-3">
                 <p className="min-w-0 wrap-anywhere">
                     <span className="block text-base font-medium">{words}</span>
-                    <span className="block text-sm text-slate-600 dark:text-slate-400">
-                        {[business, amount].filter(Boolean).join(' · ')}
-                    </span>
+                    <span className="block text-sm text-slate-600 dark:text-slate-400">{detail}</span>
                 </p>
-                {line.may_undo && !isOpen && (
+                {undo && !isOpen && (
                     <button
                         type="button"
                         aria-label={`${undo}: ${words}`}
@@ -235,7 +284,7 @@ function Happened({ line, onUndone }: { line: HappenedLine; onUndone: () => void
             </div>
             {isOpen && (
                 <div ref={focus.here} tabIndex={-1} className="focus:outline-none">
-                    <UndoButton receiptId={line.receipt_id} business={line.slug} onUndone={onUndone} />
+                    <UndoButton receiptId={receiptId} business={slug} onUndone={onUndone} />
                 </div>
             )}
         </li>

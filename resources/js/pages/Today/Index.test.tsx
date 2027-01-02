@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server, settle, startServer, stopServer, tap, save, look, type Reply } from '@/components/evening/testEvening';
 import { mount } from '@/components/reconciliations/testMount';
-import TodayIndex, { type AskedQuestion, type BusinessLine, type HappenedLine, type TodayIndexProps } from './Index';
+import TodayIndex, {
+    type AskedQuestion,
+    type BusinessLine,
+    type HappenedLine,
+    type TaughtAnswer,
+    type TodayIndexProps,
+} from './Index';
 
 const page = vi.hoisted(() => ({ locale: 'en' }));
 
@@ -59,6 +65,14 @@ const ALL: TodayIndexProps = {
     happened: [JEN_CLOSED],
     question: ICE,
     questions: 2,
+    taught: [],
+};
+const TAUGHT: TaughtAnswer = {
+    receipt_id: 'receipt-9',
+    slug: 'carwash',
+    business: 'Luz Carwash',
+    what: 'Soap',
+    account: 'Rent',
 };
 const OPEN_AGAIN: TodayIndexProps = {
     ...ALL,
@@ -170,6 +184,18 @@ describe('what happened', () => {
     });
 });
 
+it('forgets an answer that holds always at the door of its business, and asks it again', async () => {
+    const mounted = await open({ ...ALL, happened: [], question: null, questions: 0, taught: [TAUGHT] });
+    expect(mounted.text()).toContain('Soap → Rent');
+    await tap(mounted, 'Forget', READY);
+    const soap = { ...ICE, slug: 'carwash', business: 'Luz Carwash', blanks: { what: 'Soap' } };
+    answers({ ...ALL, happened: [], question: soap, questions: 1 });
+    await tap(mounted, 'Undo', DONE);
+    expect(server.sent.at(-1)).toMatchObject({ action: 'undo', save: true, blanks: { receipt: 'receipt-9' } });
+    expect(mounted.text()).not.toContain('Soap → Rent');
+    expect(mounted.text()).toContain('Where does “Soap” belong?');
+});
+
 describe('one question at a time', () => {
     it('asks one, and the next one after its answer', async () => {
         const mounted = await open();
@@ -243,6 +269,7 @@ it.each(Array.from({ length: 20 }, (_, seed) => seed + 1))('keeps what the serve
             happened: pick([[], [JEN_CLOSED], [{ ...JEN_CLOSED, may_undo: false }]]),
             question: pick([null, ICE, { ...ICE, id: 'question-2', blanks: { what: 'Soap' } }]),
             questions: 1,
+            taught: pick([[], [TAUGHT], [TAUGHT, { ...TAUGHT, receipt_id: 'receipt-10', what: 'Gas' }]]),
         };
     };
     let now = some();
@@ -251,7 +278,7 @@ it.each(Array.from({ length: 20 }, (_, seed) => seed + 1))('keeps what the serve
     const steps: string[] = [];
     for (let step = 0; step < 25; step++) {
         const text = () => mounted.text();
-        const action = pick(['undo', 'answer', 'offline'] as const);
+        const action = pick(['undo', 'forget', 'answer', 'offline'] as const);
         const next = some();
         steps.push(action);
         if (action === 'undo' && text().includes('Undo')) {
@@ -266,6 +293,13 @@ it.each(Array.from({ length: 20 }, (_, seed) => seed + 1))('keeps what the serve
                 await vi.advanceTimersByTimeAsync(86_401_000);
                 await settle(mounted);
             }
+        } else if (action === 'forget' && now.taught.length > 0) {
+            await tap(mounted, 'Forget', READY);
+            expect(server.sent.at(-1)?.blanks).toEqual({ receipt: now.taught[0].receipt_id });
+            // A new page closes the line.
+            answers((now = { ...now, happened: [], taught: [] }));
+            await vi.advanceTimersByTimeAsync(86_401_000);
+            await settle(mounted);
         } else if (action === 'answer' && text().includes('belong?')) {
             mounted.change('account', 'food');
             await look(READY);
@@ -286,6 +320,8 @@ it.each(Array.from({ length: 20 }, (_, seed) => seed + 1))('keeps what the serve
         expect(text()).not.toMatch(/₱0(?!\d)/);
         expect(text().includes('13,050')).toBe(now.together?.sold === '13050');
         expect(text().includes('9,200')).toBe(now.together?.sold === '9200');
+        expect(text().split('Forget').length - 1).toBe(now.taught.length);
+        for (const { what, account } of now.taught) expect(text()).toContain(`${what} → ${account}`);
         expect(text().split('belong?').length - 1).toBe(now.question ? 1 : 0);
         expect(text().includes('Undo')).toBe(now.happened.some(({ may_undo: may }) => may));
     }
