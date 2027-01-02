@@ -1,7 +1,7 @@
 //! The clause forms: the only clauses with a signal that say something sure. The tables in section 12 of
 //! docs/plans/blueprint/steps/step-1.md have the same rows.
 
-use super::numbers::plain_key;
+use super::numbers::spelled;
 use super::signals::{has_its_own_meaning, is_doubt};
 use super::slip::Lists;
 use super::{
@@ -548,6 +548,6 @@ pub(super) fn common_place(key: &str) -> Option<&'static str> {
 
 /// The words of a name in a short list, such as "box_at_home" and "Aling Nene".
 pub(super) fn words_of_a_name(name: &str) -> Vec<String> {
-    let words = name.split(|sign: char| sign.is_whitespace() || matches!(sign, '_' | '.'));
-    words.filter(|word| !word.is_empty()).map(plain_key).collect()
+    let words = spelled(name).into_iter().map(|word| word.key);
+    words.filter(|word| word != ".").collect()
 }

@@ -449,6 +449,15 @@ describe('the table of a day that changes under a fix', () => {
         expect(/Save(?!d)/.test(mounted.text())).toBe(hasSave);
     });
 
+    it('the boxes stay under the person who types the last number back', async () => {
+        const mounted = await openChanged();
+        await comes(mounted, FIXED, refused(GONE));
+        mounted.enter('paid_out.0.amount');
+        mounted.change('paid_out.0.amount', '1500');
+        await settle(mounted);
+        expect(mounted.hasFocus('paid_out.0.amount')).toBe(true);
+    });
+
     it.each<[string, Evening, Reply[], string]>([
         ['another save', FIXED, [FIXED_DAY, LOOK_AT_UNDO], 'Sold₱3,750'],
         ['the day is open', OPEN, [], 'We were closed'],

@@ -6,11 +6,11 @@ mod shop;
 mod words_ai;
 
 use app::words::ask_ai::{ask, fingerprint, is_on, request};
-use app::words::card::{Card, Goes, Who, money_as_typed};
+use app::words::card::{Card, Goes, Takes, Who, money_as_typed};
 use app::words::names::{Names, Place, PlaceSort};
 use app::words::numbers::cut;
 use app::words::passed::{Passed, of_now};
-use app::words::slip::{Answer, Question, check};
+use app::words::slip::{Answer, GoesTo, Question, check};
 use laravel::foundation::Application;
 use laravel::http::client::{self, Request};
 use laravel::numeric::Decimal;
@@ -251,7 +251,7 @@ fn a_name_that_no_line_has_opens_its_number() {
         (
             "Ice 90 from Maya and cash",
             json!({ "action": "cost.save", "lines": [{ "number": "n1", "goes_to": "cost_total", "what": ["w1"], "place": "m2" }] }),
-            vec![("90", json!("cost_total"), &[], &[105, 101])],
+            vec![("90", json!("cost_total"), &[], &[101, 105])],
         ),
         // Every time that a name is said needs a line, and the one beside it can not hide the other.
         (
@@ -295,6 +295,24 @@ fn a_name_that_no_line_has_opens_its_number() {
             vec![],
         ),
         ("Bigas, 2 box, 2,400", day(json!([paid("n2", "w1", none())])), vec![]),
+        // A sign between the name and the number hides neither.
+        (
+            "Ice 90-Maya",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("90", none(), &[], &[105])],
+        ),
+        (
+            "Maya-780, ice 90",
+            day(json!([paid("n2", "w2", none())])),
+            vec![("780", none(), &[], &[105])],
+        ),
+        (
+            "Ice 90/Maya",
+            day(json!([paid("n1", "w1", none())])),
+            vec![("90", none(), &[], &[105])],
+        ),
+        ("(Maya) 780", day(json!([])), vec![("780", none(), &[], &[105])]),
+        ("Tess:150", day(json!([])), vec![("150", none(), &[2], &[])]),
         // Without a number in its clause and its sentence it belongs to the one before.
         (
             "Ice 90. From Maya.",
@@ -517,4 +535,115 @@ async fn only_names_in_the_sentence_go_to_the_ai(app: Application) -> laravel::R
         true
     });
     Ok(())
+}
+
+/// What a line of each kind can have, as the page checks it too.
+const TAKES: &str = include_str!("fixtures/lines_of_words.json");
+
+const OF_THE_DAY: [&str; 9] = [
+    "drawer_now",
+    "paid_out",
+    "wallet_in",
+    "not_paid",
+    "old_debts_paid",
+    "i_took",
+    "money_in_no_sale",
+    "stays_for_tomorrow",
+    "said_total",
+];
+
+/// The door says what each kind takes, and the page reads the same table.
+#[test]
+fn the_door_and_the_page_have_one_table_of_what_a_line_takes() {
+    let takes: serde_json::Map<String, Value> = OF_THE_DAY
+        .into_iter()
+        .chain(["cost_total"])
+        .map(|kind| {
+            let goes_to: GoesTo = serde_json::from_value(json!(kind)).expect("a kind of line");
+            (kind.to_owned(), json!(Takes::of(goes_to)))
+        })
+        .collect();
+    let table: Value = serde_json::from_str(TAKES).expect("a table");
+    assert_eq!(table, Value::Object(takes));
+}
+
+/// Every kind of line, with every person and place: what is on the card, ready or open, is what the kind takes.
+#[test]
+fn a_number_has_only_what_its_line_can_take() {
+    let table: Value = serde_json::from_str(TAKES).expect("a table");
+    // In "Ice 300 Ana Maya": the words of each, and what the answer says.
+    let people = [
+        ("", json!({})),
+        ("Tess", json!({ "person": "p1" })),
+        ("Ben", json!({ "person": "p1" })),
+        ("Baby", json!({ "person_words": ["w2"] })),
+    ];
+    let places = [
+        ("", json!({})),
+        ("cash", json!({ "place": "m1" })),
+        ("Maya", json!({ "place": "m1" })),
+    ];
+    let mut counts = (0, 0);
+    for kind in OF_THE_DAY.into_iter().chain(["cost_total"]) {
+        let is_cost = kind == "cost_total";
+        // A number that waits can become every line of its card.
+        let takes_of_the_card = &table[if is_cost { "cost_total" } else { "paid_out" }];
+        for (person, says_person) in &people {
+            for (place, says_place) in &places {
+                // Without the name in the answer our code finds it, and the number waits too.
+                for (says_person, says_place) in [(says_person, says_place), (&json!({}), &json!({}))] {
+                    let mut more = json!({ "what": ["w1"] });
+                    for says in [says_person, says_place] {
+                        more.as_object_mut().unwrap().extend(says.as_object().unwrap().clone());
+                    }
+                    let sentence = format!("Ice 300 {person} {place}");
+                    let card = card(sentence.trim(), &line(kind, more));
+                    let may_be_new = takes_of_the_card["person"] == "anybody";
+                    assert!(
+                        may_be_new || card.new_people().is_empty(),
+                        "{kind}, {sentence}: {card:?}"
+                    );
+                    for open in &card.open {
+                        counts.0 += 1;
+                        let is_new = |who: &Who<u32>| matches!(who, Who::New(_));
+                        assert!(
+                            may_be_new || !open.known.people.iter().any(is_new),
+                            "{kind}, {sentence}"
+                        );
+                        assert!(open.known.what.as_deref().is_none_or(|what| what == "Ice"));
+                    }
+                    for (_, goes) in &card.filled {
+                        counts.1 += 1;
+                        let (has_person, has_place) = match goes {
+                            Goes::PaidOut { person, from, .. } => (person.is_some(), from.is_some()),
+                            Goes::NotPaid { .. } => (true, false),
+                            Goes::OldDebtPaid { place, .. } => (true, place.is_some()),
+                            Goes::WalletIn { .. } => (false, true),
+                            Goes::CostTotal { person, .. } => (person.is_some(), true),
+                            Goes::DrawerNow | Goes::ITook | Goes::StaysForTomorrow | Goes::SaidTotal => (false, false),
+                        };
+                        assert!(!has_person || table[kind]["person"] != "nobody", "{kind}, {sentence}");
+                        assert!(!has_place || table[kind]["place"] == true, "{kind}, {sentence}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(counts.0 > 100 && counts.1 > 25, "{counts:?}");
+}
+
+/// A new name for one cost is not on a button, because the door takes only people whom the business has.
+#[test]
+fn a_cost_that_waits_keeps_no_new_name() {
+    let line = json!({ "number": "n1", "goes_to": "cost_total", "what": ["w4"], "person_words": ["w2"] });
+    let card = card(
+        "Paid Baby 500 for ice",
+        &json!({ "action": "cost.save", "lines": [line] }),
+    );
+    let [open] = card.open.as_slice() else {
+        panic!("one number waits: {card:?}");
+    };
+    assert_eq!(open.known.goes_to, Some(GoesTo::CostTotal));
+    assert_eq!(open.known.what.as_deref(), Some("ice"));
+    assert_eq!((open.known.people.len(), card.new_people().len()), (0, 0));
 }

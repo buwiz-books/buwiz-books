@@ -170,3 +170,100 @@ fn a_new_name_is_nobody_of_the_business() {
         assert_eq!(names().person(name), ids, "{name}");
     }
 }
+
+/// The names and the numbers come out of one cut, so no sign between them hides a name.
+#[test]
+fn a_name_beside_a_number_is_found_whatever_sign_joins_them() {
+    let ascii = (' '..='~').filter(|sign| !sign.is_ascii_alphanumeric());
+    let signs: Vec<char> = ascii.chain("₱×–—−→…“”‘’·•\u{FF0D}\n".chars()).collect();
+    let listed: &[(&str, u32)] = &[
+        ("Dodong", DODONG),
+        ("Aling Nene", ALING_NENE),
+        ("Peña", PENA_WITH_TILDE),
+        ("Ana Maria", ANA_MARIA),
+        ("GCash", GCASH),
+        ("BPI Savings", BPI),
+        ("Visa", CARD),
+        ("kaha", DRAWER),
+    ];
+    let mut lost = Vec::new();
+    for (name, id) in listed {
+        for (sign, number) in signs
+            .iter()
+            .flat_map(|sign| ["780", "1,500", "90.50", "₱90", "P90", "Php 20", "Php20"].map(|number| (sign, number)))
+        {
+            for sentence in [
+                format!("{name}{sign}{number}"),
+                format!("{number}{sign}{name}"),
+                format!("Ice {number}{sign}{name}{sign}20"),
+            ] {
+                let mentions = names().find(&sentence).mentions;
+                let is_found = matches!(mentions.as_slice(), [one] if [&one.people[..], &one.places].concat() == [*id]
+                    && sentence[one.at.clone()] == **name);
+                if !is_found {
+                    lost.push(format!("{sentence:?}: {mentions:?}"));
+                }
+            }
+        }
+    }
+    assert!(
+        lost.is_empty(),
+        "{} lost:\n{}",
+        lost.len(),
+        lost[..lost.len().min(20)].join("\n")
+    );
+}
+
+#[test]
+fn a_sign_in_a_listed_name_is_in_the_sentence_too() {
+    let mut names = names();
+    names.places[2].name = "GCash (Tess)".into();
+    names.costs = vec!["7-Eleven".into(), "Gas & oil".into()];
+    let sentence = "GCash (Tess) 780, 7-Eleven 90, gas & oil 200, Dodong 50";
+    let found = names.find(sentence);
+    assert_eq!(found.place("GCash (Tess)"), [GCASH]);
+    assert_eq!(found.costs, ["7-Eleven", "gas & oil"]);
+    assert_eq!(found.person("Dodong"), [DODONG]);
+    assert_eq!(names.find("GCash Tess 780").person("Tess"), [TESS]);
+}
+
+/// A second cut of the sentence would lose what the first one finds.
+#[test]
+fn only_the_cut_of_the_numbers_splits_a_sentence() {
+    // Each of these takes a form of a table apart, or a slice, and no sentence.
+    let of_a_table = [
+        "form.split(' ')",
+        "fixed.split('/')",
+        "slots.split_first()",
+        "items.split_at(length)",
+    ];
+    let splitters = [
+        "split",
+        "char_indices",
+        "is_whitespace",
+        "is_alphanumeric",
+        "trim_matches",
+        "bytes()",
+        ".find(|sign",
+    ];
+    let files = [
+        ("names.rs", include_str!("../src/words/names.rs")),
+        ("forms.rs", include_str!("../src/words/forms.rs")),
+        ("lost_names.rs", include_str!("../src/words/lost_names.rs")),
+        ("card.rs", include_str!("../src/words/card.rs")),
+    ];
+    for (file, code) in files {
+        let found = code.lines().map(str::trim).filter(|line| !line.starts_with("//"));
+        // An amount is taken apart to write it, and never a sentence.
+        let code = found.collect::<Vec<_>>().join("\n");
+        let code = code
+            .split("pub fn money_as_typed")
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let code = of_a_table.iter().fold(code, |code, allowed| code.replace(allowed, ""));
+        for splitter in splitters {
+            assert!(!code.contains(splitter), "{file} has {splitter}");
+        }
+    }
+}

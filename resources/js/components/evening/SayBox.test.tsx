@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mount } from '@/components/reconciliations/testMount';
 import {
     CARINDERIA,
     CARD_OF_WORDS,
@@ -9,6 +11,7 @@ import {
     openNumber,
     PAGE,
     READY,
+    RECEIPT,
     save,
     say,
     SENTENCE,
@@ -25,7 +28,8 @@ import {
 import type { Recognition } from '@/components/assistant/speech';
 import TodayShow from '@/pages/Today/Show';
 import { emptyEvening } from './Boxes';
-import type { Line } from '@/types/act';
+import { usePlacesOfCost, usePlacesOfDay, type Offered } from './SaidWords';
+import type { Blanks, Line, OpenNumber } from '@/types/act';
 
 const page = vi.hoisted(() => ({ userId: '1', locale: 'en' }));
 
@@ -663,4 +667,192 @@ it('the words speak Tagalog too', async () => {
     await say(mounted, 'Isara na. Kaha 3,270.', { ...OPEN_90, new_people: ['Baby'], not_money: ['8'] });
     for (const english of ['Where does it go', 'Say it again', 'Left out', 'It is no money', 'Say first'])
         expect(mounted.text()).not.toContain(english);
+});
+
+/** What a line of each kind can have, as tests/words_ask_ai.rs reads it from the door. */
+type Takes = Record<string, { what: boolean; person: 'nobody' | 'known' | 'anybody'; place: boolean }>;
+const TAKES = JSON.parse(readFileSync('tests/fixtures/lines_of_words.json', 'utf8')) as Takes;
+
+/** The blanks of a line that the door would refuse. */
+function refused(line: Partial<Blanks>, { what, person, place }: Takes[string]): string[] {
+    const isKnown = (id: unknown) => PAGE.people!.some((one) => one.id === id);
+    const fits: Record<string, (value: unknown) => boolean> = {
+        amount: () => true,
+        what: () => what,
+        person: (value) => person === 'anybody' || (person === 'known' && isKnown(value)),
+        place: (value) => place && CARINDERIA.places.some(({ id }) => id === value),
+    };
+    const kindOf: Record<string, string> = { from: 'place', paid_from: 'place', who_got_it: 'person' };
+    return Object.entries(line)
+        .filter(([, value]) => value !== '')
+        .filter(([name, value]) => !fits[kindOf[name] ?? name]?.(value))
+        .map(([name, value]) => `${name} = ${value as string}`);
+}
+
+it('every button on a number that waits makes a line that the door takes', () => {
+    const offers: { day?: (open: OpenNumber) => Offered; costs: Array<(open: OpenNumber) => Offered> } = { costs: [] };
+    const people = PAGE.people!;
+    const { shop: _shop, day: _day, ...boxes } = emptyEvening(OPEN, CARINDERIA).blanks;
+    const COST_BOXES = { what: '', amount: '', paid_from: 'drawer', who_got_it: '' };
+    const Offers = () => {
+        offers.day = usePlacesOfDay(boxes, CARINDERIA, people);
+        offers.costs = ['', '40'].map((amount) =>
+            usePlacesOfCost({ ...COST_BOXES, amount }, CARINDERIA, people, COST_BOXES),
+        );
+        return null;
+    };
+    mount(<Offers />).text();
+    const kinds = Object.keys(TAKES).filter((kind) => kind !== 'cost_total');
+    let count = 0;
+    const wrong: string[] = [];
+    const press = (ofCost: boolean, goes_to: string | null, offered: (open: OpenNumber) => Offered) => {
+        // A number keeps somebody new only when a line of its card can have one.
+        const canBeNew = (ofCost ? ['cost_total'] : kinds).some((kind) => TAKES[kind].person === 'anybody');
+        for (const named of [[], ['tess'], ['tess', 'dodong'], ...(canBeNew ? [['Baby'], ['Baby', 'tess']] : [])])
+            for (const places of [[], ['drawer'], ['gcash'], ['gcash', 'box']]) {
+                const known = { goes_to, what: 'Ice', people: named, places };
+                const { first, others } = offered(openNumber({ number: '90', known }) as OpenNumber);
+                for (const { name, put, next } of [...first, ...others]) {
+                    count++;
+                    const lines = ofCost
+                        ? [['cost_total', put('90')] as const, ['cost_total', next?.('90') ?? {}] as const]
+                        : Object.entries(put('90')).flatMap(([kind, value]) =>
+                              (Array.isArray(value) ? value : [{ amount: value as string }]).map(
+                                  (line) => [kind, line] as const,
+                              ),
+                          );
+                    for (const [kind, line] of lines)
+                        wrong.push(...refused(line, TAKES[kind]).map((why) => `${name}: ${why}`));
+                }
+            }
+    };
+    for (const kind of [null, ...kinds]) press(false, kind, offers.day!);
+    for (const kind of [null, 'cost_total']) offers.costs.forEach((cost) => press(true, kind, cost));
+    expect(wrong).toEqual([]);
+    expect(count).toBeGreaterThan(1_000);
+});
+
+/** The person empties a box, letter by letter. */
+function clear(mounted: Mounted, id: string) {
+    mounted.enter(id);
+    mounted.change(id, '');
+    mounted.text();
+}
+
+it('the boxes stay until the person presses "Say it", also after a reload and when they are empty again', async () => {
+    const first = await openToSay();
+    await tap(first, 'Fill the boxes yourself.');
+    first.change('drawer_now', '3');
+    await look(READY);
+    server.replies.push(READY);
+    const again = await openToSay();
+    clear(again, 'drawer_now');
+    await settle(again);
+    expect(has(again, 'say')).toBe(false);
+    expect(again.hasFocus('drawer_now')).toBe(true);
+    await look();
+    // The empty boxes come back too, and the box for the words only with its press.
+    const later = await openToSay();
+    expect([has(later, 'drawer_now'), has(later, 'say')]).toEqual([true, false]);
+    await tap(later, 'Say it');
+    expect([has(later, 'drawer_now'), has(later, 'say')]).toEqual([false, true]);
+    expect(has(await openToSay(), 'say')).toBe(true);
+});
+
+it('each shop keeps the boxes that the person took', async () => {
+    const shops = [CARINDERIA, { ...CARINDERIA, id: 'shop-2', name: 'Carwash' }];
+    const at = (shop: string) => <TodayShow key={shop} {...PAGE} canSay shops={shops} evening={{ ...OPEN, shop }} />;
+    const mounted = await openToSay({ shops });
+    await tap(mounted, 'Fill the boxes yourself.');
+    mounted.rerender(at('shop-2'));
+    await settle(mounted);
+    expect(has(mounted, 'say')).toBe(true);
+    mounted.rerender(at('shop-1'));
+    await settle(mounted);
+    expect([has(mounted, 'drawer_now'), has(mounted, 'say')]).toEqual([true, false]);
+});
+
+it('numbers from before the page had the box for the words stay in the boxes', async () => {
+    const before = await open();
+    before.change('drawer_now', '3');
+    await look(READY);
+    server.replies.push(READY);
+    const mounted = await openToSay();
+    clear(mounted, 'drawer_now');
+    await settle(mounted);
+    expect(mounted.hasFocus('drawer_now')).toBe(true);
+    await look();
+});
+
+it.each([['saved'], ['rest']] as const)(
+    'a box that is cleared stays under the finger on a day that is %s by now',
+    async (state) => {
+        const before = await openToSay();
+        await tap(before, 'Fill the boxes yourself.');
+        before.change('drawer_now', '3');
+        await look(READY);
+        const isSaved = { answer: 'refused', why: 'January 18 is saved already.', receipt: RECEIPT };
+        server.replies.push(state === 'saved' ? (isSaved as Reply) : READY);
+        const evening = { ...OPEN, state, receipt_id: state === 'saved' ? 'receipt-1' : null };
+        const mounted = await openToSay({ evening });
+        clear(mounted, 'drawer_now');
+        await settle(mounted);
+        expect(mounted.hasFocus('drawer_now')).toBe(true);
+        // A saved day takes no boxes, and the way to it stays.
+        if (state === 'saved') expect(buttons(mounted)).toContain('Load again');
+    },
+);
+
+it('a cost with a number that was deleted again is free for the words', async () => {
+    for (const isLater of [false, true]) {
+        server.tab.clear();
+        let mounted = await openToSay();
+        await tap(mounted, 'Add a cost');
+        mounted.change('amount', '5');
+        mounted.change('amount', '');
+        await look();
+        if (isLater) mounted = await openToSay();
+        await say(mounted, 'Bought ice 90 from the drawer', COST);
+        expect(valueOf(mounted, 'amount')).toBe('90');
+        expect(mounted.text()).not.toContain('Save the cost below first.');
+        await look(READY);
+    }
+});
+
+it('a cost with another place or only words on it is not free', async () => {
+    for (const [id, value] of [
+        ['what', 'Ice'],
+        ['day', '2027-01-17'],
+    ]) {
+        server.tab.clear();
+        const mounted = await openToSay();
+        await tap(mounted, 'Add a cost');
+        mounted.change(id, value);
+        await look(READY);
+        await say(mounted, 'Bought ice 90 from the drawer', COST);
+        expect(valueOf(mounted, id)).toBe(value);
+        expect(mounted.text()).toContain('Save the cost below first. Then press again.');
+    }
+});
+
+it('words about a cost wait while the Undo of the cost before has no answer', async () => {
+    const mounted = await openToSay();
+    await say(mounted, 'Bought ice 90 from the drawer', COST);
+    await look(READY);
+    server.page = { ...PAGE, canSay: true };
+    const blanks = { amount: '90', what: 'Ice', day: '2027-01-18' };
+    const receipt = { ...RECEIPT, id: 'r-90', action: 'cost.save', blanks };
+    const form = mounted.find((props) => 'onSubmit' in props && props['aria-label'] === 'Add a cost');
+    server.replies.push({ answer: 'done', receipt } as Reply, READY);
+    (form.onSubmit as (event: object) => void)({ preventDefault: () => {} });
+    await settle(mounted);
+    let undo: (answer: object) => void = () => {};
+    await tap(mounted, 'Undo', new Promise<object>((resolve) => (undo = resolve)));
+    await say(mounted, 'Bought soap 250 from the drawer', COST);
+    expect(mounted.text()).toContain('Save the cost below first. Then press again.');
+    const asked = server.asked.length;
+    undo({ answer: 'done', receipt: { ...receipt, id: 'undo-90', action: 'undo' } });
+    await settle(mounted);
+    expect(mounted.text()).toContain('Taken back');
+    expect(server.asked.length).toBeGreaterThan(asked);
 });

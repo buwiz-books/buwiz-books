@@ -1,14 +1,18 @@
 //! What a checked sentence puts on the card, by the table "What a line of the answer puts on the card" in
 //! docs/plans/blueprint/steps/step-1.md. It turns the names of the short lists into people and places.
 
+use std::slice;
+
 use laravel::numeric::Decimal;
 use serde::Serialize;
 
 use super::lost_names::ask_about_lost_names;
 use super::names::{Found, Names};
-use super::numbers::{Ask, Cut, Number, NumberName, Reading};
-use super::slip::{Blank, Checked, GoesTo, Person, Question, SlipAction, Told};
+use super::numbers::{Ask, Cut, Number, NumberName, Reading, spelled};
+use super::slip::{self, Blank, Checked, GoesTo, Person, Question, SlipAction};
+use crate::actions::Action;
 use crate::actions::day_sum::DRAWER;
+use crate::actions::kinds::{Blank as Kinded, Kind};
 
 /// More words than the name of a person or of a cost has. So no card keeps a whole sentence.
 const MOST_WORDS: usize = 5;
@@ -60,6 +64,82 @@ pub struct Times {
     pub total: String,
 }
 
+/// What a line of each kind can have beside its amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Takes {
+    /// Words for a cost.
+    pub what: bool,
+    pub person: TakesPerson,
+    pub place: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TakesPerson {
+    Nobody,
+    /// Only somebody whom the business has.
+    Known,
+    Anybody,
+}
+
+impl Takes {
+    /// Decided: the blanks of the door say it, for a line that is ready and for a number that waits, because a button must
+    /// not put on the card what the door refuses. The price is that a new name for one cost is only in the sentence.
+    pub fn of(goes_to: GoesTo) -> Self {
+        let line_of = |list: &str| -> &'static [Kinded] {
+            let blanks = Action::DayClose.listed().blanks.iter();
+            let mut lists = blanks.filter(|blank| blank.name == list);
+            match lists.next().map(|blank| blank.kind) {
+                Some(Kind::Lines(blanks)) => blanks,
+                _ => unreachable!("the closing of a day has this list"),
+            }
+        };
+        let blanks = match goes_to {
+            GoesTo::PaidOut => line_of("paid_out"),
+            GoesTo::WalletIn => line_of("wallet_in"),
+            GoesTo::NotPaid => line_of("not_paid"),
+            GoesTo::OldDebtsPaid => line_of("old_debts_paid"),
+            GoesTo::MoneyInNoSale => line_of("money_in_no_sale"),
+            GoesTo::CostTotal => Action::CostSave.listed().blanks,
+            GoesTo::DrawerNow
+            | GoesTo::ITook
+            | GoesTo::StaysForTomorrow
+            | GoesTo::SaidTotal
+            | GoesTo::NotMoney
+            | GoesTo::TakenBack
+            | GoesTo::NotSure => &[],
+        };
+        let has = |is_it: fn(&Kind) -> bool| blanks.iter().any(|blank| is_it(&blank.kind));
+        Self {
+            what: has(|kind| matches!(kind, Kind::Words { .. })),
+            person: if has(|kind| matches!(kind, Kind::Who)) {
+                TakesPerson::Anybody
+            } else if has(|kind| matches!(kind, Kind::Person)) {
+                TakesPerson::Known
+            } else {
+                TakesPerson::Nobody
+            },
+            place: has(|kind| matches!(kind, Kind::Place)),
+        }
+    }
+
+    /// A number that waits can become every line of its card, and these have the most.
+    fn of_a_card(action: SlipAction) -> Self {
+        Self::of(match action {
+            SlipAction::CostSave => GoesTo::CostTotal,
+            SlipAction::DayClose | SlipAction::None => GoesTo::PaidOut,
+        })
+    }
+
+    fn has<Id>(self, who: &Who<Id>) -> bool {
+        match self.person {
+            TakesPerson::Nobody => false,
+            TakesPerson::Known => matches!(who, Who::Known(_)),
+            TakesPerson::Anybody => true,
+        }
+    }
+}
+
 /// What is clear about a number that waits. With two people or two places the person picks one.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Known<Id> {
@@ -108,15 +188,18 @@ impl<Id: Copy + PartialEq> Card<Id> {
             number.expect("the check only names numbers of the sentence")
         };
         let shown = |names: &[NumberName]| names.iter().map(|name| number(*name).shown().to_owned()).collect();
-        let filled = checked.filled.iter().map(|line| Placed {
-            number: line.number,
-            goes: goes(&line.blank, names, found).map(|goes| (line.amount.value().clone(), goes)),
-            known: known(&line.blank, names, found),
+        let filled = checked.filled.iter().map(|line| {
+            let known = known(&line.blank, names, found);
+            Placed {
+                number: line.number,
+                goes: goes(&line.blank, &known).map(|goes| (line.amount.value().clone(), goes)),
+                known,
+            }
         });
         let open = checked.open.iter().map(|open| Placed {
             number: open.number,
             goes: Err(open.why),
-            known: told(open.why, open.told.as_ref(), names, found),
+            known: told(checked.action, open, names, found),
         });
         let mut placed: Vec<Placed<Id>> = filled.chain(open).collect();
         placed.sort_by_key(|one| one.number);
@@ -168,63 +251,75 @@ impl<Id: Copy + PartialEq> Card<Id> {
     }
 }
 
-fn goes<Id: Copy + PartialEq>(blank: &Blank, names: &Names<Id>, found: &Found<Id>) -> Result<Goes<Id>, Question> {
-    let who = |person: &Person| who(person, names, found);
-    let who_if_any = |person: &Option<Person>| person.as_ref().map(who).transpose();
-    let place = |words: &str| match found.place(words) {
+/// The line, when what it says is one of each.
+///
+/// Decided: a name that fits two people is a question, also when the answer calls it new, so that no person is chosen or
+/// made twice by a guess. The price is one tap for a business with two people of the same name.
+fn goes<Id: Copy>(blank: &Blank, known: &Known<Id>) -> Result<Goes<Id>, Question> {
+    let what = || known.what.clone().ok_or(Question::What);
+    let who = || match known.people.as_slice() {
+        [who] => Ok(who.clone()),
+        _ => Err(Question::Who),
+    };
+    let place = || match known.places.as_slice() {
         [id] => Ok(*id),
         _ => Err(Question::WhichPlace),
     };
+    let who_if_any = |person: &Option<Person>| person.as_ref().map(|_| who()).transpose();
     let other_than_the_drawer = |words: &Option<String>| match words.as_deref() {
         None | Some(DRAWER) => Ok(None),
-        Some(words) => place(words).map(Some),
+        Some(_) => place().map(Some),
     };
     Ok(match blank {
         Blank::DrawerNow => Goes::DrawerNow,
-        Blank::PaidOut { what, person, from, .. } => Goes::PaidOut {
-            what: short(what).ok_or(Question::What)?,
+        Blank::PaidOut { person, from, .. } => Goes::PaidOut {
+            what: what()?,
             person: who_if_any(person)?,
             from: other_than_the_drawer(from)?,
         },
-        Blank::WalletIn { place: words } => Goes::WalletIn { place: place(words)? },
-        Blank::NotPaid { person } => Goes::NotPaid { person: who(person)? },
-        Blank::OldDebtPaid { person, place: words } => Goes::OldDebtPaid {
-            person: who(person)?,
-            place: other_than_the_drawer(words)?,
+        Blank::WalletIn { .. } => Goes::WalletIn { place: place()? },
+        Blank::NotPaid { .. } => Goes::NotPaid { person: who()? },
+        Blank::OldDebtPaid { place, .. } => Goes::OldDebtPaid {
+            person: who()?,
+            place: other_than_the_drawer(place)?,
         },
         Blank::ITook => Goes::ITook,
         Blank::StaysForTomorrow => Goes::StaysForTomorrow,
         Blank::SaidTotal => Goes::SaidTotal,
-        Blank::CostTotal { what, person, from, .. } => Goes::CostTotal {
-            what: short(what).ok_or(Question::What)?,
+        Blank::CostTotal { person, .. } => Goes::CostTotal {
+            what: what()?,
             person: match who_if_any(person)? {
                 None => None,
                 Some(Who::Known(id)) => Some(id),
-                // A cost names only people whom the business has.
                 Some(Who::New(_)) => return Err(Question::Who),
             },
-            from: place(from)?,
+            from: place()?,
         },
     })
 }
 
 /// What the answer says about a number that our check does not take. Where it goes counts only when something is missing
 /// in the line, and not when the check says that the line itself can be wrong.
-fn told<Id: Copy + PartialEq>(why: Question, told: Option<&Told>, names: &Names<Id>, found: &Found<Id>) -> Known<Id> {
-    let is_sure = matches!(why, Question::What | Question::Who | Question::WhichPlace);
-    let people = told.map_or(&[][..], |told| &told.people);
+fn told<Id: Copy + PartialEq>(
+    action: SlipAction,
+    open: &slip::Open,
+    names: &Names<Id>,
+    found: &Found<Id>,
+) -> Known<Id> {
+    let is_sure = matches!(open.why, Question::What | Question::Who | Question::WhichPlace);
+    let told = open.told.as_ref();
+    let said = Said {
+        what: told.map(|told| told.what.as_str()),
+        people: told.map_or(&[][..], |told| &told.people),
+        place: None,
+    };
     Known {
         goes_to: told.filter(|_| is_sure).map(|told| told.goes_to),
-        what: told.and_then(|told| short(&told.what)).filter(|what| !what.is_empty()),
-        people: people
-            .iter()
-            .flat_map(|person| everybody(person, names, found))
-            .collect(),
-        places: Vec::new(),
+        ..said.known(Takes::of_a_card(action), names, found)
     }
 }
 
-/// What this line says, also when something in it is not clear.
+/// What this line says, also when something in it is not clear. A line of an evening names no drawer.
 fn known<Id: Copy + PartialEq>(blank: &Blank, names: &Names<Id>, found: &Found<Id>) -> Known<Id> {
     let (goes_to, what, person, place) = match blank {
         Blank::DrawerNow => (GoesTo::DrawerNow, None, None, None),
@@ -239,30 +334,41 @@ fn known<Id: Copy + PartialEq>(blank: &Blank, names: &Names<Id>, found: &Found<I
             (GoesTo::CostTotal, Some(what), person.as_ref(), Some(from.as_str()))
         }
     };
-    let mut people = person.map_or_else(Vec::new, |person| everybody(person, names, found));
-    if goes_to == GoesTo::CostTotal {
-        people.retain(|who| matches!(who, Who::Known(_)));
-    }
-    let place = place.filter(|words| *words != DRAWER);
+    let said = Said {
+        what: what.map(String::as_str),
+        people: person.map_or(&[][..], slice::from_ref),
+        place: place.filter(|words| *words != DRAWER || goes_to == GoesTo::CostTotal),
+    };
     Known {
         goes_to: Some(goes_to),
-        what: what.and_then(|words| short(words)),
-        people,
-        places: place.map_or_else(Vec::new, |words| found.place(words).to_vec()),
+        ..said.known(Takes::of(goes_to), names, found)
+    }
+}
+
+/// The words of the answer for a number.
+struct Said<'a> {
+    what: Option<&'a str>,
+    people: &'a [Person],
+    place: Option<&'a str>,
+}
+
+impl Said<'_> {
+    /// What of it a line can have. Nothing else gets to the card.
+    fn known<Id: Copy + PartialEq>(&self, takes: Takes, names: &Names<Id>, found: &Found<Id>) -> Known<Id> {
+        let people = self.people.iter().flat_map(|person| everybody(person, names, found));
+        let place = self.place.filter(|_| takes.place);
+        Known {
+            goes_to: None,
+            what: self.what.filter(|_| takes.what).and_then(short),
+            people: people.filter(|who| takes.has(who)).collect(),
+            places: place.map_or_else(Vec::new, |words| found.place(words).to_vec()),
+        }
     }
 }
 
 fn short(words: &str) -> Option<String> {
-    (words.split_whitespace().count() <= MOST_WORDS).then(|| words.to_owned())
-}
-
-/// Decided: a name that fits two people is a question, also when the answer calls it new, so that no person is chosen or
-/// made twice by a guess. The price is one tap for a business with two people of the same name.
-fn who<Id: Copy + PartialEq>(person: &Person, names: &Names<Id>, found: &Found<Id>) -> Result<Who<Id>, Question> {
-    match everybody(person, names, found).as_slice() {
-        [who] => Ok(who.clone()),
-        _ => Err(Question::Who),
-    }
+    let count = spelled(words).iter().filter(|piece| !piece.is_a_sign).count();
+    (1..=MOST_WORDS).contains(&count).then(|| words.to_owned())
 }
 
 /// Everybody of the business whom these words fit, or else somebody new.

@@ -1,13 +1,13 @@
 //! Finds the people, the places of money and the words for costs that a sentence says, by the table "Who and what the
 //! sentence names" in docs/plans/blueprint/steps/step-1.md. Only what it finds goes to the AI, in the words of the sentence.
 
+use std::iter;
 use std::ops::Range;
 
 use super::forms::{common_place, is_title, words_of_a_name};
-use super::numbers::plain_key;
+use super::numbers::{Spelled, spelled};
 use super::slip::Lists;
 use crate::actions::day_sum::DRAWER;
-use crate::actions::kinds::is_unseen;
 
 /// What the short list calls the box at home.
 pub const BOX_AT_HOME: &str = "box_at_home";
@@ -92,14 +92,14 @@ fn ids_of<'a, Id>(spoken: &'a [Spoken<Id>], words: &str) -> &'a [Id] {
     found.map_or(&[], |found| &found.ids)
 }
 
-struct Word<'a> {
-    typed: &'a str,
-    /// The bytes of the sentence.
-    at: Range<usize>,
-    key: String,
-    /// Whether a mark after it ends a name.
-    ends: bool,
+/// A sentence in the pieces of the one cut.
+struct Heard<'a> {
+    sentence: &'a str,
+    pieces: Vec<Spelled>,
 }
+
+/// The names of a list, each in the pieces of the same cut.
+type Listed<Key> = Vec<(Key, Vec<String>)>;
 
 impl<Id: Copy + PartialEq> Names<Id> {
     /// What the sentence names.
@@ -108,47 +108,48 @@ impl<Id: Copy + PartialEq> Names<Id> {
     /// such as "Aling" can be more or less. The price is that "Dodong" does not find Dodong Cruz: the card says "New
     /// person: Dodong", and the person picks the right one.
     pub fn find(&self, sentence: &str) -> Found<Id> {
-        let words = words(sentence);
-        let people = spoken(&words, |run| self.people_called(run));
-        let places = spoken(&words, |run| self.places_called(run));
+        let heard = Heard {
+            sentence,
+            pieces: spelled(sentence),
+        };
+        let (listed_people, listed_places) = (self.listed_people(), self.listed_places());
+        let people = spoken(&heard, |run| people_called(&listed_people, run));
+        let places = spoken(&heard, |run| self.places_called(&listed_places, run));
         Found {
             mentions: mentions(&people, &places),
             people: once(people.into_iter().map(|(_, person)| person)),
             places: self.listed(places),
-            costs: self.costs_in(&words),
+            costs: self.costs_in(&heard),
         }
     }
 
     /// Everybody in the business with this name, by the same rule as for a name in the sentence.
     pub fn person(&self, name: &str) -> Vec<Id> {
-        self.people_called(&words_of_a_name(name))
+        people_called(&self.listed_people(), &words_of_a_name(name))
     }
 
-    fn people_called(&self, run: &[String]) -> Vec<Id> {
-        let with = |fits: &dyn Fn(&[String]) -> bool| -> Vec<Id> {
-            let people = self.people.iter().filter(|(_, name)| fits(&words_of_a_name(name)));
-            people.map(|(id, _)| *id).collect()
+    fn listed_people(&self) -> Listed<Id> {
+        let people = self.people.iter();
+        people.map(|(id, name)| (*id, words_of_a_name(name))).collect()
+    }
+
+    /// The drawer and the box at home have only the words that everybody has for them.
+    fn listed_places(&self) -> Listed<Id> {
+        let has_a_name = |place: &&Place<Id>| match place.sort {
+            PlaceSort::Drawer | PlaceSort::Box => false,
+            PlaceSort::Wallet | PlaceSort::Bank | PlaceSort::Card | PlaceSort::Other => true,
         };
-        let exact = with(&|name| name == run);
-        let rest = without_titles(run);
-        if !exact.is_empty() || rest.is_empty() {
-            return exact;
-        }
-        with(&|name| without_titles(name) == rest)
+        let places = self.places.iter().filter(has_a_name);
+        places.map(|place| (place.id, words_of_a_name(&place.name))).collect()
     }
 
     pub(super) fn sort_of(&self, id: Id) -> Option<PlaceSort> {
         self.places.iter().find(|place| place.id == id).map(|place| place.sort)
     }
 
-    fn places_called(&self, run: &[String]) -> Vec<Id> {
-        let called = |place: &&Place<Id>| match place.sort {
-            PlaceSort::Drawer | PlaceSort::Box => false,
-            PlaceSort::Wallet | PlaceSort::Bank | PlaceSort::Card | PlaceSort::Other => {
-                words_of_a_name(&place.name) == run
-            }
-        };
-        let named = ids(self.places.iter().filter(called));
+    fn places_called(&self, places: &Listed<Id>, run: &[String]) -> Vec<Id> {
+        let called = places.iter().filter(|(_, name)| name == run);
+        let named: Vec<Id> = called.map(|(id, _)| *id).collect();
         match run {
             [word] if named.is_empty() => self.places_by_a_common_word(word),
             _ => named,
@@ -189,11 +190,14 @@ impl<Id: Copy + PartialEq> Names<Id> {
         }
     }
 
-    fn costs_in(&self, words: &[Word]) -> Vec<String> {
-        let found = spoken(words, |run| {
-            let is_one = |(_, cost): &(usize, &String)| words_of_a_name(cost) == run;
-            let costs = self.costs.iter().enumerate().filter(is_one);
-            costs.map(|(at, _)| at).take(1).collect()
+    fn costs_in(&self, heard: &Heard) -> Vec<String> {
+        let costs: Vec<Vec<String>> = self.costs.iter().map(|cost| words_of_a_name(cost)).collect();
+        let found = spoken(heard, |run| {
+            costs
+                .iter()
+                .position(|cost| cost == run)
+                .into_iter()
+                .collect::<Vec<_>>()
         });
         once(found.into_iter().map(|(_, cost)| cost))
             .into_iter()
@@ -206,32 +210,50 @@ fn ids<'a, Id: Copy + 'a>(places: impl Iterator<Item = &'a Place<Id>>) -> Vec<Id
     places.map(|place| place.id).collect()
 }
 
+fn people_called<Id: Copy>(people: &Listed<Id>, run: &[String]) -> Vec<Id> {
+    let with = |fits: &dyn Fn(&[String]) -> bool| -> Vec<Id> {
+        let fitting = people.iter().filter(|(_, name)| fits(name));
+        fitting.map(|(id, _)| *id).collect()
+    };
+    let exact = with(&|name| name == run);
+    let rest = without_titles(run);
+    if !exact.is_empty() || rest.is_empty() {
+        return exact;
+    }
+    with(&|name| without_titles(name) == rest)
+}
+
 fn without_titles(words: &[String]) -> Vec<&String> {
     words.iter().filter(|word| !is_title(word)).collect()
 }
 
-/// Longer than any name.
-const MOST_WORDS: usize = 8;
+/// More words and signs than any name has.
+const MOST_PIECES: usize = 12;
 
 /// The names of a list in the order of the sentence, and where each stands. Where a longer and a shorter name begin, the
 /// longer one counts.
-fn spoken<Id>(words: &[Word], ids_of: impl Fn(&[String]) -> Vec<Id>) -> Vec<(Range<usize>, Spoken<Id>)> {
+fn spoken<Id>(heard: &Heard, ids_of: impl Fn(&[String]) -> Vec<Id>) -> Vec<(Range<usize>, Spoken<Id>)> {
+    let keys: Vec<String> = heard.pieces.iter().map(|piece| piece.key.clone()).collect();
     let mut found = Vec::new();
     let mut at = 0;
-    while at < words.len() {
-        let rest = &words[at..];
-        let together = rest.iter().position(|word| word.ends).map_or(rest.len(), |end| end + 1);
-        let longest = (1..=together.min(MOST_WORDS)).rev().find_map(|length| {
-            let keys: Vec<String> = rest[..length].iter().map(|word| word.key.clone()).collect();
-            Some((length, ids_of(&keys))).filter(|(_, ids)| !ids.is_empty())
+    while at < keys.len() {
+        let rest = &keys[at..];
+        let longest = (1..=rest.len().min(MOST_PIECES)).rev().find_map(|length| {
+            let ids = ids_of(&rest[..length]);
+            (!ids.is_empty()).then_some((length, ids))
         });
         let Some((length, ids)) = longest else {
             at += 1;
             continue;
         };
-        let typed: Vec<&str> = rest[..length].iter().map(|word| word.typed).collect();
-        let words = typed.join(" ");
-        found.push((rest[0].at.start..rest[length - 1].at.end, Spoken { words, ids }));
+        let name = &heard.pieces[at..at + length];
+        let mut words = String::new();
+        for (before, piece) in iter::once(None).chain(name.iter().map(Some)).zip(name) {
+            let has_a_gap = before.is_some_and(|before| before.at.end < piece.at.start);
+            words.extend(has_a_gap.then_some(' '));
+            words.push_str(&heard.sentence[piece.at.clone()]);
+        }
+        found.push((name[0].at.start..name[length - 1].at.end, Spoken { words, ids }));
         at += length;
     }
     found
@@ -273,43 +295,4 @@ fn once<Id: PartialEq>(spoken: impl Iterator<Item = Spoken<Id>>) -> Vec<Spoken<I
         }
     }
     all
-}
-
-fn words(text: &str) -> Vec<Word<'_>> {
-    let is_in_a_word = |sign: char| {
-        sign.is_alphanumeric()
-            || unicode_normalization::char::is_combining_mark(sign)
-            || is_unseen(sign)
-            || matches!(sign, '\'' | '-' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201B}')
-    };
-    let mut words: Vec<Word> = Vec::new();
-    let mut rest = text;
-    loop {
-        let gap = rest.find(is_in_a_word).unwrap_or(rest.len());
-        if let Some(before) = words.last_mut() {
-            // The point after "Mr." and "Ma." ends no name.
-            let is_short = before.key.chars().count() <= 2 || is_title(&before.key);
-            before.ends = rest[..gap].contains(|sign| match sign {
-                '.' => !is_short,
-                _ => !sign.is_whitespace() && sign != '_',
-            });
-        }
-        rest = &rest[gap..];
-        if rest.is_empty() {
-            return words;
-        }
-        let end = rest.find(|sign| !is_in_a_word(sign)).unwrap_or(rest.len());
-        let typed = rest[..end].trim_matches(['-', '\'', '\u{2018}', '\u{2019}']);
-        let start = text.len() - rest.len();
-        rest = &rest[end..];
-        let key = plain_key(typed);
-        if !key.is_empty() {
-            words.push(Word {
-                typed,
-                at: start..start + end,
-                key,
-                ends: false,
-            });
-        }
-    }
 }

@@ -22,6 +22,8 @@ interface SavedCardProps {
     onNext: () => Promise<Loaded>;
     /** What was saved is taken back. */
     onUndone?: () => void;
+    /** Whether an Undo is out and has no answer. */
+    onWaiting?: (isWaiting: boolean) => void;
 }
 
 /**
@@ -29,7 +31,7 @@ interface SavedCardProps {
  * next card would hide the answer. The price is that an Undo without an answer holds them until it gets one, and a clear
  * no is one.
  */
-export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, onUndone }: SavedCardProps) {
+export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, onUndone, onWaiting }: SavedCardProps) {
     const { t } = useTexts();
     const [isUndone, setIsUndone] = useState(false);
     const [isUndoing, setIsUndoing] = useState(false);
@@ -75,7 +77,10 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, on
                                 setIsUndone(true);
                                 onUndone?.();
                             }}
-                            onWaiting={setIsUndoing}
+                            onWaiting={(isWaiting) => {
+                                setIsUndoing(isWaiting);
+                                onWaiting?.(isWaiting);
+                            }}
                         />
                     </fieldset>
                 )}

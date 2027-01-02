@@ -225,6 +225,8 @@ export type AnswerToWords =
 
 export interface ActView {
     blanks: Blanks;
+    /** The person fills the boxes of an evening, and not the box for the words. */
+    isByHand: boolean;
     busy: boolean;
     /** The answer to a save is missing, so nothing on the card can change. */
     isLocked: boolean;

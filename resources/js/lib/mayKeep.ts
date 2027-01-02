@@ -26,6 +26,16 @@ export function mayKeep(userId: string | undefined, shownAt: number): boolean {
     return !signOut || isLater || shownAt > signOut.at;
 }
 
+/**
+ * Writes what a page that opens later finds: on the phone a card, words or a cost that waits, and in the tab such a cost.
+ *
+ * Decided: no other function writes to the phone for a person, because a Sign out in another tab can come before the answer
+ * to a save. The price is that a cost that waits goes with that Sign out.
+ */
+export function keepFor(userId: string | undefined, storage: typeof phoneStorage, name: string, card: object): boolean {
+    return mayKeep(userId, shownAt(userId)) && storage.set(name, card);
+}
+
 /** The time is the one of the request: an answer that was on its way during the Sign out is older than it. */
 export function watchWhoIsShown(): () => void {
     const started = new Map<string, number>();

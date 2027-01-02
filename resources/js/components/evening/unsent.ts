@@ -1,5 +1,5 @@
 import { isEmptyEvening } from '@/components/evening/Boxes';
-import { cardsOf, type Kept } from '@/lib/act';
+import { cardsOf, isKeptForSomething, type Kept } from '@/lib/act';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 
 const IS_OF_THE_EVENING = /:day\.(close|fix|rest):/;
@@ -15,7 +15,7 @@ export function hasUnsavedDay(userId: string | undefined): boolean {
             .filter((name) => IS_OF_THE_EVENING.test(name))
             .some((name) => {
                 const kept = storage.get<Kept>(name);
-                return kept !== null && (kept.isLocked || kept.words !== undefined || !isEmptyEvening(kept.blanks));
+                return kept !== null && isKeptForSomething(kept, isEmptyEvening);
             }),
     );
 }

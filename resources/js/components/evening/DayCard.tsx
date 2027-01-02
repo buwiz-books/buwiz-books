@@ -51,13 +51,21 @@ export function DayCard({
     );
 }
 
-/** Above a card with something on it, of a day that somebody saved on another phone. */
-export function SavedAlready({ unsaved, onLoad }: { unsaved: Unsaved; onLoad: () => Promise<Loaded> }) {
+/** Above the card of a day that somebody saved on another phone. */
+export function SavedAlready({
+    day,
+    unsaved,
+    onLoad,
+}: {
+    day: string;
+    unsaved?: Unsaved;
+    onLoad: () => Promise<Loaded>;
+}) {
     const { t, locale } = useTexts();
     return (
         <div className="space-y-3">
             <p role="status" className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">
-                {t(':day is saved already. Nothing was changed.', { day: dayInWords(unsaved.day, locale, 'long') })}
+                {t(':day is saved already. Nothing was changed.', { day: dayInWords(day, locale, 'long') })}
             </p>
             <AskFirst label={t('Load again')} unsaved={unsaved} go={onLoad} />
         </div>

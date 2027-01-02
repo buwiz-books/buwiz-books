@@ -3,7 +3,7 @@ import { usePage } from '@inertiajs/react';
 import { isSignedOut, nextTurn, WAIT_MS } from '@/lib/askPage';
 import { tellSaved } from '@/lib/atHand';
 import { getJsonHeaders, getPersonHeader } from '@/lib/csrf';
-import { mayKeep, shownAt } from '@/lib/mayKeep';
+import { keepFor } from '@/lib/mayKeep';
 import { phoneStorage, tabStorage } from '@/lib/phoneStorage';
 import { randomKey, turnId } from '@/lib/randomKey';
 import type {
@@ -58,6 +58,9 @@ export interface Kept extends Filling {
     shown: Shown | null;
     /** The boxes that stay on the card, also when they are empty again. */
     boxes?: string[];
+    /** What the card began with. */
+    begun?: Blanks;
+    isByHand?: boolean;
     at: number;
 }
 
@@ -72,8 +75,8 @@ export interface ActOptions {
     userId?: string;
     /** The only key that the action takes: an Undo has the ID of its receipt. */
     ownKey?: string;
-    /** Whether nothing is on the card. */
-    isEmpty?: (blanks: Blanks) => boolean;
+    /** Whether nothing is on the card. A card without it, such as the one of a shop, is never empty. */
+    isEmpty?: (blanks: Blanks, begun: Blanks) => boolean;
     /** An action that only shows something asks as soon as it opens, and again with each press. */
     onlyShows?: boolean;
 }
@@ -94,6 +97,7 @@ export class Act {
     private key: string;
     private answers: Answers = {};
     private filledFrom: string;
+    private begun: Blanks;
     /** Somebody typed or pressed on it, or it was kept. */
     private isTouched = false;
     /** The person began it by a press: a button that opens it, or the end of the card before. */
@@ -110,7 +114,16 @@ export class Act {
         this.options = options;
         this.key = options.ownKey ?? `card-${randomKey()}`;
         this.filledFrom = options.filledFrom ?? '';
-        this.view = { blanks: options.blanks, busy: false, isLocked: false, canLeave: false, shown: null, says: null };
+        this.begun = options.blanks;
+        this.view = {
+            blanks: options.blanks,
+            isByHand: false,
+            busy: false,
+            isLocked: false,
+            canLeave: false,
+            shown: null,
+            says: null,
+        };
     }
 
     /** Whether the tab or the phone really holds this card, so that a page that is left does not lose it. */
@@ -140,8 +153,13 @@ export class Act {
         return says?.kind === 'saved' && isSaveOfTheCard(says);
     }
 
+    /** Whether nobody was on this card since it began, so that the page may draw it again under no finger. */
     get isUntouched(): boolean {
         return !this.isTouched && !this.view.says;
+    }
+
+    get holdsAnything(): boolean {
+        return isAnythingOn({ ...this.view, begun: this.begun }, this.options.isEmpty);
     }
 
     /** Whether the person is on this card, also while nothing is on it. */
@@ -186,6 +204,17 @@ export class Act {
     }
 
     /**
+     * The person takes the boxes, or the box for the words.
+     *
+     * Decided: the card keeps which one it is, and nothing else changes it, because a box that goes while a number in it is
+     * cleared takes the focus with it. The price is one tap to get back to the words.
+     */
+    takeBoxes(isByHand: boolean) {
+        this.set({ isByHand });
+        this.keepInTab();
+    }
+
+    /**
      * Decided: only an untouched card follows the business, and is always the card that a fresh page would show. A card
      * that was typed on or kept belongs to its own day. The price is that a person who means another day changes it.
      */
@@ -194,7 +223,9 @@ export class Act {
         const isSame =
             filledFrom === this.filledFrom &&
             Object.keys(blanks).every((name) => JSON.stringify(blanks[name]) === JSON.stringify(now[name]));
-        if (this.isUntouched && !isSame) this.replace({ blanks, filledFrom });
+        if (!this.isUntouched || isSame) return;
+        this.replace({ blanks, filledFrom, begun: blanks });
+        if (this.view.isByHand) this.keepInTab();
     }
 
     /** An empty card that nobody is on. It does not look. */
@@ -202,14 +233,17 @@ export class Act {
         if (this.view.busy || this.view.isLocked) return;
         this.forget();
         this.replace({ key: `card-${randomKey()}`, blanks, filledFrom });
+        if (this.view.isByHand) this.keepInTab();
     }
 
     /** The card of a shop as it is now, or of a new one, with a new key. Nothing stays of the card before it. */
     load({ blanks, filledFrom, under, words }: Filling) {
         if (this.isGone || this.view.busy || this.view.isLocked) return;
         this.forget();
-        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under, words });
+        const begun = words ? this.begun : blanks;
+        this.refill({ key: `card-${randomKey()}`, blanks, filledFrom, under, words, begun });
         if (words) this.touch();
+        else if (this.view.isByHand) this.keepInTab();
     }
 
     /**
@@ -314,7 +348,7 @@ export class Act {
      */
     private lookByItself(isTelling = false) {
         // "We were closed" begins with a choice, so the door has something to show.
-        const isNothing = this.options.action !== 'day.rest' && this.options.isEmpty?.(this.view.blanks);
+        const isNothing = this.options.action !== 'day.rest' && this.options.isEmpty?.(this.view.blanks, this.begun);
         if (!this.view.isLocked && (isNothing || this.hasOpenNumber)) return;
         void this.send(isTelling ? 'telling look' : 'look');
     }
@@ -389,7 +423,8 @@ export class Act {
         this.forget();
         const typed = { ...this.view.blanks, ...saved.blanks };
         const { words } = this.view;
-        this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom, words });
+        const begun = empty.blanks;
+        this.refill({ key: `card-${randomKey()}`, blanks: typed, filledFrom: saved.filledFrom, words, begun });
         this.isTouched = true;
         this.keepInTab();
     }
@@ -410,9 +445,7 @@ export class Act {
      * taken back are typed again.
      */
     private keepBesideTheReceipt() {
-        const { blanks, words } = this.view;
-        const isEmpty = !words && (this.options.isEmpty?.(blanks) ?? true);
-        if (!this.isOfTheEvening || this.options.action === 'day.fix' || this.isSaved || isEmpty) return;
+        if (!this.isOfTheEvening || this.options.action === 'day.fix' || this.isSaved || !this.holdsAnything) return;
         this.forget();
         this.key = `card-${randomKey()}`;
         this.answers = {};
@@ -432,7 +465,8 @@ export class Act {
 
     /** Whether another card comes after this saved one. */
     get hasNext(): boolean {
-        return this.isSaved && this.firstKept() !== null;
+        const kept = this.isSaved && this.firstKept();
+        return kept ? isKeptForSomething(kept, this.options.isEmpty) : false;
     }
 
     /**
@@ -442,7 +476,7 @@ export class Act {
      * between two of them would lose the second. The price is that it comes back before any other cost.
      */
     private end() {
-        const { keepAs } = this.options;
+        const { keepAs, userId } = this.options;
         const { words } = this.view;
         this.forget();
         const [blanks, ...waiting] = words?.read?.waiting ?? [];
@@ -461,15 +495,15 @@ export class Act {
             at: Date.now(),
         };
         // The tab can hold a card of its own behind a save without an answer.
-        if (this.inTab()) phoneStorage.set(`${keepAs}:${key}`, next);
-        else tabStorage.set(keepAs, next);
+        if (this.inTab()) keepFor(userId, phoneStorage, `${keepAs}:${key}`, next);
+        else keepFor(userId, tabStorage, keepAs, next);
     }
 
     private start(empty: Filling) {
         this.isBegun = true;
         const kept = this.firstKept();
         if (kept) this.bringBack(kept);
-        else this.replace({ ...empty, key: `card-${randomKey()}` });
+        else this.replace({ ...empty, key: `card-${randomKey()}`, isByHand: false });
     }
 
     /**
@@ -483,11 +517,12 @@ export class Act {
         this.key = card.key ?? this.key;
         this.answers = card.answers ?? {};
         this.filledFrom = card.filledFrom ?? this.filledFrom;
+        this.begun = card.begun ?? (card.key === undefined ? this.begun : card.blanks);
         this.isTouched = false;
-        const { blanks, isLocked = false, shown = null, says = null } = card;
+        const { blanks, isLocked = false, shown = null, says = null, isByHand = this.view.isByHand } = card;
         const under = card.key === undefined ? this.view.under : card.under;
         const words = card.key === undefined ? (card.words ?? this.view.words) : card.words;
-        this.set({ blanks, isLocked, canLeave: false, shown, says, under, words });
+        this.set({ blanks, isByHand, isLocked, canLeave: false, shown, says, under, words });
     }
 
     /** New blanks need a new look, and an answer to a question was about the old ones. */
@@ -644,8 +679,13 @@ export class Act {
     }
 
     private bringBack(kept: Kept) {
-        this.replace({ ...kept, says: kept.isLocked ? { kind: 'no_answer' } : undefined });
-        this.isTouched = true;
+        this.replace({
+            ...kept,
+            begun: kept.begun ?? this.options.blanks,
+            isByHand: kept.isByHand ?? false,
+            says: kept.isLocked ? { kind: 'no_answer' } : undefined,
+        });
+        this.isTouched = kept.isLocked || this.holdsAnything;
         this.lookByItself();
     }
 
@@ -676,14 +716,13 @@ export class Act {
         const name = `${keepAs}:${this.key}`;
         const isUnsent = isWaitingForItsCard(card.words);
         if (!isLocked && !isUnsent) phoneStorage.remove(name);
-        else if ((isUnsent || !phoneStorage.get(name)) && mayKeep(userId, shownAt(userId)))
-            phoneStorage.set(name, card);
+        else if (isUnsent || !phoneStorage.get(name)) keepFor(userId, phoneStorage, name, card);
     }
 
     private keepInTab(isLocked = false): Kept {
         const { keepAs } = this.options;
         const { key, answers, filledFrom } = this;
-        const { blanks, shown, under, words } = this.view;
+        const { blanks, isByHand, shown, under, words } = this.view;
         const card: Kept = {
             key,
             blanks,
@@ -694,14 +733,18 @@ export class Act {
             isLocked,
             shown: isLocked ? shown : null,
             boxes: [...this.boxes],
+            begun: this.begun,
+            isByHand,
             at: Date.now(),
         };
         // While a locked card of another tab is shown, the card of this tab waits.
         const isWaiting = (this.inTab()?.key ?? key) !== key;
-        // An empty card is kept only for the boxes that stay on it.
+        // An empty card is kept only for the boxes that stay on it, and for the choice of the boxes.
         const filled = filledBlanks(blanks);
         const isWorthIt =
-            isLocked || words || !this.options.isEmpty?.(blanks) || card.boxes?.some((name) => !filled.includes(name));
+            isKeptForSomething(card, this.options.isEmpty) ||
+            isByHand ||
+            card.boxes?.some((name) => !filled.includes(name));
         // Without the newest numbers a reload would bring back older ones.
         if (keepAs && !isWaiting && !(isWorthIt && tabStorage.set(keepAs, card))) tabStorage.remove(keepAs);
         return card;
@@ -740,6 +783,27 @@ const refusedBy = ({ why, fix_day: fixDay }: Extract<Outcome, { answer: 'refused
     why,
     fixDay,
 });
+
+/** An empty card of a cost is exactly what it began with: it has a day, and often a shop and its drawer. */
+export const isAsItBegan = (blanks: Blanks, begun: Blanks) => isSame(blanks, begun);
+
+/**
+ * Whether the person would miss something of a card: words, or a blank that is not empty.
+ *
+ * Decided: only this says whether a card is free, for the words that want it, for what is kept and for what a reload
+ * brings back, because a number that was typed and deleted leaves nothing behind. The price is that another day or another
+ * place on a cost counts as something.
+ */
+export function isAnythingOn(
+    { blanks, words, begun }: Pick<Kept, 'blanks' | 'words' | 'begun'>,
+    isEmpty?: ActOptions['isEmpty'],
+): boolean {
+    return words !== undefined || !isEmpty?.(blanks, begun ?? {});
+}
+
+/** Whether a kept card holds something, or a save without an answer. */
+export const isKeptForSomething = (kept: Kept, isEmpty?: ActOptions['isEmpty']) =>
+    kept.isLocked || isAnythingOn(kept, isEmpty);
 
 /** Said or typed, and not on a card yet. */
 const isWaitingForItsCard = (words: Words | undefined) => words !== undefined && !words.read;
@@ -862,14 +926,11 @@ export function isAnyKept(
     slug: string,
     action: string,
     of: string,
-    isEmpty: (blanks: Blanks) => boolean,
+    isEmpty: ActOptions['isEmpty'],
 ): boolean {
     const keepAs = keptAs(userId, slug, action, of);
     const inTab = tabStorage.get<Kept>(keepAs);
-    return (
-        (inTab !== null && (inTab.isLocked || inTab.words !== undefined || !isEmpty(inTab.blanks))) ||
-        phoneStorage.names(`${keepAs}:`).length > 0
-    );
+    return (inTab !== null && isKeptForSomething(inTab, isEmpty)) || phoneStorage.names(`${keepAs}:`).length > 0;
 }
 
 /** `of` is what the card is about, when each has a card of its own: an evening is kept for its shop. */

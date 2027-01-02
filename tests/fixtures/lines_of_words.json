@@ -1,0 +1,52 @@
+{
+    "drawer_now": {
+        "what": false,
+        "person": "nobody",
+        "place": false
+    },
+    "paid_out": {
+        "what": true,
+        "person": "anybody",
+        "place": true
+    },
+    "wallet_in": {
+        "what": false,
+        "person": "nobody",
+        "place": true
+    },
+    "not_paid": {
+        "what": false,
+        "person": "anybody",
+        "place": false
+    },
+    "old_debts_paid": {
+        "what": false,
+        "person": "anybody",
+        "place": true
+    },
+    "i_took": {
+        "what": false,
+        "person": "nobody",
+        "place": false
+    },
+    "money_in_no_sale": {
+        "what": false,
+        "person": "anybody",
+        "place": true
+    },
+    "stays_for_tomorrow": {
+        "what": false,
+        "person": "nobody",
+        "place": false
+    },
+    "said_total": {
+        "what": false,
+        "person": "nobody",
+        "place": false
+    },
+    "cost_total": {
+        "what": true,
+        "person": "known",
+        "place": true
+    }
+}
