@@ -479,6 +479,8 @@ impl Server {
             fs::write(&path, text)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
         }
+        fs::create_dir(server.tools.0.join("bin"))?;
+        fs::copy(script("bin/books-keys"), server.tools.0.join("bin/books-keys"))?;
         stand_in(&server.tools, "runuser", "shift 3\nexec \"$@\"\n")?;
         provide_flock(&server.tools)?;
         server.on_upload("cp \"$4\" \"$bucket/\"\n")?;
@@ -1613,4 +1615,66 @@ kill -TERM $PPID
         .await?;
     assert_eq!(left, 0, "{text}");
     Ok(())
+}
+
+/// What `books-keys` says, and the settings of the server after it, for a made-up backup.
+fn carry(backup: &str, settings: &str) -> (bool, String, String) {
+    let folder = Folder::new();
+    let [from, to] = ["backup.env", "live.env"].map(|name| folder.0.join(name));
+    fs::write(&from, backup).unwrap();
+    fs::write(&to, settings).unwrap();
+    fs::set_permissions(&to, fs::Permissions::from_mode(0o600)).unwrap();
+    let (is_taken, mut said) = run(Command::new(script("bin/books-keys")).arg("check").arg(&from));
+    if is_taken {
+        let (is_carried, words) = run(Command::new(script("bin/books-keys")).arg("carry").arg(&from).arg(&to));
+        assert!(is_carried, "{words}");
+        said += &words;
+    }
+    assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o600);
+    (is_taken, said, fs::read_to_string(&to).unwrap())
+}
+
+/// The table "What a restore takes from the settings of a backup" of section 14 in `docs/plans/blueprint/steps/step-1.md`.
+#[test]
+fn a_restored_server_has_the_keys_of_its_phones() {
+    const SERVER: &str = "APP_KEY=base64:new=\nDATABASE_URL=postgres://here\nWEB_PUSH_PUBLIC_KEY=new-public\n\
+                          WEB_PUSH_PRIVATE_KEY=new-private\nWEB_PUSH_CONTACT=mailto:new@example.com\n";
+    const OLD: &str = "APP_KEY=base64:old=\nAPP_PREVIOUS_KEYS=base64:older=\n";
+    const OLD_PUSH: &str = "WEB_PUSH_PUBLIC_KEY=\"old-public\"\nWEB_PUSH_PRIVATE_KEY=old_private\nWEB_PUSH_CONTACT=mailto:help@example.com\n";
+    const THERE: &str = "DATABASE_URL=postgres://there\n";
+    let new_push = SERVER.split_once("here\n").unwrap().1;
+    let here = "DATABASE_URL=postgres://here\n";
+    for (backup, settings, expected) in [
+        (
+            format!("{OLD}{THERE}{OLD_PUSH}"),
+            SERVER,
+            format!("{here}{OLD}{OLD_PUSH}"),
+        ),
+        // A new server that never had push.
+        (
+            format!("{OLD}{THERE}{OLD_PUSH}"),
+            here,
+            format!("{here}{OLD}{OLD_PUSH}"),
+        ),
+        // A backup from before push, or while it was off.
+        (format!("{OLD}{THERE}"), SERVER, format!("{here}{new_push}{OLD}")),
+        (
+            format!("{OLD}WEB_PUSH_PUBLIC_KEY=\n"),
+            SERVER,
+            format!("{here}{new_push}{OLD}"),
+        ),
+    ] {
+        assert_eq!(carry(&backup, settings), (true, String::new(), expected));
+    }
+    for backup in [
+        THERE.to_string(),
+        "APP_KEY=\n".into(),
+        "APP_KEY=$(a-secret)\n".into(),
+        format!("{OLD}WEB_PUSH_PUBLIC_KEY=a\nWEB_PUSH_PRIVATE_KEY=a-secret;ls\n"),
+        format!("{OLD}WEB_PUSH_PUBLIC_KEY=a\nWEB_PUSH_CONTACT=`a-secret`\n"),
+    ] {
+        let (is_taken, said, left) = carry(&backup, SERVER);
+        assert!(!is_taken && !said.is_empty() && !said.contains("a-secret"), "{said}");
+        assert_eq!(left, SERVER);
+    }
 }

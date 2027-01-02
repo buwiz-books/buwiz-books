@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { router, usePage } from '@inertiajs/react';
 import { QUIET_BUTTON } from '@/components/act/QuestionCard';
-import { KnockButton } from '@/components/evening/KnockChoice';
+import { KnockButton, type KnockOffer } from '@/components/evening/KnockChoice';
 import { lookAtThisPhone, removePhone, tryPhone } from '@/lib/knock';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
@@ -19,10 +19,10 @@ type Said = { id: string; words: 'busy' | 'rang' | 'no_answer' | 'not_removed' }
  * Decided: a phone that does not exist any more goes from the list by itself, and a mail asks instead. The price is that
  * the person adds it again when it was theirs.
  */
-export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: string }) {
+export function MyPhones({ phones, offer }: { phones: MyPhone[]; offer: KnockOffer | null }) {
     const { t } = useTexts();
     const userId = usePage<SharedProps>().props.auth.user?.id;
-    const load = () => router.reload({ only: ['phones', 'pushKey'] });
+    const load = () => router.reload({ only: ['phones', 'knock'] });
     const [mark, setMark] = useState<string | null>(null);
     const [said, setSaid] = useState<Said | null>(null);
     useEffect(
@@ -83,7 +83,7 @@ export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: stri
                                     aria-disabled={isBusy}
                                     onClick={() =>
                                         void press(id, async () =>
-                                            (await removePhone(id, its === mark, userId)) ? null : 'not_removed',
+                                            (await removePhone(id, its, userId)) ? null : 'not_removed',
                                         )
                                     }
                                     className={QUIET_BUTTON}
@@ -101,8 +101,7 @@ export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: stri
             <KnockButton
                 // A removed phone can be added again.
                 key={phones.map(({ id }) => id).join()}
-                pushKey={pushKey}
-                marks={phones.map((phone) => phone.mark)}
+                offer={offer}
                 onPressed={load}
             />
         </div>

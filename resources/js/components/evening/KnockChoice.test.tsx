@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { MyPhones, type MyPhone } from '@/components/MyPhones';
 import { markOf } from '@/lib/knock';
-import { KnockChoice } from './KnockChoice';
+import { KnockChoice, type KnockOffer } from './KnockChoice';
 import { brokenIds } from './testEvening';
 
 const page = vi.hoisted(() => ({ locale: 'en', reloads: 0, asks: 0 }));
@@ -68,7 +68,10 @@ function start(features: { push: boolean } = { push: true }) {
     vi.stubGlobal('navigator', {
         userAgent: phone.userAgent,
         maxTouchPoints: 5,
-        serviceWorker: { ready: Promise.resolve({ pushManager }) },
+        serviceWorker: {
+            ready: Promise.resolve({ pushManager }),
+            getRegistration: () => Promise.resolve({ pushManager }),
+        },
     });
     const matchMedia = () => ({ matches: phone.isTouched });
     vi.stubGlobal('window', { matchMedia, ...(features.push && { PushManager: {}, Notification: notification }) });
@@ -95,7 +98,8 @@ async function settle(mounted: Mounted) {
 }
 const choice = (props: Partial<Parameters<typeof KnockChoice>[0]> = {}) =>
     settle(mount(<KnockChoice offer={OFFER} shop="shop-1" isSaved onPressed={() => page.asks++} {...props} />));
-const list = (phones: MyPhone[], pushKey = OFFER.key) => settle(mount(<MyPhones phones={phones} pushKey={pushKey} />));
+const list = (phones: MyPhone[], offer: KnockOffer | null = { ...OFFER, marks: phones.map(({ mark }) => mark) }) =>
+    settle(mount(<MyPhones phones={phones} offer={offer} />));
 
 beforeEach(() => {
     Object.assign(page, { locale: 'en', reloads: 0, asks: 0 });
@@ -127,6 +131,32 @@ it.each([
     const mounted = await choice(props);
     expect(mounted.text()).toBe(isThere ? KNOCK : '');
     expect(phone.sent).toEqual([]);
+});
+
+it('is not in the account of a person whom no shop asks, who still removes a phone there', async () => {
+    const mounted = await list([{ id: 'phone-2', name: 'iPad', mark: 'another' }], null);
+    expect(mounted.text()).toBe('iPadTry it nowRemove');
+    mounted.click('Remove');
+    await settle(mounted);
+    expect(phone.sent.map(({ url }) => url)).toEqual(['/account/phones/phone-2']);
+});
+
+/** A page that adds a phone without the offer of the server would promise a knock that never comes. */
+it('is drawn only from the offer of the server', () => {
+    const files = import.meta.glob<string>(['/resources/js/**/*.{ts,tsx}', '!/resources/js/**/*.test.*'], {
+        query: '?raw',
+        import: 'default',
+        eager: true,
+    });
+    const places = Object.entries(files).flatMap(([path, text]) =>
+        (text.match(/<KnockButton\b[^]*?\/>|\baddThisPhone\([^)]*\)/g) ?? []).map((use) => [
+            path.split('/').at(-1),
+            use,
+        ]),
+    );
+    expect(places.length).toBeGreaterThan(2);
+    for (const [path, use] of places)
+        if (path !== 'knock.ts') expect(use).toMatch(/\boffer=\{offer\}|addThisPhone\(offer\.key,/);
 });
 
 it('is not there on a phone that is on my list, and is there when it is on the list of somebody else', async () => {
@@ -266,6 +296,16 @@ it('lists my phones, tries one and removes this one with its address', async () 
         'DELETE /account/phones/phone-1',
     ]);
     expect(page.reloads).toBe(5);
+});
+
+it('keeps the address that another tab got after the list was shown', async () => {
+    phone.address = ADDRESS;
+    phone.status = 200;
+    const mounted = await list([{ id: 'phone-1', name: 'Android', mark: await markOf(ADDRESS) }]);
+    phone.address = `${ADDRESS}-new`;
+    mounted.click('Remove');
+    await settle(mounted);
+    expect(phone.address).toBe(`${ADDRESS}-new`);
 });
 
 it('keeps the address of this phone when another one is removed', async () => {

@@ -413,7 +413,7 @@ fn with_a_contact_of_nobody() -> Application {
 async fn a_contact_that_nobody_reaches_turns_push_off(app: Application) -> laravel::Result<()> {
     let jen = person("jen@example.com").await?;
     add_phone(&app, &jen, phone(ANDROID)).await.assert_status(422);
-    assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
+    assert!(!app::push::is_on());
     Ok(())
 }
 
@@ -421,7 +421,7 @@ async fn a_contact_that_nobody_reaches_turns_push_off(app: Application) -> larav
 async fn two_keys_that_are_no_pair_offer_no_phone(app: Application) -> laravel::Result<()> {
     let jen = person("jen@example.com").await?;
     add_phone(&app, &jen, phone(ANDROID)).await.assert_status(422);
-    assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
+    assert!(!app::push::is_on());
     Ok(())
 }
 
@@ -433,7 +433,8 @@ async fn i_see_only_my_phones(app: Application) -> laravel::Result<()> {
     let http = client::fake();
 
     let page = account(&app, &jen).await;
-    assert_eq!(page["pushKey"], SERVER_PUBLIC);
+    // No shop asks her, and she still sees her phone and can remove it.
+    assert_eq!(page["knock"], Value::Null);
     assert_eq!(page["phones"].as_array().map(Vec::len), Some(1));
     let fields: Vec<&String> = page["phones"][0].as_object().expect("a phone").keys().collect();
     // The address and the keys stay on the server.
@@ -483,7 +484,7 @@ async fn without_keys_push_is_off(app: Application) -> laravel::Result<()> {
     refused.assert_status(422);
     assert_eq!(refused.json()["message"], "This server does not knock on phones.");
     assert_eq!(rows().await?, []);
-    assert_eq!(account(&app, &jen).await["pushKey"], Value::Null);
+    assert!(!app::push::is_on());
     send_messages().await?;
     http.assert_nothing_sent();
     Ok(())

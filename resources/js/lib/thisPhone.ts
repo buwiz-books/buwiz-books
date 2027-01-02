@@ -1,24 +1,21 @@
 import { router } from '@inertiajs/react';
-import { heldByThisPhone, send } from '@/lib/knock';
+import { alone, giveBack, heldByThisPhone, send } from '@/lib/knock';
 import type { SharedProps } from '@/types/books';
 
 /**
  * Asks the server whether the address that this browser holds is on the list of this person. When it is not, the server
  * takes it off every list, and the browser gives it back. Says whether that is done.
  */
-export async function checkThisPhone(userId: string): Promise<boolean> {
-    try {
-        const held = await heldByThisPhone();
-        if (!held) return true;
-        const response = await send('POST', '/account/phones/this', userId, { address: held.endpoint });
+export function checkThisPhone(userId: string): Promise<boolean> {
+    return alone(async () => {
+        const asked = await heldByThisPhone();
+        if (!asked) return true;
+        const response = await send('POST', '/account/phones/this', userId, { address: asked.endpoint });
         if (!response.ok) return false;
         if (((await response.json()) as { is_mine: boolean }).is_mine) return true;
-        // A press can have got a fresh address meanwhile.
-        const now = await heldByThisPhone();
-        return now?.endpoint !== held.endpoint || (await now.unsubscribe());
-    } catch {
-        return false;
-    }
+        // A tab of a browser without locks can have got another address meanwhile.
+        return giveBack(({ endpoint }) => endpoint === asked.endpoint);
+    }).catch(() => false);
 }
 
 /**
@@ -28,7 +25,10 @@ export async function checkThisPhone(userId: string): Promise<boolean> {
  */
 export function watchWhoHasThisPhone(): () => void {
     let checked: string | undefined;
-    return router.on('navigate', ({ detail: { page } }) => {
+    // Another tab can have added the phone, and a Sign out here names the address that this tab saw last.
+    const look = () => void (document.visibilityState === 'visible' && heldByThisPhone().catch(() => null));
+    document.addEventListener('visibilitychange', look);
+    const stop = router.on('navigate', ({ detail: { page } }) => {
         const userId = (page.props as Partial<SharedProps>).auth?.user?.id;
         if (userId === checked) return;
         checked = userId;
@@ -38,4 +38,8 @@ export function watchWhoHasThisPhone(): () => void {
             if (!isDone && checked === userId) checked = undefined;
         });
     });
+    return () => {
+        stop();
+        document.removeEventListener('visibilitychange', look);
+    };
 }

@@ -262,6 +262,27 @@ pub(crate) async fn shops_that_ask(workspace_id: Uuid, user_id: i64) -> laravel:
         .await
 }
 
+/// The shops that ask this person, in all their businesses, for a page that belongs to none.
+pub(crate) async fn every_shop_that_asks(user_id: i64) -> laravel::Result<Vec<Uuid>> {
+    with_admin_context(async move || {
+        let businesses: Vec<Uuid> =
+            db::query!("SELECT DISTINCT workspace_id FROM shops WHERE asks_user_id = {user_id} ORDER BY workspace_id")
+                .select_as()
+                .await?;
+        let mut asking = Vec::new();
+        for workspace_id in businesses {
+            asking.extend(
+                shops_that_ask(workspace_id, user_id)
+                    .await?
+                    .into_iter()
+                    .map(|shop| shop.id),
+            );
+        }
+        Ok(asking)
+    })
+    .await
+}
+
 /// Decided: the question is open while its day is missing and a knock has its moment, so an Undo opens it again. The price
 /// is that the question of a day that is taken back later stays closed.
 async fn open_question(workspace_id: Uuid, shop: &Shop, user_id: i64, day: Date) -> laravel::Result<Uuid> {

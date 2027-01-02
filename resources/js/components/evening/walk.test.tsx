@@ -56,12 +56,6 @@ vi.mock('@inertiajs/react', () => ({
 vi.mock('@/lib/knock', async (original) => ({
     ...(await original<object>()),
     lookAtThisPhone: () => Promise.resolve({ kind: 'can', mark: page.mark }),
-    addThisPhone: () => {
-        page.mark = `address-${page.knocks}`;
-        if (page.knocks++ % 3 === 0) return Promise.resolve({ kind: 'failed' });
-        page.marks = [...page.marks, page.mark];
-        return Promise.resolve({ kind: 'added' });
-    },
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
@@ -479,6 +473,9 @@ class Walk {
     private readonly changing: ReturnType<typeof randomOf>;
     /** Whether the person presses "Knock on this phone". It has numbers of its own too. */
     private readonly knocking: ReturnType<typeof randomOf>;
+    /** Whether another tab opens while a phone is being added. It has numbers of its own too. */
+    private readonly opening: ReturnType<typeof randomOf>;
+    private opensMeanwhile = false;
     /** The phones by the newest answer of the page. */
     private marks: string[] = [];
     /** The evening by the newest answer of the page. */
@@ -553,6 +550,7 @@ class Walk {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
         this.knocking = randomOf(seed + 0.5e9);
+        this.opening = randomOf(seed + 0.7e9);
         [page.mark, page.marks] = this.knocking.pick(PHONES);
         page.others = [];
         page.knocks = 0;
@@ -613,8 +611,24 @@ class Walk {
                     return Promise.resolve(true);
                 },
             };
-        const pushManager = { getSubscription: () => Promise.resolve(held()) };
-        vi.stubGlobal('navigator', { serviceWorker: { getRegistration: () => Promise.resolve({ pushManager }) } });
+        const pushManager = {
+            getSubscription: () => Promise.resolve(held()),
+            subscribe: () => {
+                page.mark = `address-${page.knocks}`;
+                if (this.opensMeanwhile) {
+                    this.trace.push('  another tab opens while the phone is being added');
+                    void checkThisPhone('1');
+                }
+                const { mark } = page;
+                return Promise.resolve({ toJSON: () => ({ endpoint: mark, keys: {} }) });
+            },
+        };
+        const worker = Promise.resolve({ pushManager });
+        vi.stubGlobal('Notification', { requestPermission: () => Promise.resolve('granted') });
+        vi.stubGlobal('navigator', {
+            userAgent: 'Android',
+            serviceWorker: { ready: worker, getRegistration: () => worker },
+        });
         vi.stubGlobal('fetch', (url: string, init: RequestInit) => this.fetch(url, init));
         page.visit = (url, visit) => {
             this.pending.push({
@@ -722,6 +736,15 @@ class Walk {
         return Promise.resolve(new Response(JSON.stringify({ is_mine: isMine })));
     }
 
+    /** The server adds the address some time after the phone got it, and fails now and then. */
+    private async addPhone(init: RequestInit): Promise<Response> {
+        const { address } = JSON.parse(init.body as string) as { address: string };
+        await new Promise((end) => setTimeout(end, 0));
+        if (page.knocks++ % 3 === 0) return new Response('{}', { status: 500 });
+        page.marks = [...page.marks, address];
+        return new Response('{}', { status: 201 });
+    }
+
     private checkThePhone(userId: '1' | '2') {
         const [mine, others] = userId === '1' ? [page.marks, page.others] : [page.others, page.marks];
         if (page.mark !== null && (!mine.includes(page.mark) || others.includes(page.mark)))
@@ -748,6 +771,7 @@ class Walk {
 
     private fetch(url: string, init: RequestInit): Promise<Response> {
         if (url === '/account/phones/this') return this.whoseIs(init);
+        if (url === '/account/phones') return this.addPhone(init);
         const knock = url.endsWith('/act') ? (JSON.parse(init.body as string) as Knock) : undefined;
         if (
             knock?.save &&
@@ -941,7 +965,7 @@ class Walk {
         // A fix ends with every receipt.
         if (action === 'day.fix' && said.receipt && isSure) this.isFixOver = true;
         const isEnded = action === 'day.fix' && said.answer === 'already_taken_back';
-        if (isEnded && isSure) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
+        if (isEnded && (isSure || isOfTheCard)) textsIn(blanks).forEach((text) => this.unsaved.delete(text));
         if (isDone) textsIn(blanks).forEach((text) => this.settled.add(text));
         if (isDone && (save || isSure)) {
             const texts = textsIn(blanks).filter((text) => this.unsaved.delete(text));
@@ -1380,8 +1404,14 @@ class Walk {
             // A press is its own beginning.
             this.cause = undefined;
             const before = this.order;
+            this.opensMeanwhile = this.opening.chance(0.5);
             this.mounted.click(KNOCK);
             await this.settle();
+            if (this.mounted.text().includes(KNOCKS)) {
+                if (page.mark === null)
+                    this.broken.push('I19: the page says that the phone knocks, and it has no address');
+                this.checkThePhone('1');
+            }
             const asked = this.pending.filter(({ order }) => order >= before);
             if (asked.length !== 1 || asked[0].knock)
                 this.broken.push(`I18: the knock asked ${asked.map(({ url, knock }) => knock?.action ?? url).join()}`);
@@ -1618,6 +1648,9 @@ it.each([
     ['a press has no answer, and the next look is ready', 119],
     ['numbers on a day whose state the page does not know', 347],
 ])('%s, while somebody changes the day (seed %i)', async (_name, seed) => walk(seed, STEPS));
+
+it('the answer about a fix that was taken back comes after a press on another card (seed 201014)', () =>
+    walk(201_014, STEPS, true, true));
 
 it(`${SEEDS} walks of ${STEPS} steps break no rule of the page`, { timeout: 600_000 }, async () => {
     const failures: string[] = [];

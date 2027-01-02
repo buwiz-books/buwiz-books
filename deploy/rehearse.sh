@@ -123,6 +123,7 @@ publish build-4 "$bundle"
 point test build-4
 point live build-4
 echo "a receipt" > /var/lib/books/live/app/receipt.txt
+printf 'WEB_PUSH_PUBLIC_KEY=made-up\nWEB_PUSH_PRIVATE_KEY=made-up\nWEB_PUSH_CONTACT=mailto:help@example.com\n' >> /etc/books/live.env
 runuser -u postgres -- psql -qd books_live -c "INSERT INTO users (name, email, password) VALUES ('Kept', 'kept@example.com', 'x')"
 systemctl start books-release@test
 systemctl start books-release@live
@@ -134,7 +135,9 @@ backup=$(find "$bucket/backups/live" -mindepth 1 -maxdepth 1 | sort | tail -1)
 [[ -f $backup/live.env ]] || fail "the backup has no settings"
 tar -xzOf "$backup/files.tar.gz" app/receipt.txt | grep -q 'a receipt' || fail "the backup has no files"
 "$here/restore-check.sh" "$backup" || fail "the backup doesn't come back the same"
+sed -i 's/^WEB_PUSH_PUBLIC_KEY=.*/WEB_PUSH_PUBLIC_KEY=another/' /etc/books/live.env
 "$here/restore.sh" "$backup"
+grep -qx 'WEB_PUSH_PUBLIC_KEY=made-up' /etc/books/live.env || fail "the restored phones have another key than the server"
 kept=$(runuser -u postgres -- psql -Atd books_live -c "SELECT count(*) FROM users WHERE email = 'kept@example.com'")
 [[ $kept == 1 ]] || fail "the restored database lost a person"
 page books.localhost > /dev/null || fail "the live copy doesn't open after a restore"

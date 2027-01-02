@@ -1102,6 +1102,37 @@ async fn the_words_have_no_amount(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+/// The server stops after the phone rang or the mail was taken, and before it writes "sent". Two are harmless, and none
+/// is not: the next try asks again, once.
+#[laravel::test(app = with_push)]
+async fn a_server_that_stops_before_it_writes_sent_asks_again(app: Application) -> laravel::Result<()> {
+    let (jen, _) = with_phone(&app).await?;
+    let (http, mails) = (client::fake().with(PHONES, 201).prevent_stray_requests(), mail::fake());
+    for (way, evening) in [("push", "2027-01-18"), ("mail", "2027-01-19")] {
+        if way == "mail" {
+            db::query!("DELETE FROM phones").delete().await?;
+        }
+        let asks = || http.sent().len() + mails.sent::<KnockMailable>().len();
+        let before = asks();
+        for (time, expected) in [("12:30", 1), ("12:31", 2), ("12:32", 2)] {
+            minute(&app, &format!("{evening}T{time}:00Z")).await?;
+            assert_eq!(asks() - before, expected, "{way} at {time}");
+            if time == "12:30" {
+                let key = format!("%{evening}:evening");
+                // What only the last transaction of a try writes.
+                db::query!("UPDATE messages_out SET state = 'waiting', sent_at = NULL WHERE subject_key LIKE {key}")
+                    .update()
+                    .await?;
+            }
+        }
+        assert_eq!(
+            messages(&jen).await?.last(),
+            Some(&message(&format!("{evening}:evening"), way, "sent"))
+        );
+    }
+    Ok(())
+}
+
 #[laravel::test(app = with_push)]
 async fn another_business_sees_nothing(app: Application) -> laravel::Result<()> {
     use app::models::WorkspaceRole;
@@ -1250,14 +1281,44 @@ async fn a_phone_knocks_only_for_who_is_signed_in(app: Application) -> laravel::
     Ok(())
 }
 
+/// What Today offers this person, who is in one business. Their account offers the same.
 async fn offer(app: &Application, person: &User) -> Value {
+    let of_today = offer_on(app, "/w/carinderia/today", person).await;
+    assert_eq!(offer_on(app, "/account", person).await, of_today);
+    of_today
+}
+
+async fn offer_on(app: &Application, path: &str, person: &User) -> Value {
     let page = app
-        .get("/w/carinderia/today")
+        .get(path)
         .acting_as(person)
         .header("X-Inertia", "true")
         .header("X-Requested-With", "XMLHttpRequest")
         .await;
     page.json()["props"]["knock"].clone()
+}
+
+/// The account belongs to no business, so it offers the knock of each one where a shop asks the person.
+#[laravel::test(app = with_push)]
+async fn the_account_offers_the_knock_of_every_business(app: Application) -> laravel::Result<()> {
+    let (jen, _) = carinderia(&app).await?;
+    let carwash = Business::without_vat(&app, "carwash").await?;
+    let shop_id = carwash.save_shop("shop-key-1", shop::shop("The Carwash")).await;
+    add_member(carwash.id, &jen.owner).await?;
+    assert_eq!(offer(&app, &carwash.owner).await, Value::Null);
+
+    name_closer(shop_id, Some(jen.owner.id as i64)).await?;
+    let shops_of = async |path: &str| offer_on(&app, path, &jen.owner).await["shops"].as_array().map(Vec::len);
+    assert_eq!(shops_of("/w/carinderia/today").await, Some(1));
+    assert_eq!(shops_of("/w/carwash/today").await, Some(1));
+    assert_eq!(shops_of("/account").await, Some(2));
+
+    let id = jen.id;
+    db::query!("UPDATE workspaces SET is_practice = true WHERE id = {id}")
+        .update()
+        .await?;
+    assert_eq!(offer_on(&app, "/account", &jen.owner).await["shops"], json!([shop_id]));
+    Ok(())
 }
 
 /// The page Today offers the knock only to the person whom a shop asks, and knows their phones by a mark.

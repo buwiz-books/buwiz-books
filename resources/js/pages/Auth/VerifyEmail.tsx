@@ -5,7 +5,7 @@ import { MailCheck, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/ThemeContext';
 import { CodeInput } from '@/components/ui/CodeInput';
 import { useAuthFailure } from '@/hooks/useAuthFailure';
-import { signOut } from '@/lib/signOut';
+import { signOut, useIsSigningOut } from '@/lib/signOut';
 import type { SharedProps } from '@/types/books';
 
 const RESEND_WAIT_SECONDS = 60;
@@ -22,6 +22,7 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
     const [codeInputKey, setCodeInputKey] = useState(0);
     const [resendWait, setResendWait] = useState(codeSent ? RESEND_WAIT_SECONDS : 0);
     const { failure, failInPlace } = useAuthFailure();
+    const isSigningOut = useIsSigningOut();
 
     const sendForm = useForm({});
     const codeForm = useForm({ code: '' });
@@ -176,9 +177,10 @@ export default function VerifyEmail({ email, codeSent, status }: VerifyEmailPage
                             <button
                                 type="button"
                                 onClick={() => signOut(auth.user?.id)}
+                                aria-disabled={isSigningOut}
                                 className="font-semibold text-[var(--color-app-action-primary)] hover:underline dark:text-teal-300"
                             >
-                                Sign out
+                                {isSigningOut ? 'One moment…' : 'Sign out'}
                             </button>{' '}
                             and sign up again.
                         </>

@@ -14,8 +14,7 @@ export interface KnockOffer {
 }
 
 interface KnockButtonProps {
-    pushKey: string;
-    marks: string[];
+    offer?: KnockOffer | null;
     /** Asks the server for the newest marks. */
     onPressed: () => void;
 }
@@ -43,13 +42,13 @@ export function KnockChoice({
     if (!offer || !isSaved || !shop || !offer.shops.includes(shop)) return null;
     return (
         <div className="max-w-xl">
-            <KnockButton pushKey={offer.key} marks={offer.marks} onPressed={onPressed} />
+            <KnockButton offer={offer} onPressed={onPressed} />
         </div>
     );
 }
 
-/** Nothing on a phone that is on the list, and in a browser that gets no knock. */
-export function KnockButton({ pushKey, marks, onPressed }: KnockButtonProps) {
+/** Nothing without an offer of the server, on a phone that is on the list, and in a browser that gets no knock. */
+export function KnockButton({ offer, onPressed }: KnockButtonProps) {
     const { t } = useTexts();
     const userId = usePage<SharedProps>().props.auth.user?.id;
     const [phone, setPhone] = useState<ThisPhone | null>(null);
@@ -57,11 +56,12 @@ export function KnockButton({ pushKey, marks, onPressed }: KnockButtonProps) {
     const [busy, setBusy] = useState(false);
     useEffect(() => void lookAtThisPhone().then(setPhone), []);
 
+    if (!offer) return null;
     const add = async () => {
         if (busy) return;
         setBusy(true);
         setAdded(null);
-        const answer = await addThisPhone(pushKey, userId);
+        const answer = await addThisPhone(offer.key, userId);
         setPhone(await lookAtThisPhone());
         setBusy(false);
         setAdded(answer);
@@ -76,7 +76,7 @@ export function KnockButton({ pushKey, marks, onPressed }: KnockButtonProps) {
                 {t('This phone knocks at closing time.')}
             </p>
         );
-    if (phone.mark !== null && marks.includes(phone.mark)) return null;
+    if (phone.mark !== null && offer.marks.includes(phone.mark)) return null;
     return (
         <>
             <button type="button" onClick={() => void add()} aria-disabled={busy} className={QUIET_BUTTON}>

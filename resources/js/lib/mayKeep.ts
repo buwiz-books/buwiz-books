@@ -7,8 +7,18 @@ let shown: { userId: string; at: number } | null = null;
 
 const signOutOf = (userId: string | undefined) => `books.signed_out.1:${userId}`;
 
+/** The person whose Sign out is on its way from this tab. */
+let leaving: string | null = null;
+
 export function markSignOut(userId: string | undefined) {
     phoneStorage.set(signOutOf(userId), { at: Date.now() });
+    leaving = userId ?? null;
+}
+
+/** A page that the server showed before it handled the Sign out is older than its end. */
+export function markSignOutEnd(userId: string | undefined) {
+    markSignOut(userId);
+    leaving = null;
 }
 
 export function shownAt(userId: string | undefined): number {
@@ -20,6 +30,7 @@ export function shownAt(userId: string | undefined): number {
  * because another tab, or a late tap, would bring them back. The price is that the lock of an older tab ends with it.
  */
 export function mayKeep(userId: string | undefined, shownAt: number): boolean {
+    if (leaving !== null && leaving === userId) return false;
     const signOut = phoneStorage.get<{ at: number }>(signOutOf(userId));
     // The clock of the phone was set back since then, and the time of that Sign out says nothing any more.
     const isLater = signOut !== null && signOut.at > Date.now();

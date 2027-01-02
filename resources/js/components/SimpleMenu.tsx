@@ -3,7 +3,7 @@ import { Link, usePage } from '@inertiajs/react';
 import { BookOpen, CalendarDays, Languages, LogOut, Smartphone, Store } from 'lucide-react';
 import { useIsTouch } from '@/hooks/useBreakpoint';
 import { hasAllBusinesses } from '@/lib/atHand';
-import { signOut } from '@/lib/signOut';
+import { signOut, useIsSigningOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type AtHand, type SharedProps } from '@/types/books';
 
@@ -21,6 +21,7 @@ export function SimpleMenu({ atHand, onNavigate }: { atHand: AtHand; onNavigate?
     const { workspace, workspaces, last_workspace_id: lastId } = props;
     const { t } = useTexts();
     const isPhone = useIsTouch();
+    const isSigningOut = useIsSigningOut();
     const books = workspace ?? workspaces.find(({ id }) => id === lastId) ?? workspaces[0];
     const bookkeeper = t('For the bookkeeper');
 
@@ -59,9 +60,14 @@ export function SimpleMenu({ atHand, onNavigate }: { atHand: AtHand; onNavigate?
                     </li>
                 ))}
                 <li>
-                    <button type="button" onClick={() => signOut(props.auth.user?.id)} className={LINE}>
+                    <button
+                        type="button"
+                        onClick={() => signOut(props.auth.user?.id)}
+                        aria-disabled={isSigningOut}
+                        className={LINE}
+                    >
                         <LogOut className="h-5 w-5 shrink-0" />
-                        {t('Sign out')}
+                        {isSigningOut ? t('One moment…') : t('Sign out')}
                     </button>
                 </li>
             </ul>

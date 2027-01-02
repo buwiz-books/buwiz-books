@@ -125,7 +125,7 @@ enum Outcome {
 impl SendMessageJob {
     /// Decided: a try is counted before it is sent, in a transaction of its own, because nothing may wait for another
     /// server while rows are locked. The price: when the server stops between the sending and the word `sent`, the same
-    /// knock goes out again, and the phone shows both as one.
+    /// knock goes out again. Two are harmless, and none would leave the day open.
     ///
     /// Decided: a push that reached no phone by its last try or by the end of its two hours leaves a mail, which has until
     /// the next knock of the shop. The price is that a mail can ask late in the evening, and that a phone which rang
@@ -234,9 +234,10 @@ impl SendMessageJob {
             "tag": claimed.subject_key,
         });
         let seconds = claimed.no_use_after.as_second() - laravel::now().timestamp().as_second();
-        let heard: Vec<(Phone, Heard)> = task::map(phones.clone(), AT_ONCE, async |phone| {
-            let heard = knock_on(&phone, &shown, &claimed.subject_key, seconds).await;
-            Ok::<_, laravel::Error>((phone, heard))
+        let (shown, tag) = (&shown, &claimed.subject_key);
+        let heard = call_all(phones.clone(), |phone| async move {
+            let heard = knock_on(&phone, shown, tag, seconds).await;
+            (phone, heard)
         })
         .await?;
         let outcome = if heard.iter().any(|(_, heard)| *heard == Heard::Rang) {
@@ -351,6 +352,14 @@ fn wait_after(tries: i16) -> i64 {
     WAITS[at]
 }
 
+/// Calls every phone, 4 at a time, and keeps what each one answers.
+async fn call_all<Called>(phones: Vec<Phone>, call: impl Fn(Phone) -> Called) -> laravel::Result<Vec<(Phone, Heard)>>
+where
+    Called: Future<Output = (Phone, Heard)>,
+{
+    task::map(phones, AT_ONCE, async |phone| Ok(call(phone).await)).await
+}
+
 /// What one phone answers. Keys that can not be read are an error of this server and say nothing of the phone.
 async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> Heard {
     let keys = laravel::crypt::decrypt_string(&phone.keys).ok();
@@ -407,4 +416,40 @@ pub(crate) async fn try_phone(user_id: i64, phone_id: Uuid) -> laravel::Result<O
     let now = laravel::now().timestamp();
     with_admin_context(async || remember(&phone, &heard, now).await).await?;
     Ok(Some(heard))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_full_list_is_called_four_at_a_time() -> laravel::Result<()> {
+        let phone = |at: usize| Phone {
+            id: str::uuid(),
+            phone_name: format!("Android {at}"),
+            address: format!("https://fcm.googleapis.com/fcm/send/{at}"),
+            keys: String::new(),
+        };
+        let (on_the_line, most) = (Cell::new(0), Cell::new(0));
+        let (line, longest) = (&on_the_line, &most);
+        let heard = call_all((0..MOST_PHONES).map(phone).collect(), |phone| async move {
+            line.set(line.get() + 1);
+            longest.set(longest.get().max(line.get()));
+            // A service of a phone maker takes its time, and not each the same.
+            for _ in 0..=phone.address.len() % 3 {
+                tokio::task::yield_now().await;
+            }
+            line.set(line.get() - 1);
+            (phone, Heard::Rang)
+        })
+        .await?;
+        assert_eq!((most.get(), on_the_line.get()), (AT_ONCE, 0));
+        assert_eq!(heard.len(), MOST_PHONES);
+        assert!(heard.iter().all(|(_, heard)| *heard == Heard::Rang));
+        // The last call of a full list ends before the next try begins.
+        assert!(SECONDS_FOR_A_PHONE * MOST_PHONES.div_ceil(AT_ONCE) as i64 <= LONGEST_SECONDS);
+        Ok(())
+    }
 }
