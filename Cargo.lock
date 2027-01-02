@@ -800,6 +800,7 @@ dependencies = [
  "proptest",
  "quick-xml",
  "rand 0.10.4",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

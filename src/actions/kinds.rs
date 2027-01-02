@@ -183,7 +183,7 @@ fn whole_digits(text: &str) -> Option<String> {
 
 /// Decided: an amount with more decimals than the ledger keeps is refused, not rounded, so the saved amount is always
 /// the typed one. A minus is refused too: the action says which way the money goes.
-fn money(text: &str) -> Option<Decimal> {
+pub(crate) fn money(text: &str) -> Option<Decimal> {
     let (whole, decimals) = match text.split_once('.') {
         Some((whole, decimals)) => (whole, Some(decimals)),
         None => (text, None),
@@ -214,18 +214,20 @@ fn day(text: &str) -> Option<Date> {
 /// that is joined from several is shown as its parts, and that a heart can be shown in black. The Arabic, Syriac and
 /// Kaithi number signs are format characters too, but they are seen, so they stay.
 fn without_unseen_signs(text: &str) -> String {
-    let is_unseen = |sign: char| {
-        matches!(
-            sign,
-            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{180E}'
-                | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
-                | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-                | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0001}' | '\u{E0020}'..='\u{E007F}'
-        )
-    };
     text.chars().filter(|sign| !is_unseen(*sign)).nfc().collect()
+}
+
+/// Whether nobody sees this sign.
+pub(crate) fn is_unseen(sign: char) -> bool {
+    matches!(
+        sign,
+        '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{180E}'
+            | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+            | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}' | '\u{E0020}'..='\u{E007F}'
+    )
 }
 
 /// The key that every comparison of two names in the door uses on both sides.

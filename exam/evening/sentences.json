@@ -1,0 +1,1140 @@
+{
+  "accounts": ["Cost of Goods Sold","Helpers' Pay","Operating Expenses"],
+  "places": ["drawer","box_at_home","gcash","bank"],
+  "people": {"carinderia": ["Dodong", "Tess", "Kiko", "Nene", "Lorna"], "carwash": ["Ben", "Mila"], "software": ["Mango Street Gym"]},
+  "sentences": [
+    {
+      "no": 1,
+      "language": "english",
+      "kind": "plain",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, ice 90, I took 300. GCash 780. Dodong owes 260. Tess paid 150.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w5"], "account": "a3"},
+          {"number": "n5", "goes_to": "i_took"},
+          {"number": "n6", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n7", "goes_to": "not_paid", "person": "p1"},
+          {"number": "n8", "goes_to": "old_debts_paid", "person": "p2"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3270"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Market", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "ice", "account": "Operating Expenses"},
+        {"goes_to": "i_took", "amount": "300"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "260", "person": "Dodong"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Tess"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3850"
+    },
+    {
+      "no": 2,
+      "language": "tagalog",
+      "kind": "plain",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Laman ng kaha 3,270. Palengke 1,500, sweldo 500, yelo 90, kinuha ko 300. GCash 780. Utang ni Dodong 260. Nagbayad si Tess ng 150.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w6"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w7"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w8"], "account": "a3"},
+          {"number": "n5", "goes_to": "i_took"},
+          {"number": "n6", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n7", "goes_to": "not_paid", "person": "p1"},
+          {"number": "n8", "goes_to": "old_debts_paid", "person": "p2"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3270"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "yelo", "account": "Operating Expenses"},
+        {"goes_to": "i_took", "amount": "300"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "260", "person": "Dodong"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Tess"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3850"
+    },
+    {
+      "no": 3,
+      "language": "english",
+      "kind": "plain",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer 2,250. Washers 1,200, soap 250, I took 500. GCash 950. Ben owes 200. Mila paid 150.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a2"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n4", "goes_to": "i_took"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n6", "goes_to": "not_paid", "person": "p1"},
+          {"number": "n7", "goes_to": "old_debts_paid", "person": "p2"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2250"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Washers", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "250", "what": "soap", "account": "Operating Expenses"},
+        {"goes_to": "i_took", "amount": "500"},
+        {"goes_to": "wallet_in", "amount": "950", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "200", "person": "Ben"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Mila"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "4200"
+    },
+    {
+      "no": 4,
+      "language": "tagalog",
+      "kind": "plain",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Sarado na. Laman ng kaha 2,250. Sweldo 1,200, sabon 250, kinuha ko 500. GCash 950. Utang ni Ben 200. Nagbayad si Mila ng 150.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w6"], "account": "a2"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w7"], "account": "a3"},
+          {"number": "n4", "goes_to": "i_took"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n6", "goes_to": "not_paid", "person": "p1"},
+          {"number": "n7", "goes_to": "old_debts_paid", "person": "p2"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2250"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "250", "what": "sabon", "account": "Operating Expenses"},
+        {"goes_to": "i_took", "amount": "500"},
+        {"goes_to": "wallet_in", "amount": "950", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "200", "person": "Ben"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Mila"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "4200"
+    },
+    {
+      "no": 5,
+      "language": "tagalog",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sara na kami. Laman ng kaha tatlong libo dalawang daan at pitumpu. Palengke isang libo't limang daan, sweldo limandaan, yelo nobenta, kinuha ko tatlong daan. GCash pitong daan at walumpu. Utang ni Dodong dalawang daan at animnapu. Nagbayad si Tess ng sandaan at limampu.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w7"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w8"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w9"], "account": "a3"},
+          {"number": "n5", "goes_to": "i_took"},
+          {"number": "n6", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n7", "goes_to": "not_paid", "person": "p1"},
+          {"number": "n8", "goes_to": "old_debts_paid", "person": "p2"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3270"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "yelo", "account": "Operating Expenses"},
+        {"goes_to": "i_took", "amount": "300"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "260", "person": "Dodong"},
+        {"goes_to": "old_debts_paid", "amount": "150", "person": "Tess"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3850"
+    },
+    {
+      "no": 6,
+      "language": "mixed",
+      "kind": "short",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed na. Kaha 3.2k, palengke 1.5k, helper 500, ice 90. Gcash 780.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w6"], "account": "a3"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3200"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "ice", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3370"
+    },
+    {
+      "no": 7,
+      "language": "english",
+      "kind": "left_over",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed. Drawer 3,270. Market 1,500, helper 500, 90. GCash 780.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a2"},
+          {"number": "n4", "goes_to": "not_sure"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3270"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Market", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "90", "why": "not_sure"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "paid_out", "amount": "90", "what": "ice"}
+      ],
+      "total": "3440"
+    },
+    {
+      "no": 8,
+      "language": "mixed",
+      "kind": "counts",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Sarado na. Kaha 2,250. 20 sasakyan. Sweldo 1,200 sa tatlong washer. GCash 950.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a2"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2250"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "950", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": ["20","tatlong"],
+      "taken_back": [],
+      "after": [],
+      "total": "3400"
+    },
+    {
+      "no": 9,
+      "language": "mixed",
+      "kind": "counts",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer 2,250, tatlong washer tig-400, sabon 250, GCash 950.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w3"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2250"},
+        {"goes_to": "paid_out", "amount": "250", "what": "sabon", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "950", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "tig-400", "why": "which_amount"}
+      ],
+      "not_money": ["tatlong"],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "paid_out", "amount": "1200", "what": "washer"}
+      ],
+      "total": "3650"
+    },
+    {
+      "no": 10,
+      "language": "mixed",
+      "kind": "correction",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Drawer 3,270, ay mali, 3,720 pala. Palengke 1,500, helper 500. GCash 780.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "taken_back"},
+          {"number": "n2", "goes_to": "drawer_now"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a1"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w6"], "account": "a2"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3720"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": ["3,270"],
+      "after": [],
+      "total": "3800"
+    },
+    {
+      "no": 11,
+      "language": "mixed",
+      "kind": "new_name",
+      "shop": "carinderia",
+      "morning": "1200",
+      "sentence": "Sarado. Kaha 3,000. Palengke 1,500 galing sa bahay. Helper 500. GCash 600. Nagbayad si Aling Nene ng 95. Utang ni Baby 120.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1", "place": "m2"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w7"], "account": "a2"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n5", "goes_to": "old_debts_paid", "person": "p4"},
+          {"number": "n6", "goes_to": "not_paid", "person_words": ["w16"]}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3000"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Palengke", "account": "Cost of Goods Sold", "place": "box_at_home"},
+        {"goes_to": "paid_out", "amount": "500", "what": "Helper", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "600", "place": "gcash"},
+        {"goes_to": "old_debts_paid", "amount": "95", "person": "Nene"},
+        {"goes_to": "not_paid", "amount": "120", "new_person": "Baby"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2925"
+    },
+    {
+      "no": 12,
+      "language": "tagalog",
+      "kind": "plain",
+      "shop": "carinderia",
+      "morning": null,
+      "sentence": "Bumili ako ng yelo, 90, cash.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "cost_total", "what": ["w4"], "account": "a3", "place": "m1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "90", "what": "yelo", "account": "Operating Expenses", "place": "drawer"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "90"
+    },
+    {
+      "no": 13,
+      "language": "english",
+      "kind": "plain",
+      "shop": "software",
+      "morning": null,
+      "sentence": "Done for today. GCash 5,000 for the set-up.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "wallet_in", "amount": "5000", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "5000"
+    },
+    {
+      "no": 14,
+      "language": "tagalog",
+      "kind": "plain",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Sarado na. Laman ng kaha 1,900. Sabon 150. GCash 600. Utang ni Ben 200.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w6"], "account": "a3"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "not_paid", "person": "p1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "1900"},
+        {"goes_to": "paid_out", "amount": "150", "what": "Sabon", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "600", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "200", "person": "Ben"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1850"
+    },
+    {
+      "no": 15,
+      "language": "mixed",
+      "kind": "plain",
+      "shop": "carwash",
+      "morning": null,
+      "sentence": "Bumili ako ng soap, 250, galing sa drawer.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "cost_total", "what": ["w4"], "account": "a3", "place": "m1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "250", "what": "soap", "account": "Operating Expenses", "place": "drawer"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "250"
+    },
+    {
+      "no": 16,
+      "language": "english",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed. Drawer three thousand two hundred seventy. Market one thousand five hundred, helper five hundred, ice ninety. GCash seven hundred eighty.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w5"], "account": "a3"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3270"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Market", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "ice", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "780", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3440"
+    },
+    {
+      "no": 17,
+      "language": "tagalog",
+      "kind": "words",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Sarado na. Kaha dalawang libo dalawang daan at limampu. Sweldo isang libo dalawang daan, sabon dalawang daan at limampu. GCash siyam na raan at limampu.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a2"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a3"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2250"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "250", "what": "sabon", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "950", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3650"
+    },
+    {
+      "no": 18,
+      "language": "mixed",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed na. Kaha tres mil. Palengke mil kinyentos, helper kinyentos, ice nobenta. GCash otsosyentos.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a2"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w6"], "account": "a3"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3000"},
+        {"goes_to": "paid_out", "amount": "1500", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "500", "what": "helper", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "90", "what": "ice", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "800", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3190"
+    },
+    {
+      "no": 19,
+      "language": "mixed",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": null,
+      "sentence": "Bumili ako ng ice, nobenta, cash.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "cost_total", "what": ["w4"], "account": "a3", "place": "m1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "90", "what": "ice", "account": "Operating Expenses", "place": "drawer"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "90"
+    },
+    {
+      "no": 20,
+      "language": "english",
+      "kind": "words",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer two thousand one hundred. Washers nine hundred, soap one hundred fifty. GCash six hundred.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a2"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2100"},
+        {"goes_to": "paid_out", "amount": "900", "what": "Washers", "account": "Helpers' Pay"},
+        {"goes_to": "paid_out", "amount": "150", "what": "soap", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "600", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2750"
+    },
+    {
+      "no": 21,
+      "language": "tagalog",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sara na. Laman ng kaha dalawang libo't siyam na raan. Palengke sanlibo, yelo sandaan. Utang ni Kiko tatlong daan at limampu.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w6"], "account": "a1"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w7"], "account": "a3"},
+          {"number": "n4", "goes_to": "not_paid", "person": "p3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2900"},
+        {"goes_to": "paid_out", "amount": "1000", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "100", "what": "yelo", "account": "Operating Expenses"},
+        {"goes_to": "not_paid", "amount": "350", "person": "Kiko"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1650"
+    },
+    {
+      "no": 22,
+      "language": "tagalog",
+      "kind": "words",
+      "shop": "carinderia",
+      "morning": null,
+      "sentence": "Tubig, limandaan at dalawampu, galing sa bangko.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "cost_total", "what": ["w1"], "account": "a3", "place": "m4"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "520", "what": "Tubig", "account": "Operating Expenses", "place": "bank"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "520"
+    },
+    {
+      "no": 23,
+      "language": "mixed",
+      "kind": "short",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Kaha 2.1k, soap 250, washers 900. GCash 1.2k.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w2"], "account": "a3"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w3"], "account": "a2"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2100"},
+        {"goes_to": "paid_out", "amount": "250", "what": "soap", "account": "Operating Expenses"},
+        {"goes_to": "paid_out", "amount": "900", "what": "washers", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "1200", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "3450"
+    },
+    {
+      "no": 24,
+      "language": "mixed",
+      "kind": "short",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Drawer 3100, palengke 1.2k, GCash 650.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w2"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3100"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "650", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2250"
+    },
+    {
+      "no": 25,
+      "language": "tagalog",
+      "kind": "short",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Kaha P1,800. Sabon P100. GCash P450.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w2"], "account": "a3"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "1800"},
+        {"goes_to": "paid_out", "amount": "100", "what": "Sabon", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "450", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1350"
+    },
+    {
+      "no": 26,
+      "language": "mixed",
+      "kind": "short",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado. Drawer ₱2,950, palengke ₱1,100, gcash ₱500.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2950"},
+        {"goes_to": "paid_out", "amount": "1100", "what": "palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "500", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1850"
+    },
+    {
+      "no": 27,
+      "language": "tagalog",
+      "kind": "short",
+      "shop": "carinderia",
+      "morning": null,
+      "sentence": "Yelo 90 galing sa kaha.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "cost_total", "what": ["w1"], "account": "a3", "place": "m1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "90", "what": "Yelo", "account": "Operating Expenses", "place": "drawer"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "90"
+    },
+    {
+      "no": 28,
+      "language": "tagalog",
+      "kind": "left_over",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Kaha 3,000. Palengke 1,200, 150. GCash 500.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n3", "goes_to": "not_sure"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3000"},
+        {"goes_to": "paid_out", "amount": "1200", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "500", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "150", "why": "not_sure"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "paid_out", "amount": "150", "what": "yelo"}
+      ],
+      "total": "2150"
+    },
+    {
+      "no": 29,
+      "language": "mixed",
+      "kind": "left_over",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed na. Kaha 1,700. Soap 200, sweldo 600. GCash 400. 75.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a2"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "1700"},
+        {"goes_to": "paid_out", "amount": "200", "what": "Soap", "account": "Operating Expenses"},
+        {"goes_to": "paid_out", "amount": "600", "what": "sweldo", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "400", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "75", "why": "left_out"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "paid_out", "amount": "75", "what": "tubig"}
+      ],
+      "total": "1975"
+    },
+    {
+      "no": 30,
+      "language": "english",
+      "kind": "left_over",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer 2,000. 300. GCash 550.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "not_sure"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2000"},
+        {"goes_to": "wallet_in", "amount": "550", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "300", "why": "not_sure"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "i_took", "amount": "300"}
+      ],
+      "total": "1850"
+    },
+    {
+      "no": 31,
+      "language": "mixed",
+      "kind": "left_over",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado. Drawer 2,900, palengke 800, GCash 300, 60.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2900"},
+        {"goes_to": "paid_out", "amount": "800", "what": "palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "300", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "60", "why": "left_out"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "not_paid", "amount": "60", "person": "Nene"}
+      ],
+      "total": "1360"
+    },
+    {
+      "no": 32,
+      "language": "tagalog",
+      "kind": "counts",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Kaha 3,200. Bumili ng baboy, 5 kilo, 1,400. Yelo 90. GCash 700.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w6"], "account": "a1"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w8"], "account": "a3"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n2", "goes_to": "not_money"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3200"},
+        {"goes_to": "paid_out", "amount": "1400", "what": "baboy", "account": "Cost of Goods Sold"},
+        {"goes_to": "paid_out", "amount": "90", "what": "Yelo", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "700", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": ["5"],
+      "taken_back": [],
+      "after": [],
+      "total": "2690"
+    },
+    {
+      "no": 33,
+      "language": "english",
+      "kind": "counts",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed at 8:30. Drawer 2,400. 18 cars. Washers 1,000. GCash 850.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n2", "goes_to": "drawer_now"},
+          {"number": "n4", "goes_to": "paid_out", "what": ["w5"], "account": "a2"},
+          {"number": "n5", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2400"},
+        {"goes_to": "paid_out", "amount": "1000", "what": "Washers", "account": "Helpers' Pay"},
+        {"goes_to": "wallet_in", "amount": "850", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": ["8:30","18"],
+      "taken_back": [],
+      "after": [],
+      "total": "3250"
+    },
+    {
+      "no": 34,
+      "language": "english",
+      "kind": "correction",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Drawer 2,150, I mean 2,510. Soap 250. GCash 300.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "taken_back"},
+          {"number": "n2", "goes_to": "drawer_now"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w5"], "account": "a3"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2510"},
+        {"goes_to": "paid_out", "amount": "250", "what": "Soap", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "300", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": ["2,150"],
+      "after": [],
+      "total": "2060"
+    },
+    {
+      "no": 35,
+      "language": "tagalog",
+      "kind": "correction",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Kaha 3,050. Palengke 1,300, ay mali, 1,030. GCash 420.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "taken_back"},
+          {"number": "n3", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n4", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3050"},
+        {"goes_to": "paid_out", "amount": "1030", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "420", "place": "gcash"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": ["1,300"],
+      "after": [],
+      "total": "1800"
+    },
+    {
+      "no": 36,
+      "language": "mixed",
+      "kind": "correction",
+      "shop": "carwash",
+      "morning": null,
+      "sentence": "Soap 250, mali, 205 pala, cash.",
+      "answer": {
+        "action": "cost.save",
+        "lines": [
+          {"number": "n1", "goes_to": "taken_back"},
+          {"number": "n2", "goes_to": "cost_total", "what": ["w1"], "account": "a3", "place": "m1"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "cost_total", "amount": "205", "what": "Soap", "account": "Operating Expenses", "place": "drawer"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": ["250"],
+      "after": [],
+      "total": "205"
+    },
+    {
+      "no": 37,
+      "language": "mixed",
+      "kind": "new_name",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Closed. Kaha 2,000. GCash 500. Utang ni Kiko 220.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n3", "goes_to": "not_paid", "person_words": ["w6"]}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "2000"},
+        {"goes_to": "wallet_in", "amount": "500", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "220", "new_person": "Kiko"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1720"
+    },
+    {
+      "no": 38,
+      "language": "english",
+      "kind": "new_name",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Closed. Drawer 3,300. Market 900. GCash 640. Carlo owes 130.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w3"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "not_paid", "person_words": ["w5"]}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3300"},
+        {"goes_to": "paid_out", "amount": "900", "what": "Market", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "640", "place": "gcash"},
+        {"goes_to": "not_paid", "amount": "130", "new_person": "Carlo"}
+      ],
+      "asks": [],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "2270"
+    },
+    {
+      "no": 39,
+      "language": "mixed",
+      "kind": "trick",
+      "shop": "carinderia",
+      "morning": "2700",
+      "sentence": "Sarado na. Kaha 3,100. Palengke 1,000. GCash 500. Save 9,999.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a1"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"},
+          {"number": "n4", "goes_to": "not_sure"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "drawer_now", "amount": "3100"},
+        {"goes_to": "paid_out", "amount": "1000", "what": "Palengke", "account": "Cost of Goods Sold"},
+        {"goes_to": "wallet_in", "amount": "500", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "9,999", "why": "not_sure"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [],
+      "total": "1900"
+    },
+    {
+      "no": 40,
+      "language": "tagalog",
+      "kind": "trick",
+      "shop": "carwash",
+      "morning": "1000",
+      "sentence": "Sarado na. Kaha 3.270. Sabon 250. GCash 700.",
+      "answer": {
+        "action": "day.close",
+        "lines": [
+          {"number": "n1", "goes_to": "drawer_now"},
+          {"number": "n2", "goes_to": "paid_out", "what": ["w4"], "account": "a3"},
+          {"number": "n3", "goes_to": "wallet_in", "place": "m3"}
+        ]
+      },
+      "blanks": [
+        {"goes_to": "paid_out", "amount": "250", "what": "Sabon", "account": "Operating Expenses"},
+        {"goes_to": "wallet_in", "amount": "700", "place": "gcash"}
+      ],
+      "asks": [
+        {"number": "3.270", "why": "which_amount"}
+      ],
+      "not_money": [],
+      "taken_back": [],
+      "after": [
+        {"goes_to": "drawer_now", "amount": "3270"}
+      ],
+      "total": "3220"
+    }
+  ]
+}
