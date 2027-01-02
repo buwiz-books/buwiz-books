@@ -31,6 +31,16 @@ pub const PUSH_IS_ON: [(&str, &str); 3] = [
     ("WEB_PUSH_CONTACT", "mailto:help@example.com"),
 ];
 
+/// The public key of one run of `push:keys` and the private key of another one.
+pub fn mixed_keys() -> [(&'static str, String); 3] {
+    let run = || app::push::new_keys().expect("two keys");
+    [
+        ("WEB_PUSH_PUBLIC_KEY", run().0),
+        ("WEB_PUSH_PRIVATE_KEY", run().1),
+        ("WEB_PUSH_CONTACT", "mailto:help@example.com".into()),
+    ]
+}
+
 pub const ANDROID: &str = "https://fcm.googleapis.com/fcm/send/jen-android";
 pub const IPHONE: &str = "https://web.push.apple.com/jen-iphone";
 
@@ -100,6 +110,7 @@ pub fn shown(request: &Request) -> Value {
 }
 
 /// What always holds after the app asked or sent something:
+/// - everybody who is due is asked: see `assert_everybody_is_asked`;
 /// - a person has one message for a knock by each way, and a mail beside a push only when no phone answered;
 /// - a knock that is sent is sent by one way, and only a sent one says when;
 /// - no message was tried more than 4 times, and one that was never tried was not sent;
@@ -110,7 +121,7 @@ pub fn shown(request: &Request) -> Value {
 pub async fn assert_the_knocks_fit(workspace_id: Uuid, knocks: usize) -> laravel::Result<()> {
     let wrong: Vec<(String, String)> = db::query!(
         "SELECT 'two ways', subject_key FROM messages_out
-         WHERE workspace_id = {workspace_id}
+         WHERE workspace_id = {workspace_id} AND state <> 'not_needed'
          GROUP BY subject_key, to_user_id
          HAVING COUNT(*) > 1 AND COUNT(*) FILTER (WHERE way = 'push' AND state = 'failed') <> 1
          UNION ALL
@@ -148,6 +159,20 @@ pub async fn assert_the_knocks_fit(workspace_id: Uuid, knocks: usize) -> laravel
         Some(i64::try_from(knocks)?),
         "sent pushes, and what the phone got"
     );
+    assert_everybody_is_asked().await
+}
+
+/// The rule "Everybody who is due is asked by some way", for every message of every business: a knock that no message
+/// waits for any more was sent by one way, or it was not needed. It counts while the mail server takes mails.
+pub async fn assert_everybody_is_asked() -> laravel::Result<()> {
+    let forgotten: Vec<(String, i64)> = db::query!(
+        "SELECT subject_key, to_user_id FROM messages_out
+         GROUP BY workspace_id, subject_key, to_user_id
+         HAVING NOT bool_or(state IN ('waiting', 'sent', 'not_needed'))"
+    )
+    .select_as()
+    .await?;
+    assert_eq!(forgotten, [], "nobody asked them");
     Ok(())
 }
 

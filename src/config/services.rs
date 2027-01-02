@@ -1,6 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::config::Section;
@@ -130,20 +131,28 @@ pub struct WebPush {
 }
 
 /// What a knock is signed with.
-#[derive(Debug, Clone, Copy)]
 pub struct PushServer<'a> {
-    pub public_key: &'a [u8],
-    pub private_key: &'a [u8],
+    pub keys: EcdsaKeyPair,
     pub contact: &'a str,
 }
 
 impl WebPush {
-    /// Nothing while one of the three values is empty: then push is off.
+    /// Nothing while one of the three values is empty or the two keys do not belong together: then push is off.
+    ///
+    /// Decided: two keys of different pairs count as no keys, because no phone would take a knock that they sign. The
+    /// price is that only the log says why, and everybody is asked by mail.
     pub fn server(&self) -> Option<PushServer<'_>> {
+        let (public, private) = (self.public_key.as_ref()?, self.private_key.as_ref()?);
+        let contact = self.contact.as_ref()?;
+        let keys =
+            EcdsaKeyPair::from_private_key_and_public_key(&ECDSA_P256_SHA256_FIXED_SIGNING, &private.0, &public.0)
+                .inspect_err(|_| {
+                    tracing::warn!("WEB_PUSH_PUBLIC_KEY and WEB_PUSH_PRIVATE_KEY are no pair, so push is off");
+                })
+                .ok()?;
         Some(PushServer {
-            public_key: &self.public_key.as_ref()?.0,
-            private_key: &self.private_key.as_ref()?.0,
-            contact: &self.contact.as_ref()?.0,
+            keys,
+            contact: &contact.0,
         })
     }
 }

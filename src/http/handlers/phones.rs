@@ -28,6 +28,9 @@ pub struct StorePhone {
     pub auth: String,
     #[validate(required, max_length(100))]
     pub phone_name: String,
+    /// The address that the browser gave back for this one.
+    #[validate(max_length(2048))]
+    pub replaces: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +87,9 @@ pub(super) async fn knock_offer(user_id: i64, shops: Vec<Uuid>) -> laravel::Resu
 ///
 /// Decided: one phone belongs to the person who added it last, because the phone in the shop goes from hand to hand. The
 /// price is that the person before gets no knock there any more.
+///
+/// Decided: the address that the browser gave back leaves the list of whoever had it, because it never rings again. The
+/// price is none: who knows an address can take it over anyway.
 pub async fn store(
     Authenticated(user): Authenticated<User>,
     Valid(phone): Valid<StorePhone>,
@@ -96,6 +102,7 @@ pub async fn store(
         p256dh,
         auth,
         phone_name,
+        replaces,
     } = phone;
     let keys = PhoneKeys { p256dh, auth };
     if !push::is_push_address(&address) || !keys.are_usable() {
@@ -104,6 +111,9 @@ pub async fn store(
     let (id, user_id) = (str::uuid(), user.id as i64);
     let keys = crypt::encrypt_string(&serde_json::to_string(&keys)?)?;
     let id: Option<Uuid> = with_admin_context(async move || {
+        db::query!("DELETE FROM phones WHERE address = {replaces} AND address <> {address}")
+            .delete()
+            .await?;
         db::query!(
             "INSERT INTO phones (id, user_id, address, keys, phone_name)
              VALUES ({id}, {user_id}, {address}, {keys}, {phone_name})

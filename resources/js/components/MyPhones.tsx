@@ -25,7 +25,10 @@ export function MyPhones({ phones, pushKey }: { phones: MyPhone[]; pushKey: stri
     const [mark, setMark] = useState<string | null>(null);
     const [said, setSaid] = useState<Said | null>(null);
     useEffect(
-        () => void lookAtThisPhone().then((phone) => setMark(phone.kind === 'can' ? phone.mark : null)),
+        () =>
+            void lookAtThisPhone().then((phone) =>
+                setMark(phone.kind === 'can' ? (phone.address?.mark ?? null) : null),
+            ),
         [phones],
     );
 

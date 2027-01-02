@@ -318,13 +318,15 @@ struct Message {
 
 impl Message {
     /// Decided: one person gets one message for each knock, by the way that they have when the knock has its moment. The
-    /// price is that a phone which is added a minute later rings on the next day.
+    /// price is that a phone which is added a minute later rings on the next day. A message that was not needed asks again
+    /// when its knock is due again, as after an Undo.
     async fn leave(self, now: Timestamp) -> laravel::Result<()> {
         let (workspace_id, user_id, subject_key) = (self.workspace_id, self.user_id, &self.subject_key);
         let is_left: Option<bool> = db::query!(
             "SELECT EXISTS (
                  SELECT 1 FROM messages_out
                  WHERE workspace_id = {workspace_id} AND subject_key = {subject_key} AND to_user_id = {user_id}
+                   AND state <> 'not_needed'
              )"
         )
         .scalar()
@@ -345,21 +347,25 @@ impl Message {
             no_use_after,
         } = self;
         let (id, way) = (str::uuid(), way.as_str());
-        let written = db::query!(
+        let id: Option<Uuid> = db::query!(
             "INSERT INTO messages_out (
                  id, workspace_id, question_id, to_user_id, way, subject_key, next_try_at, no_use_after
              )
              VALUES ({id}, {workspace_id}, {question_id}, {user_id}, {way}, {subject_key}, {now}, {no_use_after})
-             ON CONFLICT (workspace_id, subject_key, to_user_id, way) DO NOTHING"
+             ON CONFLICT (workspace_id, subject_key, to_user_id, way) DO UPDATE
+             SET state = 'waiting', tries = 0, last_error = NULL, next_try_at = EXCLUDED.next_try_at,
+                 no_use_after = EXCLUDED.no_use_after, updated_at = now()
+             WHERE messages_out.state = 'not_needed'
+             RETURNING id"
         )
-        .insert()
+        .scalar()
         .await?;
-        if written.rows_affected() > 0 {
+        if let Some(message_id) = id {
             // It starts when this transaction is saved.
             SendMessageJob {
                 workspace_id,
                 user_id,
-                message_id: id,
+                message_id,
             }
             .dispatch()
             .await?;

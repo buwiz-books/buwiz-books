@@ -91,7 +91,7 @@ struct Taken {
 /// What became of a message after one try.
 enum Outcome {
     Sent,
-    /// No phone of the person exists any more, so a mail goes.
+    /// No phone of the person is left.
     NoPhone,
     /// Nobody knows whether it arrived.
     NoAnswer(String),
@@ -103,12 +103,15 @@ impl SendMessageJob {
     /// Decided: a try is counted before it is sent, in a transaction of its own, because nothing may wait for another
     /// server while rows are locked. The price: when the server stops between the sending and the word `sent`, the same
     /// knock goes out again, and the phone shows both as one.
+    ///
+    /// Decided: a push that failed for good leaves a mail, whatever the reason was, so that everybody who is due is asked.
+    /// The price is that a phone which rang without an answer of its service and a mail can ask the same.
     pub async fn handle(self) -> laravel::Result<()> {
         let Some(taken) = self.take().await? else {
             return Ok(());
         };
         let (outcome, heard) = match Way::find(&taken.claimed.way)? {
-            Way::Push => self.knock(&taken).await?,
+            Way::Push => Self::knock(&taken).await?,
             Way::Mail => (Self::mail(&taken).await?, Vec::new()),
         };
         self.write(taken, outcome, heard).await
@@ -160,6 +163,9 @@ impl SendMessageJob {
             )
             .update()
             .await?;
+            if ends_as == Some("failed") {
+                self.ask_by_mail(&claimed, now).await?;
+            }
             let (Some(shop_name), None) = (needed, ends_as) else {
                 return Ok(None);
             };
@@ -186,7 +192,7 @@ impl SendMessageJob {
     }
 
     /// Knocks on all phones of the person at once.
-    async fn knock(&self, taken: &Taken) -> laravel::Result<(Outcome, Vec<(Phone, Heard)>)> {
+    async fn knock(taken: &Taken) -> laravel::Result<(Outcome, Vec<(Phone, Heard)>)> {
         let Taken {
             claimed,
             shop_name,
@@ -204,7 +210,7 @@ impl SendMessageJob {
         });
         let seconds = claimed.no_use_after.as_second() - laravel::now().timestamp().as_second();
         let heard: Vec<(Phone, Heard)> = task::map(phones.clone(), phones.len(), async |phone| {
-            let heard = knock_on(&phone, &shown, &claimed.subject_key, seconds).await?;
+            let heard = knock_on(&phone, &shown, &claimed.subject_key, seconds).await;
             Ok::<_, laravel::Error>((phone, heard))
         })
         .await?;
@@ -221,11 +227,16 @@ impl SendMessageJob {
     }
 
     async fn mail(taken: &Taken) -> laravel::Result<Outcome> {
-        let Taken { claimed, shop_name, .. } = taken;
+        let Taken {
+            claimed,
+            shop_name,
+            phones,
+        } = taken;
         let mail = KnockMailable {
             shop_name: shop_name.clone(),
             knock: Knock::of(&claimed.subject_key)?,
             url: format!("{}{}", laravel::config().app.url.trim_end_matches('/'), claimed.path()),
+            can_add_phone: push::is_on() && phones.is_empty(),
         };
         let sending = mail::to(&claimed.email).locale(claimed.language()).send(mail);
         Ok(match task::timeout(LONGEST_SECONDS.seconds(), sending).await {
@@ -261,24 +272,32 @@ impl SendMessageJob {
             )
             .update()
             .await?;
-            match outcome {
-                // A person who was removed meanwhile gets no mail.
-                Outcome::NoPhone if written > 0 => {
-                    Message {
-                        workspace_id,
-                        question_id: claimed.question_id,
-                        user_id,
-                        way: Way::Mail,
-                        subject_key: claimed.subject_key,
-                        no_use_after: claimed.no_use_after,
-                    }
-                    .write(now)
-                    .await
-                }
-                Outcome::NoPhone | Outcome::Sent | Outcome::NoAnswer(_) => Ok(()),
+            // A person who was removed meanwhile gets no mail.
+            if state == "failed" && written > 0 {
+                self.ask_by_mail(&claimed, now).await?;
             }
+            Ok(())
         })
         .await
+    }
+
+    /// The other way for a message that failed for good. After a mail there is none.
+    async fn ask_by_mail(&self, failed: &Claimed, now: Timestamp) -> laravel::Result<()> {
+        match Way::find(&failed.way)? {
+            Way::Push => {
+                Message {
+                    workspace_id: self.workspace_id,
+                    question_id: failed.question_id,
+                    user_id: self.user_id,
+                    way: Way::Mail,
+                    subject_key: failed.subject_key.clone(),
+                    no_use_after: failed.no_use_after,
+                }
+                .write(now)
+                .await
+            }
+            Way::Mail => Ok(()),
+        }
     }
 }
 
@@ -301,8 +320,13 @@ fn wait_after(tries: i16) -> i64 {
     WAITS[at]
 }
 
-async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> laravel::Result<Heard> {
-    let keys: PhoneKeys = serde_json::from_str(&laravel::crypt::decrypt_string(&phone.keys)?)?;
+/// What one phone answers. A phone whose stored keys can not be read must be added again, so it counts as gone.
+async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> Heard {
+    let keys = laravel::crypt::decrypt_string(&phone.keys).ok();
+    let Some(keys) = keys.and_then(|keys| serde_json::from_str::<PhoneKeys>(&keys).ok()) else {
+        tracing::warn!(phone_id = %phone.id, "the stored keys of a phone cannot be read, check APP_KEY");
+        return Heard::Gone;
+    };
     let sending = push::send(Knocking {
         address: &phone.address,
         keys: &keys,
@@ -312,7 +336,7 @@ async fn knock_on(phone: &Phone, shown: &Value, tag: &str, seconds: i64) -> lara
     });
     match task::timeout(LONGEST_SECONDS.seconds(), sending).await {
         Ok(heard) => heard,
-        Err(_) => Ok(Heard::Nothing("The push service did not answer".into())),
+        Err(_) => Heard::Nothing("The push service did not answer".into()),
     }
 }
 
@@ -356,7 +380,7 @@ pub(crate) async fn try_phone(user_id: i64, phone_id: Uuid) -> laravel::Result<O
         "url": "/account#phones",
         "tag": tag,
     });
-    let heard = knock_on(&phone, &shown, &tag, 60).await?;
+    let heard = knock_on(&phone, &shown, &tag, 60).await;
     let now = laravel::now().timestamp();
     with_admin_context(async || remember(&phone, &heard, now).await).await?;
     Ok(Some(heard))

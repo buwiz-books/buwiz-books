@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { VisitOptions } from '@inertiajs/core';
 import { mount } from '@/components/reconciliations/testMount';
+import type { PhoneAddress } from '@/lib/knock';
 import { storageOf } from '@/lib/testStorage';
 import TodayShow from '@/pages/Today/Show';
 import type { Blanks, Receipt } from '@/types/act';
@@ -11,6 +12,8 @@ const page = vi.hoisted(() => ({
     url: '',
     /** How often the person wanted knocks on this phone. */
     knocks: 0,
+    /** The address that the phone holds. */
+    address: null as PhoneAddress | null,
     visit: (() => {}) as (url: string, options: VisitOptions) => void,
 }));
 
@@ -30,9 +33,10 @@ vi.mock('@inertiajs/react', () => ({
         },
     }),
 }));
-vi.mock('@/lib/knock', () => ({
-    lookAtThisPhone: () => Promise.resolve({ kind: 'can', mark: null }),
-    addThisPhone: () => Promise.resolve({ kind: page.knocks++ % 3 === 0 ? 'failed' : 'added', mark: 'this phone' }),
+vi.mock('@/lib/knock', async (original) => ({
+    ...(await original<object>()),
+    lookAtThisPhone: () => Promise.resolve({ kind: 'can', address: page.address }),
+    addThisPhone: () => Promise.resolve({ kind: page.knocks++ % 3 === 0 ? 'failed' : 'added' }),
 }));
 vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { children: unknown }) => children }));
 
@@ -300,7 +304,14 @@ const textsIn = (value: unknown): string[] =>
           : [];
 
 const KNOCK = 'Knock on this phone at closing time.';
-const OFFER = { key: 'key', shops: ['shop-1'], marks: [] };
+const OFFER = { key: 'key', shops: ['shop-1'], marks: ['listed'] };
+/** What a phone can hold, and whether it still has to be added. */
+const ADDRESSES: [PhoneAddress | null, boolean][] = [
+    [null, true],
+    [{ mark: 'not listed', key: 'key' }, true],
+    [{ mark: 'listed', key: 'an earlier key' }, true],
+    [{ mark: 'listed', key: 'key' }, false],
+];
 
 /** One person with one phone, two tabs, and everything that can happen around them. */
 class Walk {
@@ -311,6 +322,8 @@ class Walk {
     private readonly changing: ReturnType<typeof randomOf>;
     /** Whether the person presses "Knock on this phone". It has numbers of its own too. */
     private readonly knocking: ReturnType<typeof randomOf>;
+    /** Whether this phone still has to be added. */
+    private readonly isPhoneMissing: boolean;
     /** The evening by the newest answer of the page. */
     private evenings: Evening | null = null;
     private tabs = [new Map<string, string>(), new Map<string, string>()];
@@ -377,6 +390,7 @@ class Walk {
         this.random = randomOf(seed);
         this.changing = randomOf(-seed);
         this.knocking = randomOf(seed + 0.5e9);
+        [page.address, this.isPhoneMissing] = this.knocking.pick(ADDRESSES);
         const [shop, restsOn] = this.random.pick<[OfferedShop, number | null]>([
             [CARINDERIA, null],
             [CARINDERIA, null],
@@ -1122,11 +1136,11 @@ class Walk {
         if (this.focused.length > 0 && !isPress && !this.isFocusOwed) fail(`I6: the focus went to ${this.focused[0]}`);
 
         if (this.costAt > this.pageAskedAt) fail('I3: the page did not ask for the day after a cost');
-        // The knock is offered beside a saved evening, and its answer stays there.
+        // The knock is offered beside a saved evening to a phone that is not listed, and its answer stays there.
         const isOffered = [KNOCK, 'This phone knocks at closing time.'].some((words) =>
             this.mounted.text().includes(words),
         );
-        if (isOffered !== (this.evenings?.state === 'saved'))
+        if (isOffered !== (this.evenings?.state === 'saved' && this.isPhoneMissing))
             fail(`I14: the knock is ${isOffered ? '' : 'not '}there, and the page says ${this.evenings?.state}`);
         if (this.typing) {
             const { id, value } = this.typing;

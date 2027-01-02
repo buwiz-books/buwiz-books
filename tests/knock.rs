@@ -14,7 +14,10 @@ use laravel::str::Uuid;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::civil::{Date, Time};
-use phone::{ANDROID, IPHONE, PUSH_IS_ON, add_phone, assert_the_knocks_fit, phone, shown, taken};
+use phone::{
+    ANDROID, IPHONE, PUSH_IS_ON, add_phone, assert_everybody_is_asked, assert_the_knocks_fit, mixed_keys, phone, shown,
+    taken,
+};
 use serde_json::Value;
 use shop::{Business, with};
 
@@ -39,6 +42,11 @@ fn without_push() -> Application {
     app::testing::configure()
         .with_envs(PUSH_IS_ON.map(|(name, _)| (name, "")))
         .create()
+}
+
+/// The public key of one run of `push:keys` and the private key of another one.
+fn with_mixed_keys() -> Application {
+    app::testing::configure().with_envs(mixed_keys()).create()
 }
 
 fn at(moment: &str) -> Timestamp {
@@ -544,14 +552,22 @@ async fn a_worker_that_stopped_leaves_its_message(app: Application) -> laravel::
     minute_of(&jen, "2027-01-18T12:31:00Z", &http).await?;
     http.assert_sent_count(1);
 
-    // The last try was taken, and nobody knows its end.
+    // The last try was taken, and nobody knows its end. A mail asks.
+    let mails = mail::fake();
     db::query!("UPDATE messages_out SET state = 'waiting', sent_at = NULL, tries = 4 WHERE id = {id}")
         .update()
         .await?;
     minute(&app, "2027-01-18T13:10:00Z").await?;
     http.assert_sent_count(1);
-    assert_eq!(messages(&jen).await?, [message("2027-01-18:evening", "push", "failed")]);
-    Ok(())
+    mails.assert_sent_times::<KnockMailable>(1);
+    assert_eq!(
+        messages(&jen).await?,
+        [
+            message("2027-01-18:evening", "push", "failed"),
+            message("2027-01-18:evening", "mail", "sent"),
+        ]
+    );
+    assert_everybody_is_asked().await
 }
 
 #[laravel::test(app = with_push)]
@@ -655,6 +671,7 @@ async fn the_phone_does_not_answer(app: Application) -> laravel::Result<()> {
             tried.push(minute);
         }
     }
+    mails.assert_sent_times::<KnockMailable>(1);
     minute_of(&jen, "2027-01-19T13:06:00Z", &http).await?;
     minute_of(&jen, "2027-01-19T13:07:00Z", &http).await?;
     // 12:30, then after 1, 5 and 30 minutes.
@@ -662,13 +679,17 @@ async fn the_phone_does_not_answer(app: Application) -> laravel::Result<()> {
     http.assert_sent_count(4);
     minute_of(&jen, "2027-01-19T14:00:00Z", &http).await?;
     http.assert_sent_count(4);
-    mails.assert_sent_times::<KnockMailable>(1);
-    let expected = [gone, vec![message("2027-01-19:evening", "push", "failed")]].concat();
+    mails.assert_sent_times::<KnockMailable>(2);
+    let silent = vec![
+        message("2027-01-19:evening", "push", "failed"),
+        message("2027-01-19:evening", "mail", "sent"),
+    ];
+    let expected = [gone, silent].concat();
     assert_eq!(messages(&jen).await?, expected);
     Ok(())
 }
 
-/// The table "What the phones answer": one phone that rings is enough, and a mail goes only when none exists any more.
+/// The table "What a phone answers": one phone that rings is enough, and a mail goes at once when none is left.
 #[laravel::test(app = with_push)]
 async fn two_phones_of_one_person(app: Application) -> laravel::Result<()> {
     let (jen, _) = with_phone(&app).await?;
@@ -680,7 +701,11 @@ async fn two_phones_of_one_person(app: Application) -> laravel::Result<()> {
         (201, 410, "sent", 1, false),
         (201, 503, "sent", 2, false),
         (404, 410, "failed", 0, true),
+        (401, 403, "failed", 0, true),
+        (403, 201, "sent", 1, false),
         (410, 503, "waiting", 1, false),
+        (403, 503, "waiting", 1, false),
+        (400, 429, "waiting", 2, false),
         (503, 503, "waiting", 2, false),
     ] {
         db::query!("DELETE FROM messages_out WHERE workspace_id = {id}")
@@ -703,7 +728,159 @@ async fn two_phones_of_one_person(app: Application) -> laravel::Result<()> {
         assert_eq!(phones, Some(left), "{android} {iphone}");
         mailed += usize::from(mail);
         mails.assert_sent_times::<KnockMailable>(mailed);
+        assert_everybody_is_asked().await?;
     }
+    Ok(())
+}
+
+/// What is stored of the first phone is of no use, so it is gone, and the second one rings once.
+#[laravel::test(app = with_push)]
+async fn one_phone_never_stops_another(app: Application) -> laravel::Result<()> {
+    let (jen, _) = with_phone(&app).await?;
+    let mails = mail::fake();
+    let unreadable = [
+        (
+            "locked with an older app key",
+            ANDROID,
+            "locked with an older app key".to_string(),
+        ),
+        ("no keys", ANDROID, laravel::crypt::encrypt_string("{}")?),
+        (
+            "keys of no phone",
+            ANDROID,
+            laravel::crypt::encrypt_string(r#"{"p256dh":"AAAA","auth":"AAAA"}"#)?,
+        ),
+        ("an address of nobody", "https://example.com/push", String::new()),
+    ];
+    for (name, address, keys) in unreadable {
+        for (phones, rings, mailed) in [(vec![ANDROID, IPHONE], 1, 0), (vec![ANDROID], 0, 1)] {
+            db::query!("DELETE FROM messages_out").delete().await?;
+            db::query!("DELETE FROM phones").delete().await?;
+            for phone_address in phones {
+                add_phone(&app, &jen.owner, phone(phone_address))
+                    .await
+                    .assert_status(201);
+            }
+            db::query!(
+                "UPDATE phones SET address = {address}, keys = COALESCE(NULLIF({keys}, ''), keys) WHERE address = {ANDROID}"
+            )
+            .update()
+            .await?;
+            let before = mails.sent::<KnockMailable>().len();
+            let http = client::fake()
+                .with("web.push.apple.com/*", 201)
+                .prevent_stray_requests();
+            for moment in [CLOSING_TIME, "2027-01-18T12:31:00Z", "2027-01-18T12:36:00Z"] {
+                minute_of(&jen, moment, &http).await?;
+            }
+            http.assert_sent_count(rings);
+            assert_eq!(mails.sent::<KnockMailable>().len() - before, mailed, "{name}");
+            let listed: Vec<String> = db::query!("SELECT address FROM phones WHERE gone_at IS NULL")
+                .select_as::<(String,)>()
+                .await?
+                .into_iter()
+                .map(|(address,)| address)
+                .collect();
+            assert_eq!(listed, vec![IPHONE; rings], "{name}");
+        }
+    }
+    Ok(())
+}
+
+/// The phones were added with other keys than the server has now.
+#[laravel::test(app = with_push)]
+async fn the_server_has_new_keys(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = with_phone(&app).await?;
+    let mails = mail::fake();
+    let http = client::fake().with(PHONES, 403).prevent_stray_requests();
+    minute_of(&jen, CLOSING_TIME, &http).await?;
+    minute_of(&jen, "2027-01-18T12:31:00Z", &http).await?;
+    http.assert_sent_count(1);
+    mails.assert_sent_times::<KnockMailable>(1);
+    assert_eq!(
+        offer(&app, &jen.owner).await,
+        json!({ "key": phone::SERVER_PUBLIC, "shops": [shop_id], "marks": [] })
+    );
+    Ok(())
+}
+
+#[laravel::test(app = with_mixed_keys)]
+async fn two_keys_that_are_no_pair_turn_push_off(app: Application) -> laravel::Result<()> {
+    let (jen, _) = carinderia(&app).await?;
+    app.travel_to(at("2027-01-18T04:00:00Z"));
+    add_phone(&app, &jen.owner, phone(ANDROID)).await.assert_status(422);
+    assert!(!app::push::is_on());
+    assert_eq!(offer(&app, &jen.owner).await, Value::Null);
+    let (mails, http) = (mail::fake(), client::fake());
+    minute_of(&jen, CLOSING_TIME, &http).await?;
+    http.assert_nothing_sent();
+    mails.assert_sent_times::<KnockMailable>(1);
+    mails.assert_sent_where::<KnockMailable>(|sent| !advises_a_phone(sent.text()));
+    Ok(())
+}
+
+/// A knock that was not needed for a while asks as soon as it is due again, by the way that the person has then.
+#[laravel::test(app = with_push)]
+async fn needed_again(app: Application) -> laravel::Result<()> {
+    let (jen, shop_id) = with_phone(&app).await?;
+    let http = client::fake().with(PHONES, 201).prevent_stray_requests();
+    app.travel_to(at(CLOSING_TIME));
+    let job = waiting_message(&jen).await?;
+    let receipt = save_monday(&jen, shop_id).await?;
+    app.job(job).await.assert_succeeded();
+    jen.done("undo", &receipt, json!({ "receipt": receipt }), json!({}))
+        .await?;
+    http.assert_nothing_sent();
+    for moment in ["2027-01-18T12:40:00Z", "2027-01-18T12:41:00Z"] {
+        minute_of(&jen, moment, &http).await?;
+    }
+    http.assert_sent_count(1);
+    assert_eq!(messages(&jen).await?, [message("2027-01-18:evening", "push", "sent")]);
+
+    // On the next evening the phone is gone by the time of the Undo.
+    let mails = mail::fake();
+    app.travel_to(at("2027-01-19T12:30:00Z"));
+    let job = waiting_message(&jen).await?;
+    name_closer(shop_id, None).await?;
+    app.job(job).await.assert_succeeded();
+    name_closer(shop_id, Some(jen.owner.id as i64)).await?;
+    db::query!("DELETE FROM phones").delete().await?;
+    minute_of(&jen, "2027-01-19T12:31:00Z", &http).await?;
+    mails.assert_sent_times::<KnockMailable>(1);
+    assert_eq!(
+        messages(&jen).await?[1..],
+        [
+            message("2027-01-19:evening", "push", "not_needed"),
+            message("2027-01-19:evening", "mail", "sent"),
+        ]
+    );
+    Ok(())
+}
+
+fn advises_a_phone(text: Option<&str>) -> bool {
+    text.expect("a text").contains("Add your phone in your account")
+}
+
+/// The table "What the mail advises".
+#[laravel::test(app = with_push)]
+async fn a_mail_advises_only_what_the_app_offers(app: Application) -> laravel::Result<()> {
+    let (jen, _) = carinderia(&app).await?;
+    let silent = client::fake().with(PHONES, 503).prevent_stray_requests();
+    let mails = mail::fake();
+    minute_of(&jen, CLOSING_TIME, &silent).await?;
+    // The phone is on the list now, and it does not answer.
+    add_phone(&app, &jen.owner, phone(ANDROID)).await.assert_status(201);
+    for moment in ["12:30", "12:31", "12:36", "13:06"] {
+        minute_of(&jen, &format!("2027-01-19T{moment}:00Z"), &silent).await?;
+    }
+    let advice: Vec<bool> = mails
+        .sent::<KnockMailable>()
+        .iter()
+        .map(|mail| advises_a_phone(mail.text()))
+        .collect();
+    assert_eq!(advice, [true, false]);
+    mails.assert_sent_where::<KnockMailable>(|sent| advises_a_phone(sent.text()));
+    mails.assert_sent_where::<KnockMailable>(|sent| !advises_a_phone(sent.text()));
     Ok(())
 }
 
@@ -726,7 +903,8 @@ async fn without_a_phone_a_mail_asks(app: Application) -> laravel::Result<()> {
         "The Carinderia: Kahapon: sarado, o ita-type natin ang total?",
     ] {
         mails.assert_sent_where::<KnockMailable>(|sent| {
-            sent.subject() == subject && sent.text().is_some_and(|text| text.contains(&path))
+            // Push is off, so there is no word about a phone: the text ends with the page.
+            sent.subject() == subject && sent.text().is_some_and(|text| text.ends_with(&path))
         });
     }
     Ok(())
@@ -850,20 +1028,22 @@ async fn a_practice_business_is_quiet(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
+async fn offer(app: &Application, person: &User) -> Value {
+    let page = app
+        .get("/w/carinderia/today")
+        .acting_as(person)
+        .header("X-Inertia", "true")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .await;
+    page.json()["props"]["knock"].clone()
+}
+
 /// The page Today offers the knock only to the person whom a shop asks, and knows their phones by a mark.
 #[laravel::test(app = with_push)]
 async fn the_page_offers_the_knock_to_who_closes(app: Application) -> laravel::Result<()> {
     let (jen, shop_id) = carinderia(&app).await?;
     let keeper = jen.member("admin").await?;
-    let offer = async |person: &User| {
-        let page = app
-            .get("/w/carinderia/today")
-            .acting_as(person)
-            .header("X-Inertia", "true")
-            .header("X-Requested-With", "XMLHttpRequest")
-            .await;
-        page.json()["props"]["knock"].clone()
-    };
+    let offer = async |person: &User| offer(&app, person).await;
     assert_eq!(
         offer(&jen.owner).await,
         json!({ "key": phone::SERVER_PUBLIC, "shops": [shop_id], "marks": [] })

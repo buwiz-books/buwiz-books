@@ -221,7 +221,7 @@ These switches are optional. Leave them out for step 1 of the [plan](docs/plans/
 | `BOOKS_ASSISTANT_PLANNING` | `false` stops the AI from working out typed questions in the chat | On, but the chat is closed |
 | `BOOKS_ASSISTANT_DRAFT_WRITES` | `true` lets the chat save drafts and matches after an approval | Off |
 | `BOOKS_ACTIVITY_PILOT` | `true` tries unreleased chat activities. It only works on a local machine | Off |
-| `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_CONTACT` | The app knocks on the phone of the person who closes a shop, at closing time and once more at 8 in the morning. See [how to make the keys](#knocks-on-phones). Push is off until all three are set | Off: the person who closes gets a mail |
+| `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY`, `WEB_PUSH_CONTACT` | The app knocks on the phone of the person who closes a shop, at closing time and once more at 8 in the morning. See [how to make the keys](#knocks-on-phones). Push is off until all three are set and the two keys belong together | Off: the person who closes gets a mail |
 | `BOOKS_QUICKBOOKS_MIGRATION` | `true` offers the move from QuickBooks | Hidden, until the move is finished |
 
 A workspace can also turn off each AI job for itself in the AI settings. The AI only calls models with both token prices, so add the prices from the provider's price page there. The limits count with the prices that admins type: a model whose two prices are 0 counts as free for every money limit.
@@ -251,7 +251,7 @@ Make the two keys once for each server, and put both lines where the server read
 
 The command shows the keys and saves them nowhere. Keep the private key like a password. Set `WEB_PUSH_CONTACT` to an address where the makers of phones can reach you, such as `mailto:help@example.com`. The server does not start with a key that is not whole.
 
-Keep the same keys for good: a phone takes knocks only from the key it was added with. After a change every person adds their phone again in their account.
+Keep the same keys for good: a phone takes knocks only from the key it was added with. After a change the phones leave the list at their next knock, a mail asks instead, and every person adds their phone again. Two keys of different runs of `push:keys` turn push off, and the log says so.
 
 #### When a statement read stops at a limit
 

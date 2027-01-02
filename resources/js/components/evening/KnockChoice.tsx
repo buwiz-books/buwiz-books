@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { usePage } from '@inertiajs/react';
 import { QUIET_BUTTON } from '@/components/act/QuestionCard';
-import { addThisPhone, lookAtThisPhone, type Added, type ThisPhone } from '@/lib/knock';
+import { addThisPhone, isListed, lookAtThisPhone, type Added, type ThisPhone } from '@/lib/knock';
 import { useTexts } from '@/lib/texts';
 import type { SharedProps } from '@/types/books';
 
@@ -24,6 +24,9 @@ interface KnockButtonProps {
  *
  * Decided: it is there until this phone is on the list of the person, and nothing remembers a "no", because one line does
  * not stand in the way. The price is that it comes back with each saved day.
+ *
+ * Decided: an address for an earlier key of the server counts as not listed, because it does not ring any more. The price
+ * is that the person presses once more after the server got new keys.
  */
 export function KnockChoice({ offer, shop, isSaved }: { offer?: KnockOffer | null; shop?: string; isSaved: boolean }) {
     if (!offer || !isSaved || !shop || !offer.shops.includes(shop)) return null;
@@ -47,7 +50,7 @@ export function KnockButton({ pushKey, marks, onAdded }: KnockButtonProps) {
         if (busy) return;
         setBusy(true);
         setAdded(null);
-        void addThisPhone(pushKey, userId).then((answer) => {
+        void addThisPhone(pushKey, marks, userId).then((answer) => {
             setBusy(false);
             setAdded(answer);
             if (answer.kind === 'added') onAdded?.();
@@ -62,7 +65,7 @@ export function KnockButton({ pushKey, marks, onAdded }: KnockButtonProps) {
                 {t('This phone knocks at closing time.')}
             </p>
         );
-    if (phone.mark && marks.includes(phone.mark)) return null;
+    if (isListed(phone.address, pushKey, marks)) return null;
     return (
         <>
             <button type="button" onClick={add} aria-disabled={busy} className={QUIET_BUTTON}>

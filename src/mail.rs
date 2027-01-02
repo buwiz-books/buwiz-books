@@ -128,21 +128,27 @@ impl Mailable for WorkspaceInvitationMailable {
     }
 }
 
-/// Asks a person who has no phone that answers how the day of their shop was.
+/// Asks a person whom no phone asked how the day of their shop was.
 #[derive(Debug, Clone)]
 pub struct KnockMailable {
     pub shop_name: String,
     pub knock: Knock,
     pub url: String,
+    /// Push is on, and no phone of the person is on the list. Only then does the page My account help them.
+    pub can_add_phone: bool,
 }
 
 impl Mailable for KnockMailable {
     fn build(&self) -> laravel::Result<Message> {
         let words = self.knock.words();
-        let help = lang::get!("Add your phone in your account, and it knocks instead.");
+        let mut text = format!("{words}\n\n{}", self.url);
+        if self.can_add_phone {
+            let help = lang::get!("Add your phone in your account, and it knocks instead.");
+            text = format!("{text}\n\n{help}");
+        }
         Ok(Message::new()
             .subject(format!("{}: {words}", self.shop_name))
-            .text(format!("{words}\n\n{}\n\n{help}", self.url))
+            .text(text)
             .tag("category", "knock"))
     }
 }

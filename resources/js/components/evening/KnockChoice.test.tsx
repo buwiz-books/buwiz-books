@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount } from '@/components/reconciliations/testMount';
 import { MyPhones, type MyPhone } from '@/components/MyPhones';
-import { markOf } from '@/lib/knock';
+import { isListed, markOf } from '@/lib/knock';
 import { KnockChoice } from './KnockChoice';
 
 const page = vi.hoisted(() => ({ locale: 'en', reloads: 0 }));
@@ -16,7 +16,9 @@ vi.mock('@inertiajs/react', () => ({
 }));
 
 const ADDRESS = 'https://fcm.googleapis.com/fcm/send/jen-android';
-const OFFER = { key: 'AQID', shops: ['shop-1'], marks: [] as string[] };
+/** The key of the server, and an earlier one. */
+const [KEY, EARLIER_KEY] = ['AQID', '-_8'];
+const OFFER = { key: KEY, shops: ['shop-1'], marks: [] as string[] };
 const KNOCK = 'Knock on this phone at closing time.';
 
 /** A phone with a browser that gets knocks, and the server behind it. */
@@ -24,8 +26,11 @@ const phone = {
     userAgent: 'Android',
     permission: 'granted',
     address: null as string | null,
-    /** The address is for an earlier key of the server. */
-    isOfAnotherKey: false,
+    /** The key of the server that the address was made for. */
+    key: KEY,
+    /** How many addresses its service gave. */
+    given: 0,
+    givesBack: true,
     status: 201,
     rang: true,
     isTouched: true,
@@ -35,11 +40,11 @@ const phone = {
 const subscription = () =>
     phone.address && {
         endpoint: phone.address,
+        options: { applicationServerKey: Uint8Array.from(phone.key === KEY ? [1, 2, 3] : [251, 255]).buffer },
         toJSON: () => ({ endpoint: phone.address, keys: { p256dh: 'key-1', auth: 'secret-1' } }),
         unsubscribe: () => {
-            phone.address = null;
-            phone.isOfAnotherKey = false;
-            return Promise.resolve(true);
+            if (phone.givesBack) phone.address = null;
+            return Promise.resolve(phone.givesBack);
         },
     };
 
@@ -49,8 +54,11 @@ function start(features: { push: boolean } = { push: true }) {
         subscribe: (options: { userVisibleOnly: boolean; applicationServerKey: Uint8Array }) => {
             expect(options.userVisibleOnly).toBe(true);
             expect([...options.applicationServerKey]).toEqual([1, 2, 3]);
-            if (phone.isOfAnotherKey) return Promise.reject(new DOMException('Another key', 'InvalidStateError'));
-            phone.address = ADDRESS;
+            if (phone.address && phone.key !== KEY)
+                return Promise.reject(new DOMException('Another key', 'InvalidStateError'));
+            // A browser that holds an address gives the same one again, also when it is dead.
+            phone.address ??= `${ADDRESS}-${++phone.given}`;
+            phone.key = KEY;
             return Promise.resolve(subscription());
         },
     };
@@ -91,7 +99,9 @@ beforeEach(() => {
         userAgent: 'Android',
         permission: 'granted',
         address: null,
-        isOfAnotherKey: false,
+        key: KEY,
+        given: 0,
+        givesBack: true,
         status: 201,
         rang: true,
         isTouched: true,
@@ -120,6 +130,18 @@ it('is not there on a phone that is on my list, and is there when it is on the l
     expect((await choice()).text()).toBe(KNOCK);
 });
 
+it('is there again when the server has another key than the address', async () => {
+    Object.assign(phone, { address: ADDRESS, key: EARLIER_KEY });
+    const marks = [await markOf(ADDRESS)];
+    expect((await choice({ offer: { ...OFFER, marks } })).text()).toBe(KNOCK);
+    const phones = [{ id: 'phone-1', name: 'Android', mark: marks[0] }];
+    expect((await list(phones)).text()).toBe(`AndroidThis phoneTry it nowRemove${KNOCK}`);
+    // The browser gives the key as bytes.
+    expect(isListed({ mark: 'a', key: KEY }, KEY, ['a'])).toBe(true);
+    expect(isListed({ mark: 'a', key: null }, KEY, ['a'])).toBe(false);
+    expect(isListed(null, KEY, ['a'])).toBe(false);
+});
+
 it('is not there on a computer', async () => {
     phone.isTouched = false;
     expect((await choice()).text()).toBe('');
@@ -141,12 +163,14 @@ it('makes the mark that the server makes', async () => {
 
 /** The table "What a press leads to". */
 it.each([
-    ['added', {}, 'This phone knocks at closing time.', 1],
+    ['no address', {}, 'This phone knocks at closing time.', 1],
+    ['an address that is on no list of mine', { address: ADDRESS }, 'This phone knocks at closing time.', 1],
+    ['an address of an earlier key', { address: ADDRESS, key: EARLIER_KEY }, 'This phone knocks at closing time.', 1],
     [
-        'an address of an earlier key',
-        { address: ADDRESS, isOfAnotherKey: true },
-        'This phone knocks at closing time.',
-        1,
+        'an old address that the browser keeps',
+        { address: ADDRESS, givesBack: false },
+        `${KNOCK}This phone was not added. Try again.`,
+        0,
     ],
     [
         'the person says no',
@@ -157,6 +181,7 @@ it.each([
     ['the server refuses', { status: 422 }, `${KNOCK}This phone was not added. Try again.`, 1],
 ])('a press: %s', async (_name, state, words, requests) => {
     Object.assign(phone, state);
+    const old = phone.address;
     const mounted = await choice();
     mounted.click(KNOCK);
     mounted.click('One moment…');
@@ -167,8 +192,30 @@ it.each([
         expect(phone.sent[0]).toEqual({
             method: 'POST',
             url: '/account/phones',
-            body: { address: ADDRESS, p256dh: 'key-1', auth: 'secret-1', phone_name: 'Android' },
+            // Always a fresh one, and the server hears which one is gone.
+            body: {
+                address: `${ADDRESS}-1`,
+                ...(old && { replaces: old }),
+                p256dh: 'key-1',
+                auth: 'secret-1',
+                phone_name: 'Android',
+            },
         });
+});
+
+it('has a fresh address after its service took the old one away', async () => {
+    const press = async (marks: string[]) => {
+        const mounted = await choice({ offer: { ...OFFER, marks } });
+        mounted.click(KNOCK);
+        await settle(mounted);
+        return phone.sent.at(-1)?.body;
+    };
+    const first = await press([]);
+    expect((await choice({ offer: { ...OFFER, marks: [await markOf(`${ADDRESS}-1`)] } })).text()).toBe('');
+    // The service said 410, so the server has no phone any more, and the browser still holds the address.
+    const second = await press([]);
+    expect([first?.address, second?.address]).toEqual([`${ADDRESS}-1`, `${ADDRESS}-2`]);
+    expect(second?.replaces).toBe(first?.address);
 });
 
 it('speaks Tagalog', async () => {

@@ -1118,7 +1118,7 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 | 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
 | 12 | The sentence on a card is the one of the newest answer for that card |
 | 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
-| 14 | The knock of 14 is offered exactly while the newest answer of the page says that the shown day is saved. A press on it asks neither the page nor the door |
+| 14 | The knock of 14 is offered exactly while the newest answer of the page says that the shown day is saved, and the phone is not on the list with the key of now. A press on it asks neither the page nor the door |
 
 **Tests**
 
@@ -1500,6 +1500,28 @@ Decided: a person without a phone gets a mail. Reason: who is named under "Who c
 
 Decided: one person gets one message for each knock, by the way that they have at that moment. Another person who is named later gets one of their own. Reason: the key is the question, the knock and the person. Price: a phone that is added a minute later rings on the next day.
 
+**Everybody who is due is asked by some way.** When the sender is done with a knock, at least one phone took it, or a mail went out, or it was not needed any more. `assert_everybody_is_asked` in tests/support/phone.rs checks it at the end of the tests of tests/phones.rs and after every minute of tests/knock.rs. The one limit is a mail server that takes no mail in 4 tries.
+
+| What a phone answers | What happens to that phone | What happens to the knock |
+|---|---|---|
+| its service takes the knock | stays on the list, and keeps when | sent, whatever the other phones answer |
+| 404 or 410: it does not exist there any more | leaves the list | the other phones decide. When none is left, a mail goes at once |
+| 401 or 403: it was added with another key of this server | leaves the list | the same |
+| nothing is asked, because its stored keys can not be read or used, or its address is of no known push service | leaves the list | the same |
+| any other answer, or none | stays on the list | when no other phone took it: again after 1, 5 and 30 minutes, and a mail after the 4th try |
+
+Decided: one phone never stops another, because each answer is about one phone only. Price: when one phone rings, nobody tries the silent one again for that knock.
+
+Decided: 401 and 403 end a phone at the first answer. Reason: a phone takes knocks only from the key that it was added with. Price: a server with a wrong clock loses its phones, and a mail asks until they are added again.
+
+Decided: a phone that was silent 4 times is followed by a mail. Reason: nobody knows whether it rang. Price: a knock and a mail can ask the same.
+
+Decided: a knock that was not needed asks again when it is due again, for example after an Undo or when the shop names the same person again. Reason: nobody was asked yet. Price: none that is known.
+
+**Push is on only with a pair of keys that belongs together.** When one of the three settings is empty, or the public and the private key are of two runs of `push:keys`, push is off: no page offers a phone, and a mail asks. Price: only the log says why.
+
+**What the mail advises.** Only what the app offers: "Add your phone in your account, and it knocks instead." is in it when push is on and no phone of the person is on the list. In every other mail there is only the question and its page.
+
 **What the question of a day does.** Its key is `day.close:{shop}:{day}`.
 
 | The row is | The shop asks for the day | `day.close` or `day.rest` is done | The save is taken back |
@@ -1513,10 +1535,11 @@ Decided: one person gets one message for each knock, by the way that they have a
 | What it finds or hears | The message becomes | And |
 |---|---|---|
 | The day is saved or a rest day, the shop is closed or asks somebody else, the person may not close any more, or the two hours are over | not needed | nothing goes out |
-| 4 tries were begun, and the last one has no end | failed | – |
+| 4 tries were begun, and the last one has no end | failed | a mail is left for a push |
 | One phone took the knock, or the mail was taken | sent | the phone keeps when |
-| No phone is left: each one answers 404 or 410, or push is off by now | failed | each such phone goes off the list, and one mail is left |
-| No phone took it, and one of them may still live: any other answer, or none | waits for 1, 5 and 30 minutes, and is failed after the 4th try | a phone that answers 404 or 410 goes off the list |
+| No phone is left, or push is off by now | failed | one mail is left |
+| No phone took it, and one of them may still live | waits for 1, 5 and 30 minutes, and is failed after the 4th try | then one mail is left |
+| The mail was not taken | waits the same way, and is failed after the 4th try | – |
 
 A person who is removed: each waiting message becomes not needed in the same save.
 
@@ -1530,9 +1553,12 @@ Decided: a try ends after 40 seconds, and the next one begins after a minute at 
 |---|---|---|---|
 | saved | is asked by the shop, and push is on | can get a knock, and is not on their list | "Knock on this phone at closing time." |
 | saved | the same | is an iPhone without Books on its Home Screen | "Put Books on your Home Screen first. Then it can knock." |
-| saved | the same | is on their list, its browser gets no knock, or it is a computer (no touch) | nothing |
+| saved | the same | is on their list, and its address is for an earlier key of the server | "Knock on this phone at closing time." |
+| saved | the same | is on their list with the key of now, its browser gets no knock, or it is a computer (no touch) | nothing |
 | saved | is not asked by the shop, or push is off | – | nothing |
 | any other | – | – | nothing |
+
+**Adding a phone always ends with an address that works for this person.** An address that the browser holds is kept only when it is on their list with the key of now. Every other one is given back first, the phone gets a fresh one, and the server takes the old one off the list of whoever had it. Price: a new address also after an answer of the server that got lost.
 
 **What a press leads to.** The phone asks first, and then the server adds it. "This phone knocks at closing time." – "This phone does not let Books knock. Allow notifications in its settings." – "This phone was not added. Try again."
 
@@ -1540,7 +1566,7 @@ Decided: a try ends after 40 seconds, and the next one begins after a minute at 
 
 **What is checked of an address.** https, port 443, no name and password, and one of fcm.googleapis.com, updates.push.services.mozilla.com, *.push.apple.com and *.notify.windows.com. It is checked when the phone is added and again before each knock, where the check of every outgoing address follows. The keys must be a point on P-256 and 16 bytes.
 
-**What always holds.** `assert_the_knocks_fit` in tests/support/phone.rs runs after every minute of the tests: one message for each knock, person and way; a mail beside a push only when no phone answered; nothing waits for a person who is not in the business; no open question for a day that is saved or a rest day; as many sent pushes as the phone got.
+**What always holds.** `assert_the_knocks_fit` in tests/support/phone.rs runs after every minute of the tests: one message for each knock, person and way; a mail beside a push only when no phone answered; everybody who is due is asked; nothing waits for a person who is not in the business; no open question for a day that is saved or a rest day; as many sent pushes as the phone got.
 
 **Tests**
 
@@ -1551,7 +1577,7 @@ Decided: a try ends after 40 seconds, and the next one begins after a minute at 
 - `the_server_was_down`: down from 8 to 11 pm: 0 at 11 pm, 1 at 8 am. Down from 8:25 to 9 pm: 1 at 9 pm.
 - `the_closing_hour_was_changed`: no second knock. `a_shop_that_closes_after_midnight`: a knock at 1:00 on January 19 asks for January 18.
 - `the_hour_changes_in_new_york`: March 14 and November 7, 2027: exactly 1. `one_bad_time_zone_stops_nobody`.
-- `the_phone_does_not_answer`: 410: the phone is off the list and one mail goes. 503: tries after 1, 5 and 30 minutes, then it stops.
+- `the_phone_does_not_answer`: 410: the phone is off the list and one mail goes. 503: tries after 1, 5 and 30 minutes, then one mail goes. `one_phone_never_stops_another`, `the_server_has_new_keys`, `needed_again`, `a_mail_advises_only_what_the_app_offers`, `two_keys_that_are_no_pair_turn_push_off`.
 - `a_removed_person_gets_nothing`. `the_words_have_no_amount`: no amount and no name of a customer. `another_business_sees_nothing`.
 - `the_example_of_rfc_8291_comes_out_the_same`. `other_addresses_are_refused`: 422, 0 rows. `one_phone_two_people`: Jen adds the phone, then the keeper adds the same phone: 1 row, it belongs to the keeper, and the list of Jen is empty. `i_see_only_my_phones`. `without_keys_push_is_off`.
 

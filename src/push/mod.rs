@@ -60,7 +60,8 @@ impl PhoneKeys {
 pub enum Heard {
     /// It takes the knock to the phone.
     Rang,
-    /// The phone does not exist there any more.
+    /// It will never ring again as it was added: the phone does not exist there any more, it was added with another key
+    /// of this server, or what is stored of it is of no use. It must be added again.
     Gone,
     /// Nobody knows. The words are for the log and have no address.
     Nothing(String),
@@ -81,7 +82,7 @@ pub struct Knocking<'a> {
 pub fn public_key() -> Option<String> {
     let config = laravel::config();
     let server = config.section::<WebPush>().server()?;
-    Some(URL_SAFE_NO_PAD.encode(server.public_key))
+    Some(URL_SAFE_NO_PAD.encode(server.keys.public_key()))
 }
 
 pub fn is_on() -> bool {
@@ -89,10 +90,16 @@ pub fn is_on() -> bool {
 }
 
 /// Sends one knock. Call it outside a transaction, because it waits for another server.
-pub async fn send(knocking: Knocking<'_>) -> laravel::Result<Heard> {
+///
+/// Decided: everything that goes wrong is the answer of this one phone and never an error, so that no phone stops
+/// another. The price is that the reason is only in the log of the message.
+///
+/// Decided: 401 and 403 mean that the phone was added with another key of this server. The price is that a server whose
+/// clock is wrong loses its phones, and a mail asks until they are added again.
+pub async fn send(knocking: Knocking<'_>) -> Heard {
     let config = laravel::config();
     let Some(server) = config.section::<WebPush>().server() else {
-        return Ok(Heard::Nothing("Push is off".into()));
+        return Heard::Nothing("Push is off".into());
     };
     let Knocking {
         address,
@@ -101,35 +108,37 @@ pub async fn send(knocking: Knocking<'_>) -> laravel::Result<Heard> {
         tag,
         seconds,
     } = knocking;
-    if !is_push_address(address) {
-        return Ok(Heard::Nothing("This is no address of a known push service".into()));
+    if !is_push_address(address) || !keys.are_usable() {
+        return Heard::Gone;
     }
     let Ok(target) = verify_outbound_target(address, false).await else {
-        return Ok(Heard::Nothing("The push service was not found".into()));
+        return Heard::Nothing("The push service was not found".into());
     };
-    let body = lock_for(keys, shown.to_string().as_bytes()).map_err(|_| laravel::Error::msg("No text was locked"))?;
+    let Ok(body) = lock_for(keys, shown.to_string().as_bytes()) else {
+        return Heard::Nothing("No text was locked".into());
+    };
+    let Ok(authorization) = authorization(&server, &format!("https://{}", target.host)) else {
+        return Heard::Nothing("No knock was signed".into());
+    };
     let topic = URL_SAFE_NO_PAD.encode(&Sha256::digest(tag)[..24]);
     let request = client::post(address)
         .redact_url()
-        .header(
-            header::AUTHORIZATION.as_str(),
-            authorization(server, &format!("https://{}", target.host))?,
-        )
+        .header(header::AUTHORIZATION.as_str(), authorization)
         .header("TTL", seconds.max(0).to_string())
         .header("Urgency", "high")
         .header("Topic", topic)
         .header(header::CONTENT_ENCODING.as_str(), "aes128gcm")
         .body(body, "application/octet-stream");
-    Ok(match send_for_status(request, &target).await {
+    match send_for_status(request, &target).await {
         Ok(status) if status.is_success() => Heard::Rang,
-        Ok(StatusCode::NOT_FOUND | StatusCode::GONE) => Heard::Gone,
+        Ok(StatusCode::NOT_FOUND | StatusCode::GONE | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) => Heard::Gone,
         Ok(status) => Heard::Nothing(format!("The push service said {}", status.as_u16())),
         Err(_) => Heard::Nothing("The push service did not answer".into()),
-    })
+    }
 }
 
 /// Says to a push service who sends, for the next 12 hours.
-fn authorization(server: PushServer<'_>, audience: &str) -> laravel::Result<String> {
+fn authorization(server: &PushServer<'_>, audience: &str) -> laravel::Result<String> {
     let encode = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
     let until = laravel::now().timestamp().checked_add(12.hours())?.as_second();
     let signed = format!(
@@ -137,18 +146,14 @@ fn authorization(server: PushServer<'_>, audience: &str) -> laravel::Result<Stri
         encode(json!({ "typ": "JWT", "alg": "ES256" })),
         encode(json!({ "aud": audience, "exp": until, "sub": server.contact })),
     );
-    let signature = EcdsaKeyPair::from_private_key_and_public_key(
-        &ECDSA_P256_SHA256_FIXED_SIGNING,
-        server.private_key,
-        server.public_key,
-    )
-    .map_err(|_| laravel::Error::msg("WEB_PUSH_PUBLIC_KEY and WEB_PUSH_PRIVATE_KEY are no pair"))?
-    .sign(&SystemRandom::new(), signed.as_bytes())
-    .map_err(|_| laravel::Error::msg("No knock was signed"))?;
+    let signature = server
+        .keys
+        .sign(&SystemRandom::new(), signed.as_bytes())
+        .map_err(|_| laravel::Error::msg("No knock was signed"))?;
     Ok(format!(
         "vapid t={signed}.{}, k={}",
         URL_SAFE_NO_PAD.encode(signature),
-        URL_SAFE_NO_PAD.encode(server.public_key)
+        URL_SAFE_NO_PAD.encode(server.keys.public_key())
     ))
 }
 
