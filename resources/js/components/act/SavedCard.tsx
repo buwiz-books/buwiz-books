@@ -98,16 +98,19 @@ export function SavedCard({ saved, title, detail, hasUndo, nextLabel, onNext, on
  */
 export function UndoButton({
     receiptId,
+    business,
     onUndone,
     onWaiting,
 }: {
     receiptId: string;
+    /** The business of the receipt, on a page that shows more than one. */
+    business?: string;
     /** Whether a press got this answer, or only a look. */
     onUndone: (isPressed: boolean) => void;
     /** Whether an Undo is out and has no answer. */
     onWaiting?: (isWaiting: boolean) => void;
 }) {
-    const card = useUndo(receiptId);
+    const card = useUndo(receiptId, business);
     const { t, locale } = useTexts();
     const { says, shown, busy, isLocked } = card.view;
     const isUndone = says?.kind === 'saved';

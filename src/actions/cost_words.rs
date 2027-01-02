@@ -54,19 +54,21 @@ impl From<Account> for CostAccount {
     }
 }
 
-/// The account of a cost: first the one open expense account with exactly the typed name, then the table of words, then
-/// Operating Expenses.
+/// The account that these words name: first the one open expense account with exactly the typed name, then the table of
+/// words.
 ///
 /// Decided: an account that a person named wins over the table, and a step counts only when it gives exactly one open
-/// account. With two, nobody knows which one was meant, and the next step decides. The price is that a cost that no step
-/// knows is moved by hand later.
-pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Result<CostAccount> {
+/// account. With two, nobody knows which one was meant, and the next step decides. The price is that words that no step
+/// knows are asked about.
+pub(super) async fn account_for(workspace_id: Uuid, what: &str) -> laravel::Result<Option<CostAccount>> {
     if let Some(account) = by_name(workspace_id, what).await? {
-        return Ok(account);
+        return Ok(Some(account));
     }
-    if let Some(account) = by_meaning(workspace_id, what).await? {
-        return Ok(account);
-    }
+    by_meaning(workspace_id, what).await
+}
+
+/// Operating Expenses, for a cost whose words nobody knows.
+pub(super) async fn other_costs(workspace_id: Uuid) -> laravel::Result<CostAccount> {
     let account = CategoryMappingService::find_account(workspace_id, "default_expense")
         .await?
         .ok_or_else(|| {

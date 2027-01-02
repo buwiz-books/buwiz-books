@@ -8,6 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::Listed;
+use super::answers::ask_about_receipts;
 use super::kinds::Blanks;
 use crate::tenancy::with_admin_context;
 
@@ -156,7 +157,50 @@ pub async fn misfits() -> laravel::Result<Vec<Misfit>> {
     .await
 }
 
-/// Writes one line in the log: whether every receipt still fits the books.
+/// A save that still stands, for the line that says what happened.
+#[derive(db::FromRow)]
+pub(crate) struct StandingSave {
+    pub id: Uuid,
+    pub action: String,
+    pub action_version: i32,
+    pub person: String,
+    pub created_at: Timestamp,
+    pub blanks: Value,
+    /// The name of the shop that its blanks name.
+    pub shop: Option<String>,
+    /// What was learned, and the account of it.
+    pub learned: Option<String>,
+    pub account: Option<String>,
+}
+
+/// The newest saves since this moment that nobody took back. An Undo is not one of them.
+pub(crate) async fn standing_since(
+    workspace_id: Uuid,
+    since: Timestamp,
+    most: i64,
+) -> laravel::Result<Vec<StandingSave>> {
+    db::query!(
+        "SELECT r.id, r.action, r.action_version, u.name AS person, r.created_at, r.blanks, s.name AS shop,
+                l.their_words AS learned, a.name AS account
+         FROM action_receipts r
+         JOIN users u ON u.id = r.actor_id
+         LEFT JOIN shops s ON s.workspace_id = r.workspace_id AND s.id::text = r.blanks->>'shop'
+         LEFT JOIN learned_answers l ON l.workspace_id = r.workspace_id AND l.id::text = r.records->0->>'id'
+         LEFT JOIN accounts a ON a.workspace_id = l.workspace_id AND a.id = l.account_id
+         WHERE r.workspace_id = {workspace_id} AND r.created_at >= {since} AND r.undoes_receipt_id IS NULL
+           AND NOT EXISTS (
+               SELECT 1 FROM action_receipts undo
+               WHERE undo.workspace_id = r.workspace_id AND undo.undoes_receipt_id = r.id
+           )
+         ORDER BY r.created_at DESC, r.id
+         LIMIT {most}"
+    )
+    .select_as()
+    .await
+}
+
+/// Writes one line in the log: whether every receipt still fits the books. Each business where one does not fit gets one
+/// question, which ends with the first check that finds nothing.
 pub async fn check_receipts() -> laravel::Result<()> {
     let misfits = misfits().await?;
     match misfits.first() {
@@ -167,5 +211,5 @@ pub async fn check_receipts() -> laravel::Result<()> {
             "receipts or entries do not fit the books"
         ),
     }
-    Ok(())
+    ask_about_receipts(misfits.iter().map(|misfit| misfit.workspace_id).collect()).await
 }

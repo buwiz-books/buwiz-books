@@ -8,8 +8,9 @@ use laravel::str::{self, Uuid};
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
+use super::answers::{UnknownWord, ask_about, cost_account};
 use super::books::{self, Part, PlannedLine, Record};
-use super::cost_words::{CostAccount, account_for};
+use super::cost_words::CostAccount;
 use super::day_rest::missing_days;
 use super::day_show::{
     DayNumbers, EarlierCost, Named, Numbered, PaidNumber, PlaceNumber, RowKind, SavedDebt, SavedEvening,
@@ -791,6 +792,7 @@ struct PlannedCost {
     person: Option<Person>,
     from: String,
     account: CostAccount,
+    unknown: Option<UnknownWord>,
 }
 
 impl PlannedCost {
@@ -914,16 +916,18 @@ impl DayClose {
         }
         let mut costs = Vec::new();
         for line in &self.paid_out {
+            let (account, unknown) = match &line.account {
+                Some(account) => (account.clone(), None),
+                None => cost_account(workspace_id, &line.what).await?,
+            };
             costs.push(PlannedCost {
                 line: line.line,
                 what: line.what.clone(),
                 amount: line.amount.clone(),
                 person: line.person.as_ref().map(|who| people.find(who)).transpose()?,
                 from: places.key_or_drawer("paid_out", line.from).await?,
-                account: match &line.account {
-                    Some(account) => account.clone(),
-                    None => account_for(workspace_id, &line.what).await?,
-                },
+                account,
+                unknown,
             });
         }
         let mut not_paid = Vec::new();
@@ -1615,6 +1619,11 @@ impl DayPlan {
         Ok(written)
     }
 
+    /// The words of its costs that the app has to ask about.
+    pub(super) fn unknown_words(&self) -> impl Iterator<Item = &UnknownWord> {
+        self.told.costs.iter().filter_map(|cost| cost.unknown.as_ref())
+    }
+
     async fn write_costs(&self, save: &Save, day: &DayRow) -> laravel::Result<()> {
         let &Save {
             workspace_id,
@@ -2022,6 +2031,7 @@ impl Plan for DayPlan {
             "accounts": self.accounts_of_rows(workspace_id, &day).await?,
         })];
         records.extend(self.post_debts(save, &debts).await?);
+        ask_about(workspace_id, self.unknown_words()).await?;
         Ok(Written {
             before: None,
             records: json!(records),

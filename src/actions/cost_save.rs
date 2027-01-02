@@ -7,8 +7,9 @@ use laravel::time::civil::Date;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::answers::{UnknownWord, ask_about, cost_account};
 use super::books::{self, Part, Record};
-use super::cost_words::{CostAccount, account_for};
+use super::cost_words::CostAccount;
 use super::day_close::{OfTheDay, words_of};
 use super::door::{Plan, Save, Work, Written};
 use super::evening;
@@ -157,8 +158,10 @@ impl Work for CostSave {
         .select_one_as()
         .await?
         .ok_or_else(|| laravel::Error::msg("The account of this place of money is gone"))?;
+        let (account, unknown) = cost_account(workspace_id, &self.what).await?;
         Ok(CostPlan {
-            account: account_for(workspace_id, &self.what).await?,
+            account,
+            unknown,
             cost: self,
             shop,
             place,
@@ -173,6 +176,7 @@ pub(crate) struct CostPlan {
     shop: Shop,
     place: ShopPlace,
     account: CostAccount,
+    unknown: Option<UnknownWord>,
     place_account: CostAccount,
     currency: String,
 }
@@ -256,6 +260,7 @@ impl Plan for CostPlan {
         let record = record(cost_id, day, &what);
         let version = 1;
         let entries = books::show(workspace_id, actor_user_id, receipt_id, &record, version, vec![part]).await?;
+        ask_about(workspace_id, &self.unknown).await?;
         Ok(Written {
             before: None,
             records: json!([{ "type": "cost", "id": cost_id, "version": version, "entries": entries.len() }]),

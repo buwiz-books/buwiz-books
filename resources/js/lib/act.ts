@@ -740,13 +740,31 @@ export function useDay(shop: string, day: string): Card {
     });
 }
 
-export function useUndo(receiptId: string): Card {
+/** `business` is the one of the receipt, on a page that shows more than one. */
+export function useUndo(receiptId: string, business?: string): Card {
     const { auth, workspace } = usePage<SharedProps>().props;
     return useAct({
-        url: workspacePath(workspace?.slug ?? '', '/act'),
+        url: workspacePath(business ?? workspace?.slug ?? '', '/act'),
         action: 'undo',
         blanks: { receipt: receiptId },
         ownKey: receiptId,
+        userId: auth.user?.id,
+    });
+}
+
+/**
+ * The answer to a question of this business.
+ *
+ * Decided: nothing of it is kept, because the page brings the question again until it is answered. The price is that two
+ * choices are made again after a reload.
+ */
+export function useAnswer(question: string, business: string): Card {
+    const { auth } = usePage<SharedProps>().props;
+    return useAct({
+        url: workspacePath(business, '/act'),
+        action: 'question.answer',
+        blanks: { question, account: '', holds: 'always' },
+        isEmpty: ({ account }) => account === '',
         userId: auth.user?.id,
     });
 }

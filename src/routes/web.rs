@@ -6,14 +6,14 @@ use laravel::rate_limit::Limit;
 
 use crate::http::handlers::{
     account_activity, accounts, acts, ai_connection_tests, ai_connections, ai_defaults, ai_model_verifications,
-    ai_models, ai_settings, ai_switches, ai_task_overrides, auth, business_rules, email_verification_codes,
-    email_verifications, ingestion, invitations, language, ledger_batch, ledger_transfer, manifest,
-    migration_bank_staging, migration_batches, migration_cutover, migration_imports, migration_initial_commit,
-    migration_journal_history, migration_mappings, migration_parallel_run, migration_reference_data,
-    migration_remediation, migration_verification, password_confirmations, password_links, passwords, periods,
-    proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports, rule_feedback, shops,
-    statement_extractions, statement_proof_pages, today, transactions, two_factor, two_factor_challenges,
-    two_factor_setups, webhooks, welcome, workspaces,
+    ai_models, ai_settings, ai_switches, ai_task_overrides, all_businesses, auth, business_rules,
+    email_verification_codes, email_verifications, ingestion, invitations, language, ledger_batch, ledger_transfer,
+    manifest, migration_bank_staging, migration_batches, migration_cutover, migration_imports,
+    migration_initial_commit, migration_journal_history, migration_mappings, migration_parallel_run,
+    migration_reference_data, migration_remediation, migration_verification, password_confirmations, password_links,
+    passwords, periods, proposals, reconciliation_cancellations, reconciliations, recovery_codes, reference, reports,
+    rule_feedback, shops, statement_extractions, statement_proof_pages, today, transactions, two_factor,
+    two_factor_challenges, two_factor_setups, webhooks, welcome, workspaces,
 };
 use crate::http::middleware::{
     enforce_json_content_contract, normalize_machine_action_json, require_open_chat, require_person_of_page,
@@ -107,6 +107,9 @@ pub fn routes(route: &mut Router) {
         .middleware(enforce_json_content_contract)
         .group(|route| {
             route.get("/home", auth::home);
+            route
+                .get("/today", all_businesses::index)
+                .middleware(require_person_of_page);
             route.get("/verify-email", email_verifications::create);
             route
                 .post("/verify-email", email_verifications::store)

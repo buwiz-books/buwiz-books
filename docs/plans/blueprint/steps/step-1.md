@@ -1168,11 +1168,11 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 
 | Path | State | What |
 |---|---|---|
-| database/migrations/2027_02_10_000001_create_questions_and_learned_answers.rs | new | See below. |
+| database/migrations/2027_02_11_000002_create_questions_and_learned_answers.rs | new | See below. |
 | src/actions/question_answer.rs | new | question.answer: only this time, or always. Both write one row in learned_answers. Only "always" is used the next time. The Forget button is Undo on the receipt of that answer. It sets taken_back_at. |
 | src/actions/answers.rs | new | Looks up a learned answer before cost_words. |
 | src/actions/mod.rs, src/actions/cost_save.rs, src/actions/day_close.rs, src/actions/receipts.rs | made before | An unknown cost word goes to Operating Expenses and leaves one question for the people who may book. check_receipts asks here. |
-| src/http/handlers/today.rs | made in 6 | GET /today reads each business alone, with the person's own role there. |
+| src/http/handlers/all_businesses.rs | new | GET /today reads each business alone, with the person's own role there. |
 | src/http/handlers/auth.rs, src/routes/web.rs | exists | With two or more businesses /home goes to /today. |
 | resources/js/pages/Today/Index.tsx | new | The three numbers, the sum, what happened, one question at a time. |
 | resources/js/components/SimpleMenu.tsx, lang/fil.json | made in 2 | The line "All my businesses". Texts. |
@@ -1183,6 +1183,62 @@ Decided: an answer never begins a circle. Reason: a day that the door does not t
 - `questions`: kind TEXT NOT NULL. action TEXT NOT NULL. blanks JSONB NOT NULL DEFAULT '{}'. missing TEXT[] NOT NULL DEFAULT '{}'. words TEXT NOT NULL and why TEXT: the key of the text, never the finished text. choices and proofs JSONB NOT NULL DEFAULT '[]'. same_key TEXT NOT NULL. seen_hash TEXT. for_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL. for_right TEXT. state TEXT NOT NULL DEFAULT 'open' CHECK (IN 'open','later','done','gone'). later_until TIMESTAMPTZ. answer JSONB. answered_by BIGINT. receipt_id UUID, double key. updated_at. UNIQUE (workspace_id, same_key). Index (workspace_id, state, created_at).
 - `learned_answers`: topic TEXT NOT NULL CHECK (IN 'person','account','place'). their_words and words_key TEXT NOT NULL, 1 to 80 letters. shop_id, account_id, person_id, place_id UUID, double keys. always BOOLEAN NOT NULL. starts_on DATE NOT NULL. answered_by BIGINT NOT NULL. taken_back_at TIMESTAMPTZ. CHECK (num_nonnulls(account_id, person_id, place_id) = 1). Unique index (workspace_id, topic, words_key, COALESCE(shop_id, '00000000-0000-0000-0000-000000000000'::uuid)) WHERE taken_back_at IS NULL AND always.
 - `REVOKE DELETE ON questions, learned_answers FROM app_runtime`.
+
+**What a cost word becomes.** One rule for `cost.save`, `day.close` and `day.fix`. The first line that fits counts.
+
+| The words | Account | Question |
+|---|---|---|
+| An answer holds them always, and its account still takes costs | The one of the answer | none |
+| An open cost account has this name, or the fixed table knows them | That one | none |
+| Nobody knows them, 1 to 80 letters | Operating Expenses | one, `cost.word:{words_key}` |
+| Nobody knows them, longer | Operating Expenses | none |
+| A line of a saved day that a fix leaves as it is | The one it has | none |
+
+Decided: an answer that holds always is used for every cost that is saved after it, also on an earlier day. Reason: it says what the words mean. Price: `starts_on` only tells when it was given.
+
+Decided: an answer moves no cost that is saved already. Reason: `question.answer` changes a setting and no entry. Price: that cost stays in Operating Expenses until somebody moves it, and "Only this time" does nothing but end the question.
+
+Decided: the question is about the words, and stays when its cost is taken back. Reason: the next cost with these words needs the answer too. Price: a question about a word that no cost has any more.
+
+**What a question does.** One key has one row for good.
+
+| The row is | It is asked again | It is answered | The answer is forgotten |
+|---|---|---|---|
+| not there | open | refused | – |
+| open | stays as it is | done | stays as it is |
+| done, and no answer holds always | open | refused | open |
+| done, and an answer holds always | stays as it is | refused | open, when it was that answer |
+| gone (receipts fit again) | open | refused | – |
+
+Decided: what is forgotten is asked again at once. Reason: an Undo brings back what was there before. Price: a question about words that may never come again.
+
+Decided: of two people who answer at the same moment, the second one is refused. Reason: the answer of the first one counts already. Price: the second one takes it back first when it is wrong.
+
+Decided: receipts that do not fit leave one question without an answer, and the nightly check ends it when everything fits. Reason: no answer repairs the books. Price: it stays on the page until the next night.
+
+**What a business says.** Each open shop has its own "today".
+
+| The days of its shops | Word | Number |
+|---|---|---|
+| All saved, or some saved and the others a rest day | – | What was sold |
+| One still open, none saved | Still open | none, never 0 |
+| One still open, others saved | Still open | What the others sold |
+| All a rest day | We were closed | none |
+| No open shop | No shop yet | none |
+| It could not be read in full | Not loaded | none |
+
+**The sum.** The server adds the numbers that the page shows, without the practice businesses.
+
+| The numbers | Sum |
+|---|---|
+| None | none |
+| All in one currency, every business is done | "Sold today" |
+| All in one currency, one is still open or not loaded | "Sold so far" |
+| In two currencies | none |
+
+Decided: what happened shows the newest 5 saves of each business since its day began, without what was taken back. Reason: the page is light. Price: older ones are in the business itself.
+
+Decided: a person with two or more businesses opens /today, also when one is only for practice. Reason: no business is the first one. Price: one tap more for who works in only one of them.
 
 **Routes.** GET /today.
 

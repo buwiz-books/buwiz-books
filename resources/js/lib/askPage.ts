@@ -59,7 +59,8 @@ export function isSignedOut({ status, headers }: Response): boolean {
  * Decided: the server says in how many seconds the day ends, because the clock and the zone of a phone can be others.
  * The price is one timer for each page that is open, which asks each minute while no answer has the day.
  *
- * `path` names what the page shows now. The page asks again as soon as it is another one.
+ * `path` names what the page shows now, in the business of the page when it has one. The page asks again as soon as it is
+ * another one.
  */
 export function useNewest<Values extends object>(
     path: string,
@@ -88,7 +89,7 @@ export function useNewest<Values extends object>(
         const turnOfThis = nextTurn();
         lastAsked.current = askedPath;
         isAsking.current = true;
-        const answer = await askPage(workspacePath(workspace?.slug ?? '', askedPath), userId, waitMs);
+        const answer = await askPage(workspace ? workspacePath(workspace.slug, askedPath) : askedPath, userId, waitMs);
         if (mine === asked.current) isAsking.current = false;
         const { day_ends_in: dayEndsIn, ...rest } = answer.kind === 'values' ? answer.values : {};
         const hasDay = typeof dayEndsIn === 'number' && isWhole(rest as Partial<Values>);

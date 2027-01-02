@@ -1,6 +1,6 @@
 import type { ComponentType } from 'react';
 import { Link, usePage } from '@inertiajs/react';
-import { BookOpen, CalendarDays, Languages, LogOut, Smartphone } from 'lucide-react';
+import { BookOpen, CalendarDays, Languages, LogOut, Smartphone, Store } from 'lucide-react';
 import { useIsTouch } from '@/hooks/useBreakpoint';
 import { signOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
@@ -25,6 +25,7 @@ export function SimpleMenu({ onNavigate }: { onNavigate?: () => void }) {
 
     const lines: MenuLine[] = [
         ...(books ? [{ href: workspacePath(books.slug, '/today'), label: t('Today'), icon: CalendarDays }] : []),
+        ...(workspaces.length > 1 ? [{ href: '/today', label: t('All my businesses'), icon: Store }] : []),
         { href: '/account#language', label: t('Language'), icon: Languages },
         ...(isPhone ? [{ href: '/account#phone', label: t('This phone'), icon: Smartphone }] : []),
         ...(books

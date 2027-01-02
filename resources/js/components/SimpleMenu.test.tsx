@@ -96,7 +96,15 @@ it('has no line for the bookkeeper without books', () => {
 it('has the line for the phone only on a phone or tablet', () => {
     expect(links()).toContain('/account#phone');
     device.isTouch = false;
-    expect(links()).toEqual(['/w/carinderia/today', '/account#language', '/w/carinderia']);
+    expect(links()).toEqual(['/w/carinderia/today', '/today', '/account#language', '/w/carinderia']);
+});
+
+it('has the line of all businesses only with two or more', () => {
+    page.url = '/today';
+    expect(menu()).toMatch(/href="\/today" aria-current="page"/);
+    expect(menu()).toContain('All my businesses');
+    page.props.workspaces = page.all.slice(1);
+    expect(links()).not.toContain('/today');
 });
 
 it('signs out the person of the page', () => {
