@@ -17,14 +17,17 @@ import { DayCard, SavedAlready } from '@/components/evening/DayCard';
 import { FixCard } from '@/components/evening/FixCard';
 import { emptyFix } from '@/components/evening/fixOf';
 import { GoOn, RestCard, RestDay, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
+import { askWords, NOT_READ } from '@/components/evening/askWords';
+import { SaidWords, usePlacesOfCost } from '@/components/evening/SaidWords';
 import { SavedDay } from '@/components/evening/SavedDay';
+import { SayBox } from '@/components/evening/SayBox';
 import { SimpleLayout } from '@/layouts/SimpleLayout';
-import { isAnyKept, useCard, type Card, type Filling } from '@/lib/act';
+import { isAnyKept, isAsItBegan, useCard, type Card, type Filling } from '@/lib/act';
 import { PAGE_WAIT_MS, useNewest, WAIT_MS, type PageAnswer } from '@/lib/askPage';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
-import type { ActView, DayShown, Heard } from '@/types/act';
+import type { ActView, Blanks, CardOfWords, DayShown, Heard, ReadOfWords, Words } from '@/types/act';
 import { workspacePath, type SharedProps } from '@/types/books';
 
 interface TodayValues {
@@ -42,7 +45,12 @@ export interface TodayShowProps extends TodayValues {
     canSave: boolean;
     canClose: boolean;
     canSetUpShops: boolean;
+    /** Whether a model that passed the exam reads words. Without one there are only the boxes. */
+    canSay: boolean;
 }
+
+/** Puts a cost that the words named on the card of a cost, and says whether that card was free. */
+type TakeCost = (read: CardOfWords, words: Words, of: Blanks) => boolean;
 
 /**
  * Decided: an answer whose day is unknown counts as no answer, so the page keeps everything that it knew and asks again
@@ -53,7 +61,7 @@ function isWhole({ today, shops, people, evening }: Partial<TodayValues>): boole
     return typeof today === 'string' && Array.isArray(shops) && Array.isArray(people) && isDayKnown;
 }
 
-export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }: TodayShowProps) {
+export default function TodayShow({ canSave, canClose, canSetUpShops, canSay, ...given }: TodayShowProps) {
     const { url, props } = usePage<SharedProps>();
     const asked = url.split('#')[0].split('?')[1] ?? '';
     /** The shop and the day on the card of the evening, which every request of the page names. */
@@ -69,6 +77,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
     if (evening) held.current = evening;
     const shownEvening = evening ?? (shown && held.current);
     const { workspace } = props;
+    const costs = useRef<TakeCost>(() => false);
     useEffect(() => {
         if (evening) {
             if (evening.shop !== shown?.shop) setShown(evening);
@@ -80,7 +89,7 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
         const [shop, day] = [names.get('shop'), names.get('day')];
         if (given.evening || !shop || !day || !shops.some(({ id }) => id === shop)) return;
         const isKept = (action: string) =>
-            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`, isEmptyEvening);
+            isAnyKept(props.auth.user?.id, workspace?.slug ?? '', action, `${shop}@${day}`);
         const isFix = isKept('day.fix');
         if (!isFix && !isKept('day.close') && !isKept('day.rest')) return;
         const shop_today = given.today;
@@ -129,10 +138,12 @@ export default function TodayShow({ canSave, canClose, canSetUpShops, ...given }
                     people={people}
                     canClose={canClose}
                     canEveryWeek={canSetUpShops}
+                    canSay={canSay}
+                    takeCost={(...cost) => costs.current(...cost)}
                     ask={ask}
                 />
             )}
-            {canSave && shops.length > 0 && <AddCost {...newest} isAlone={!shownEvening} ask={ask} />}
+            {canSave && shops.length > 0 && <AddCost {...newest} isAlone={!shownEvening} ask={ask} take={costs} />}
             {!canSave && <p className="text-base">{t('You can look here. The owner adds the costs.')}</p>}
             {shops.length === 0 &&
                 (canSetUpShops ? (
@@ -177,6 +188,8 @@ function EveningOfShop({
     people,
     canClose,
     canEveryWeek,
+    canSay,
+    takeCost,
     ask,
 }: {
     /** The newest that the page has, of whatever day it asked for last. */
@@ -193,6 +206,8 @@ function EveningOfShop({
     people: NamedPerson[];
     canClose: boolean;
     canEveryWeek: boolean;
+    canSay: boolean;
+    takeCost: TakeCost;
     ask: Ask;
 }) {
     const { t } = useTexts();
@@ -227,20 +242,20 @@ function EveningOfShop({
     const closing: CardOfEvening = {
         ...card,
         action: 'day.close',
-        isEmpty: !card.view.isLocked && isEmptyEvening(card.view.blanks),
+        isEmpty: !card.view.isLocked && !card.act.holdsAnything,
         emptyOn: (day) => emptyEvening(onDay(day), shop),
     };
     const resting: CardOfEvening = {
         ...rest,
         action: 'day.rest',
-        isEmpty: !rest.view.isLocked && isEmptyEvening(rest.view.blanks),
+        isEmpty: !rest.view.isLocked && !rest.act.holdsAnything,
         emptyOn: (day) => emptyRest(onDay(day)),
     };
     const fixing: CardOfEvening = {
         ...fix,
         action: 'day.fix',
         // It ends with every receipt, and the day shows what stands.
-        isEmpty: !fix.view.isLocked && (fix.view.says?.kind === 'saved' || isEmptyEvening(fix.view.blanks)),
+        isEmpty: !fix.view.isLocked && (fix.view.says?.kind === 'saved' || !fix.act.holdsAnything),
         emptyOn: (day) => emptyFix(onDay(day)),
     };
     const cards = [fixing, closing, resting];
@@ -268,11 +283,11 @@ function EveningOfShop({
     const isUnknown = isToldOfDay && told.current.evening.state === 'unknown';
     const known = isToldOfDay && !isUnknown ? told.current.evening : undefined;
     const heard = [...cards.map(({ view }) => view.heard), readOfDay]
-        .flatMap((heard) => (heard?.day === day ? [heard] : []))
-        .sort((one, other) => other.turn - one.turn)
-        .at(0);
-    const doorSays = heard && (!known || heard.turn > told.current.turn) ? heard : undefined;
-    const state = doorSays ? (doorSays.state ?? stateBy(doorSays.receipt, known?.state)) : known?.state;
+        .flatMap((heard) => (heard?.day === day && (!known || heard.turn > told.current.turn) ? [heard] : []))
+        .sort((one, other) => one.turn - other.turn);
+    const doorSays = heard.at(-1);
+    // In their order, because an answer without a save leaves the rest day of the answer before.
+    const state = heard.reduce((before, { state, receipt }) => state ?? stateBy(receipt, before), known?.state);
     const receiptId = doorSays ? doorSays.receipt?.id : known?.receipt_id;
     // The saved day reads itself again when this is another save than it shows, or none.
     const newest = useMemo((): Evening | undefined => {
@@ -287,7 +302,7 @@ function EveningOfShop({
         work.isEmpty &&
         !isHeld &&
         !saved &&
-        (opened?.day !== day || opened.action !== 'day.close') &&
+        (opened?.day !== day || opened.action !== 'day.close' || opened.isKept) &&
         undone !== day &&
         !dayAsked;
     const isStillUnused = useRef(isUnused);
@@ -319,15 +334,21 @@ function EveningOfShop({
      */
     const undos = useRef(0);
     const leave = async (arrive: () => Promise<Arrived>, empty: () => void): Promise<Loaded> => {
-        const left = cards.map(({ act }) => ({ blanks: act.view.blanks, isSaved: act.isSaved }));
+        const left = cards.map(({ act }) => ({
+            blanks: act.view.blanks,
+            words: act.view.words,
+            isSaved: act.isSaved,
+        }));
         const undosBefore = undos.current;
         const loaded = await arrive();
         const isAsLeft = cards.every(
             ({ act }, at) =>
                 !isHeldBy(act) &&
                 // A save that was taken back on another phone is not saved any more, and nobody asked about it.
-                (isEmptyEvening(act.view.blanks) ||
-                    (act.view.blanks === left[at].blanks && act.isSaved === left[at].isSaved)),
+                (!act.holdsAnything ||
+                    (act.view.blanks === left[at].blanks &&
+                        act.view.words === left[at].words &&
+                        act.isSaved === left[at].isSaved)),
         );
         // An Undo that was pressed meanwhile brings the numbers back.
         if (loaded === 'loaded' && isAsLeft && undos.current === undosBefore) empty();
@@ -360,7 +381,7 @@ function EveningOfShop({
         // A kept card came after this drawing, so the card itself is asked.
         for (const { act, emptyOn } of cards) {
             const { blanks, says } = act.view;
-            if (isEmptyEvening(blanks) && says?.kind !== 'saved' && blanks.day !== day) act.clear(emptyOn(day));
+            if (!act.holdsAnything && says?.kind !== 'saved' && blanks.day !== day) act.clear(emptyOn(day));
         }
     }, [evening, shop, day, card.view.blanks.day, rest.view.blanks.day, fix.view.blanks.day]);
     // A kept card stays while the person changes its choice, and with the answer to its save. On a rest day it gives way
@@ -370,17 +391,32 @@ function EveningOfShop({
         if (!resting.isEmpty)
             setOpened((now) => (now?.action === 'day.rest' ? now : { action: 'day.rest', day, version: over }));
     }, [resting.isEmpty]);
+    // Numbers that were typed before the page had the box for the words are in the boxes.
+    const isTypedBefore = canSay && !closing.isEmpty && !card.view.words && !card.view.isByHand && !isHeldBy(card);
+    useEffect(() => {
+        if (isTypedBefore) card.act.takeBoxes(true);
+    }, [isTypedBefore]);
+    // Boxes over a day that is saved, or a rest day, stay while the person clears what is in them.
+    const isClosingOver = state !== 'open' && closing.view.says?.kind !== 'saved';
+    useEffect(() => {
+        if (closing.isEmpty || !isClosingOver) return;
+        setOpened((now) => {
+            if (!now) return { action: 'day.close', day, version, isKept: true };
+            return now.action === 'day.close' ? { ...now, day, version } : now;
+        });
+    }, [closing.isEmpty, isClosingOver, day, version]);
     // A kept fix stays in the same way while the person clears what they typed.
     const openedOver = versionOf(fix.view.under?.receipt_id);
     useEffect(() => {
         if (!fixing.isEmpty)
             setOpened((now) => (now?.action === 'day.fix' ? now : { action: 'day.fix', day, version: openedOver }));
     }, [fixing.isEmpty]);
-    // A fix that changes nothing gives way to another version of its day, as empty boxes do.
+    // A fix that changes nothing gives way to another version of its day when it comes, and not under a finger that clears
+    // the last number.
     useEffect(() => {
         if (opened?.action !== 'day.fix' || !fixing.isEmpty || isHeldBy(fix)) return;
         if (version !== '' && opened.version !== version) setOpened(null);
-    }, [opened, fixing.isEmpty, fix.view.busy, version]);
+    }, [fix.view.busy, fix.view.isLocked, version]);
     /**
      * Decided: the mark leaves the page that the history keeps too, and not only the address, because Back and Forward
      * show that page. The price is one more drawing. The address is read, because a page that the browser loads has no mark.
@@ -468,6 +504,44 @@ function EveningOfShop({
                       onShow(shopToday);
                   },
               );
+    /** The words, with what was read in them, fill the card of the day on which they were said. */
+    const fillFrom = (words: Words, read: ReadOfWords, blanks: Blanks = {}) => {
+        const { day } = card.act.view.blanks;
+        const boxes = emptyEvening(onDay(day as string), shop).blanks;
+        card.act.load({ blanks: { ...boxes, ...blanks }, filledFrom: '', words: { ...words, read } });
+        focus.pressed();
+    };
+    const send = () =>
+        card.act.read(
+            (words, blanks) =>
+                askWords(workspacePath(workspace?.slug ?? '', '/words'), props.auth.user?.id, words, blanks),
+            (read, words, blanks) => {
+                if (read.action === 'day.close') {
+                    fillFrom(words, read.read, read.blanks);
+                    return null;
+                }
+                if (!takeCost(read, words, blanks))
+                    return { kind: 'stopped', why: 'Save the cost below first. Then press again.' };
+                card.act.load(emptyEvening(onDay(blanks.day as string), shop));
+                return null;
+            },
+        );
+    const fillByHand = () => {
+        const { words } = card.view;
+        card.act.stopReading();
+        card.act.takeBoxes(true);
+        if (words) fillFrom(words, NOT_READ);
+        else focus.pressed();
+    };
+    /** The words go back into their box, as a new turn, and nothing stays of the card. */
+    const sayAgain = () => {
+        const { words, blanks } = card.view;
+        if (!words) return;
+        card.act.takeBoxes(false);
+        card.act.load(emptyEvening(onDay(blanks.day as string), shop));
+        card.act.say(words.text);
+        focus.pressed();
+    };
     /** What a press that empties these cards asks about first. Numbers come before a choice. */
     const unsavedOn = (cards: CardOfEvening[]): Unsaved | undefined => {
         const card = cards.find(holdsUnsaved);
@@ -525,8 +599,9 @@ function EveningOfShop({
         if (work.action === 'day.fix' && !saved) return drawFix(fix.view);
         // A saved day takes neither card, so the one way on is "Load again".
         const isRefused = state === 'saved' && !isHeld;
-        const note = state === 'saved' && !isHeld && unsavedOnCard && (
+        const note = isRefused && (
             <SavedAlready
+                day={day}
                 unsaved={unsavedOnCard}
                 onLoad={() =>
                     leave(
@@ -556,19 +631,46 @@ function EveningOfShop({
                 </div>
             );
         }
+        const { words, isByHand } = card.view;
+        const isSaying = words ? !words.read : canSay && !isByHand && closing.isEmpty;
         return (
             <div className="max-w-xl space-y-3">
                 {/* Above the boxes, so that nobody counts for the day before. */}
                 <GoOn next={next} />
                 {note}
-                <DayCard
-                    card={card}
-                    shop={shop}
-                    people={people}
-                    empty={empty}
-                    isRefused={isRefused}
-                    here={focus.here}
-                />
+                {isSaying ? (
+                    <SayBox
+                        card={card}
+                        shopName={shop.name}
+                        isRefused={isRefused}
+                        here={focus.here}
+                        onSend={() => void send()}
+                        onByHand={fillByHand}
+                    />
+                ) : (
+                    <DayCard
+                        card={card}
+                        shop={shop}
+                        people={people}
+                        empty={empty}
+                        isRefused={isRefused}
+                        here={focus.here}
+                        onAgain={sayAgain}
+                        unsaved={isEmptyEvening(card.view.blanks) ? undefined : unsavedOnCard}
+                    />
+                )}
+                {canSay && closing.isEmpty && isByHand && (
+                    <button
+                        type="button"
+                        onClick={() => {
+                            card.act.takeBoxes(false);
+                            focus.pressed();
+                        }}
+                        className={QUIET_BUTTON}
+                    >
+                        {t('Say it')}
+                    </button>
+                )}
                 {closing.isEmpty && (
                     <button type="button" onClick={state === 'rest' ? closeBoxes : openRest} className={QUIET_BUTTON}>
                         {t('We were closed')}
@@ -592,6 +694,7 @@ function EveningOfShop({
                 day={day}
                 known={newest}
                 knownTurn={doorSays ? doorSays.turn : told.current.turn}
+                pageTurn={told.current.turn}
                 shopName={shop.name}
                 why={savedDay?.why}
                 canUndo={canClose}
@@ -668,6 +771,8 @@ interface Opened {
     action: CardOfEvening['action'];
     day: string;
     version: string;
+    /** No press opened it: it was kept with something on it. */
+    isKept?: boolean;
 }
 
 /** A saved day is another version after each save of it. */
@@ -740,15 +845,36 @@ function emptyCost({ today, shops }: TodayValues): Filling {
     };
 }
 
-function AddCost({ ask, isAlone, ...newest }: TodayValues & { isAlone: boolean; ask: Ask }) {
+function AddCost({
+    ask,
+    isAlone,
+    take,
+    ...newest
+}: TodayValues & { isAlone: boolean; ask: Ask; take: { current: TakeCost } }) {
     const { today, shops, people } = newest;
     const { workspace } = usePage<SharedProps>().props;
     const { t, locale } = useTexts();
     const onlyShop = shops.length === 1 ? shops[0] : undefined;
-    const card = useCard('cost.save', emptyCost(newest));
+    const card = useCard('cost.save', emptyCost(newest), undefined, isAsItBegan);
     const fullName = useFullNames();
     useEffect(() => card.act.renew(emptyCost(newest)), [today, shops, people]);
-    const { blanks, says } = card.view;
+    const { blanks, says, words } = card.view;
+    const shopOfCost = shops.find(({ id }) => id === blanks.shop);
+    const nextCost = { ...emptyCost(newest).blanks, shop: blanks.shop, day: blanks.day };
+    const placesInWords = usePlacesOfCost(blanks, shopOfCost, people, {
+        ...nextCost,
+        paid_from: shopOfCost?.drawer_id ?? '',
+    });
+    /** As for "Add a cost", another card would hide the answer to an Undo. */
+    const isUndoing = useRef(false);
+    take.current = (read, words, { shop, day }) => {
+        const { act } = card;
+        if (act.view.busy || act.view.isLocked || isUndoing.current || (act.isSaved ? act.hasNext : act.holdsAnything))
+            return false;
+        const filled = { ...emptyCost(newest).blanks, ...read.blanks, shop, day };
+        act.load({ blanks: filled, filledFrom: '', words: { ...words, read: read.read } });
+        return true;
+    };
     // A cost opens a rest day, and its Undo can close it again, so the evening is asked for after both.
     const receipt = says?.kind === 'saved' ? says : undefined;
     useEffect(() => {
@@ -776,7 +902,8 @@ function AddCost({ ask, isAlone, ...newest }: TodayValues & { isAlone: boolean; 
                     .join(' · ')}
                 hasUndo
                 onUndone={() => void ask(WAIT_MS)}
-                nextLabel={t('Add a cost')}
+                onWaiting={(isWaiting) => (isUndoing.current = isWaiting)}
+                nextLabel={card.act.hasNext ? t('The next cost') : t('Add a cost')}
                 onNext={async () => {
                     const answer = await ask(PAGE_WAIT_MS);
                     // After every failure the next card goes on with what the page has.
@@ -791,6 +918,7 @@ function AddCost({ ask, isAlone, ...newest }: TodayValues & { isAlone: boolean; 
     // A blank that holds a value always has its field, or nobody could clear it.
     return (
         <SaveCard card={card} title={t('Add a cost')} empty={emptyCost(newest)}>
+            {words && <SaidWords card={card} words={words} places={placesInWords} />}
             <TextBlank card={card} name="amount" label={t('How much?')} kind="money" isBig />
             <TextBlank card={card} name="what" label={t('What for?')} kind="words" />
             {blanks.shop !== onlyShop?.id && (

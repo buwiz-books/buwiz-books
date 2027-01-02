@@ -319,7 +319,11 @@ pub fn assert_the_same((how, typing): Typing, text: &str, lists: &Lists, answer:
         return;
     };
     assert_eq!(found(&first, one), found(&second, other), "{how}: {text:?}");
-    assert_eq!(one.open, other.open, "{how}: {text:?}");
+    // What is told about a number has the words as they were typed.
+    let asked = |checked: &Checked| -> Vec<(NumberName, Question)> {
+        checked.open.iter().map(|open| (open.number, open.why)).collect()
+    };
+    assert_eq!(asked(one), asked(other), "{how}: {text:?}");
 }
 
 /// Typed in this way, every number of the text is read and placed the same, or it is asked.

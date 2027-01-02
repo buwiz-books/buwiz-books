@@ -58,7 +58,7 @@ The owner agreed to the plan page (BP-14) before the turn to the engine (BP-13).
 | BP-24 | 2026-12-24 | The list of things that always need a press, and a limit that starts at 20,000. | [engine.md](engine.md#8-alone-or-ask-first) |
 | BP-25 | 2026-12-24 | The app never pays and never erases. | [engine.md](engine.md#8-alone-or-ask-first) |
 | BP-26 | 2026-12-24 | The tax day of a sale never moves. | [engine.md](engine.md#9-undo-and-fixing) |
-| BP-27 | 2026-12-24 | The AI never writes a number. A model may fill a card only after an exam of 40 sentences. | [engine.md](engine.md#4-numbers), [engine.md](engine.md#12-the-ai) |
+| BP-27 | 2026-12-24 | The AI never writes a number. A model may fill a card only after an exam of 44 sentences. | [engine.md](engine.md#4-numbers), [engine.md](engine.md#12-the-ai) |
 | BP-28 | 2026-12-24 | A session is a shortcut for the person, and a wall for a helper and for another program. | [engine.md](engine.md#6-sessions) |
 | BP-29 | 2026-12-24 | A workflow has one to eight steps in a row, without branches. A press turns on one exact version. | [engine.md](engine.md#7-runs-by-itself) |
 | BP-30 | 2026-12-24 | With the BIR: what the app does now, later and never. | [steps/step-4.md](steps/step-4.md) |

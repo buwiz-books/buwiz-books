@@ -1351,6 +1351,7 @@ async fn task_overrides_validate_capabilities_precede_defaults_and_clear_cleanly
         .collect();
     assert!(task_names.contains(&"assistant_plan"));
     assert!(task_names.contains(&"assistant_query_plan"));
+    assert!(task_names.contains(&"evening_words"));
     assert_eq!(initial["task_overrides"]["assistant_plan"], json!([]));
 
     // Unknown task -> 404; wrong capability (text-only model on vision task) -> 422.

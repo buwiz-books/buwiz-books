@@ -171,8 +171,62 @@ export type Says =
     | { kind: 'stopped'; why: string | null }
     | Saved;
 
+/** What the server read in the words, as `src/http/handlers/words.rs` gives it. */
+export interface ReadOfWords {
+    /** Without it the boxes are empty: no model is there, or nobody could read the words. */
+    is_read: boolean;
+    new_people: string[];
+    /** The numbers that wait for the person. */
+    open: OpenNumber[];
+    not_money: string[];
+    taken_back: string[];
+    /** Words for "one" that are most likely no number. */
+    weak: string[];
+    /** The costs that come after this one, each on a card of its own. */
+    waiting?: Blanks[];
+}
+
+export interface OpenNumber {
+    /** Its name in this text. It stays while other numbers get their answer, and a text can have a number twice. */
+    name: string;
+    /** As the sentence has it. */
+    number: string;
+    amounts: string[];
+    times: { count: number; each: string; total: string } | null;
+    /** What is clear about it. With two people or two places the person picks one. */
+    known: {
+        goes_to: string | null;
+        what: string | null;
+        /** The ID of each, or the name of somebody new. */
+        people: string[];
+        places: string[];
+    };
+}
+
+/** What the person said or typed about the day on the card. */
+export interface Words {
+    /** Made once for each text, so that the same text costs one call. */
+    turn_id: string;
+    text: string;
+    /** Nothing until there is an answer. */
+    read?: ReadOfWords;
+}
+
+/** The card for some words: which one it is, and its blanks. */
+export interface CardOfWords {
+    action: 'day.close' | 'cost.save';
+    blanks: Blanks;
+    read: ReadOfWords;
+}
+
+export type AnswerToWords =
+    | { kind: 'card'; card: CardOfWords }
+    | Extract<Says, { kind: 'no_answer' | 'signed_out' | 'stopped' }>;
+
 export interface ActView {
     blanks: Blanks;
+    /** The person fills the boxes of an evening, and not the box for the words. */
+    isByHand: boolean;
     busy: boolean;
     /** The answer to a save is missing, so nothing on the card can change. */
     isLocked: boolean;
@@ -185,6 +239,7 @@ export interface ActView {
     says: Says | null;
     /** The saved day under a fix, as it was when the person opened the fix. */
     under?: DayShown;
+    words?: Words;
     /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
     heard?: Heard;
 }

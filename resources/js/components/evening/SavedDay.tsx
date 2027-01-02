@@ -25,13 +25,16 @@ import type { SharedProps } from '@/types/books';
  * while the network is slow.
  *
  * Decided: when the page brings another state or another save of this day, the card reads the day again in the same way,
- * because an Undo must be for the save that the person sees. The price is one more request when another phone was there.
+ * because an Undo must be for the save that the person sees. The same after a request of its own that got no answer: no
+ * number stands as the one of the day when the page knows a newer save. The price is one more request when another phone
+ * was there.
  */
 export function SavedDay({
     shop,
     day,
     known,
     knownTurn,
+    pageTurn,
     shopName,
     why,
     canUndo,
@@ -53,6 +56,8 @@ export function SavedDay({
     known?: Evening;
     /** When that was asked for, in the count of `nextTurn`. */
     knownTurn: number;
+    /** The same for the newest answer of the page. */
+    pageTurn: number;
     shopName: string;
     /** The sentence of the door, when the day was saved before with another card. */
     why?: string;
@@ -92,6 +97,7 @@ export function SavedDay({
     /** The card read the day again because the page brought another state of it. */
     const [hasChanged, setHasChanged] = useState(false);
     const compared = useRef(known);
+    const comparedTurn = useRef(pageTurn);
 
     // After the Undo of a fix the day is saved as it was before it, with another receipt.
     const saved = now?.state === 'saved' ? now : undefined;
@@ -116,14 +122,18 @@ export function SavedDay({
         if (before) void askPage();
     };
     useEffect(() => {
-        if (!known || compared.current === known || !now || isUndoing || pageAnswer !== 'here') return;
+        // Another request brought the newest values of the page, after the one of this card got none.
+        const isBrought = pageAnswer !== 'asked' && pageTurn > comparedTurn.current;
+        if (!known || compared.current === known || !now || isUndoing || !(pageAnswer === 'here' || isBrought)) return;
         compared.current = known;
+        comparedTurn.current = pageTurn;
+        setPageAnswer('here');
         if (now.state === known.state && (now.receipt_id ?? null) === known.receipt_id) return;
         setBefore(undefined);
         setHasChanged(true);
         // The door was asked later than the page, so its answer is the day as it is now.
         if (knownTurn > (card.view.heard?.turn ?? -1)) void card.act.press();
-    }, [known, now, isUndoing, pageAnswer]);
+    }, [known, pageTurn, now, isUndoing, pageAnswer]);
     useEffect(() => {
         if (now) onRead(card.view.heard);
         if (now && now.state !== 'saved') onNotSaved(now.state);

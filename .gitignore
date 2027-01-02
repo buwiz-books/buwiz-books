@@ -24,6 +24,9 @@
 # Local benchmark reports
 /benchmark/results/
 
+# Local results of the exam of the words
+/exam/evening/results/
+
 # Python cache
 __pycache__/
 *.py[cod]

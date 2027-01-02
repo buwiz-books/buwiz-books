@@ -1,8 +1,14 @@
-//! Reads a sentence about an evening. Pure code: text goes in, and numbers with names and a checked answer come out.
-//! This file holds the words of languages, not of countries.
+//! Reads a sentence about an evening. Text goes in, and numbers with names and a checked answer come out. Only `ask_ai`
+//! and `exam` ask somebody else. This file holds the words of languages, not of countries.
 
+pub mod ask_ai;
+pub mod card;
+pub mod exam;
 pub mod forms;
+mod lost_names;
+pub mod names;
 pub mod numbers;
+pub mod passed;
 mod said;
 pub mod signals;
 pub mod slip;

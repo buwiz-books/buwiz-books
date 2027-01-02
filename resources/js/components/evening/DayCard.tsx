@@ -5,6 +5,7 @@ import { Boxes, type NamedPerson, type OfferedShop } from '@/components/evening/
 import type { Card, Filling } from '@/lib/act';
 import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
+import { SaidWords, usePlacesOfDay } from '@/components/evening/SaidWords';
 import { AskFirst, ShopAndDay, type Unsaved } from '@/components/evening/RestCard';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
@@ -18,6 +19,8 @@ export function DayCard({
     empty,
     isRefused,
     here,
+    onAgain,
+    unsaved,
 }: {
     card: Card;
     shop: OfferedShop;
@@ -25,8 +28,14 @@ export function DayCard({
     empty: Filling;
     isRefused: boolean;
     here: FocusAfterPress['here'];
+    /** Takes the words back into their box. It is for a card that they filled. */
+    onAgain: () => void;
+    /** What that press would take away. */
+    unsaved?: Unsaved;
 }) {
     const { t } = useTexts();
+    const { blanks, words } = card.view;
+    const places = usePlacesOfDay(blanks, shop, people);
     return (
         <SaveCard
             card={card}
@@ -35,19 +44,28 @@ export function DayCard({
             isRefused={isRefused}
             drawShown={(shown) => <DaySum shown={shown} shopId={shop.id} />}
         >
-            <ShopAndDay name={shop.name} day={card.view.blanks.day as string} here={here} />
+            <ShopAndDay name={shop.name} day={blanks.day as string} here={here} />
+            {words && <SaidWords card={card} words={words} places={places} onAgain={onAgain} unsaved={unsaved} />}
             <Boxes card={card} shop={shop} people={people} />
         </SaveCard>
     );
 }
 
-/** Above a card with something on it, of a day that somebody saved on another phone. */
-export function SavedAlready({ unsaved, onLoad }: { unsaved: Unsaved; onLoad: () => Promise<Loaded> }) {
+/** Above the card of a day that somebody saved on another phone. */
+export function SavedAlready({
+    day,
+    unsaved,
+    onLoad,
+}: {
+    day: string;
+    unsaved?: Unsaved;
+    onLoad: () => Promise<Loaded>;
+}) {
     const { t, locale } = useTexts();
     return (
         <div className="space-y-3">
             <p role="status" className="rounded-xl bg-slate-100 px-4 py-3 text-base font-medium dark:bg-slate-800">
-                {t(':day is saved already. Nothing was changed.', { day: dayInWords(unsaved.day, locale, 'long') })}
+                {t(':day is saved already. Nothing was changed.', { day: dayInWords(day, locale, 'long') })}
             </p>
             <AskFirst label={t('Load again')} unsaved={unsaved} go={onLoad} />
         </div>

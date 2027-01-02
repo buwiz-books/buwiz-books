@@ -1,9 +1,9 @@
-import type { ComponentType } from 'react';
+import { type ComponentType } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import { BookOpen, CalendarDays, Languages, LogOut, Smartphone, Store } from 'lucide-react';
+import { SignOut } from '@/components/SignOut';
 import { useIsTouch } from '@/hooks/useBreakpoint';
 import { hasAllBusinesses } from '@/lib/atHand';
-import { signOut } from '@/lib/signOut';
 import { useTexts } from '@/lib/texts';
 import { workspacePath, type AtHand, type SharedProps } from '@/types/books';
 
@@ -59,10 +59,10 @@ export function SimpleMenu({ atHand, onNavigate }: { atHand: AtHand; onNavigate?
                     </li>
                 ))}
                 <li>
-                    <button type="button" onClick={() => signOut(props.auth.user?.id)} className={LINE}>
+                    <SignOut className={LINE}>
                         <LogOut className="h-5 w-5 shrink-0" />
                         {t('Sign out')}
-                    </button>
+                    </SignOut>
                 </li>
             </ul>
         </nav>

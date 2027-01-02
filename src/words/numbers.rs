@@ -9,7 +9,7 @@ use std::str::FromStr;
 use laravel::numeric::Decimal;
 use serde::{Deserialize, Serialize};
 
-use super::forms::{DatePart, Item, Known, Says, matching_a_count, matching_a_date};
+use super::forms::{DatePart, Item, Known, Says, is_title, matching_a_count, matching_a_date};
 use super::signals::{
     Each, after_tig, changes_the_number, each_sign, each_word, is_a_signal, is_arrow, is_filler, is_harmless,
     is_other_money, is_other_money_code, is_other_money_sign, is_short_form, joins_a_scale, leaves_the_number,
@@ -274,7 +274,7 @@ pub fn cut(text: &str, lists: &Lists) -> Result<Cut, TooLong> {
     find_the_marks(&mut tokens);
     let mut ends = ends(&tokens);
     keep_the_thousands_whole(&tokens, &mut ends);
-    find_the_names(&mut tokens, &ends, &Known::of(lists));
+    find_the_names(text, &mut tokens, &mut ends, &Known::of(lists));
     keep_the_dates_whole(&tokens, &mut ends);
     let is_turned = text
         .chars()
@@ -626,7 +626,7 @@ fn items<'a>(tokens: &'a [Token], clause: Range<usize>, runs: &[ReadRun]) -> Vec
             match token.sort {
                 _ if token.is_money_mark => {}
                 Sort::Mark(',' | ';') => items.push(Item::Comma),
-                Sort::Mark('.') if is_point_of_a_month(tokens, at) => {}
+                Sort::Mark('.') if token.is_in_a_name || is_point_of_a_month(tokens, at) => {}
                 Sort::Mark(sign) => items.push(Item::Sign(sign)),
                 Sort::Word | Sort::Digits => items.push(word),
             }
@@ -925,7 +925,7 @@ fn plain(sign: char) -> char {
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(sign as u32 - 0xFEE0).unwrap_or(sign),
         '\u{2010}'..='\u{2013}' | '\u{2212}' => '-',
         '\u{2018}'..='\u{201B}' | '\u{2032}' | '\u{B4}' | '`' => '\'',
-        '\u{D7}' => 'x',
+        '\u{D7}' => '*',
         '\n' | '\r' => '\n',
         _ if sign.is_whitespace() => ' ',
         _ => sign,
@@ -956,27 +956,97 @@ impl Plain {
     }
 }
 
-/// The plain form of a whole word or name, in small letters.
-pub(super) fn plain_key(text: &str) -> String {
-    name_key(&Plain::of(text).signs.iter().collect::<String>())
+/// The letters, the digits or the sign of a text that stand together, as a name is compared with it.
+#[derive(Debug, Clone)]
+pub(super) struct Spelled {
+    /// The bytes of the text.
+    pub at: Range<usize>,
+    pub key: String,
+    /// The whole token, on the first piece of it: "ma'am" and "7.50" are one.
+    pub token: Option<String>,
+    /// Whether the token ends with this piece.
+    pub is_end: bool,
+    pub is_a_sign: bool,
+    pub is_a_title: bool,
+}
+
+/// A text as names are looked for in it.
+///
+/// Decided: names and numbers come out of one cut, because a name that a second cut does not see is lost without a
+/// question. What stands beside a name can join or part its signs, so a name is compared by the pieces of its tokens, and
+/// begins and ends with a token. The price is that a sign inside a listed name has to be in the sentence too. An
+/// underscore is a space.
+pub(super) fn spelled(text: &str) -> Vec<Spelled> {
+    let Plain { signs, places } = Plain::of(text);
+    let mut all: Vec<Spelled> = Vec::new();
+    for token in split(&signs).into_iter().filter(|token| token.sort != Sort::Mark('_')) {
+        let key = name_key(&token.typed);
+        let is_a_title = is_title(&key);
+        let mut whole = Some(key);
+        let mut start = token.start;
+        while start < token.end_of_all {
+            let kind = kind_of(signs[start]);
+            let same = signs[start..token.end_of_all].iter().take_while(|sign| {
+                let other = kind_of(**sign);
+                kind != Kind::Sign && (other == kind || unicode_normalization::char::is_combining_mark(**sign))
+            });
+            let end = start + same.count().max(1);
+            all.push(Spelled {
+                at: places[start].start..places[end - 1].end,
+                key: name_key(&signs[start..end].iter().collect::<String>()),
+                token: whole.take(),
+                is_end: end == token.end_of_all,
+                is_a_sign: kind == Kind::Sign,
+                is_a_title,
+            });
+            start = end;
+        }
+    }
+    all
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Letter,
+    Digit,
+    Sign,
+}
+
+fn kind_of(sign: char) -> Kind {
+    match sign {
+        _ if sign.is_numeric() => Kind::Digit,
+        _ if is_letter_or_digit(sign) => Kind::Letter,
+        _ => Kind::Sign,
+    }
 }
 
 fn is_letter_or_digit(sign: char) -> bool {
     sign.is_alphanumeric() || unicode_normalization::char::is_combining_mark(sign)
 }
 
-fn tokens(text: &str) -> Vec<Token> {
-    let Plain { signs, places } = Plain::of(text);
-    let mut tokens: Vec<Token> = Vec::new();
+/// A token before anything is known of it, by its place in the signs of the plain text.
+struct Bare {
+    start: usize,
+    /// Before the point of a money mark.
+    end: usize,
+    /// With that point.
+    end_of_all: usize,
+    typed: String,
+    key: String,
+    sort: Sort,
+}
+
+/// The one place that splits a text.
+fn split(signs: &[char]) -> Vec<Bare> {
+    let mut all = Vec::new();
     let mut start = 0;
-    let mut end_of_the_last_mark = None;
     while let Some(&sign) = signs.get(start) {
         if sign == ' ' {
             start += 1;
             continue;
         }
         let end = if is_letter_or_digit(sign) {
-            without_a_times_sign(&signs, start, end_of_token(&signs, start))
+            without_a_times_sign(signs, start, end_of_token(signs, start))
         } else {
             start + 1
         };
@@ -988,17 +1058,44 @@ fn tokens(text: &str) -> Vec<Token> {
         } else {
             (name_key(&typed), Sort::Word)
         };
+        // The point in "Php. 500" is a part of the money mark.
+        let has_a_point = matches!(key.as_str(), "php" | "p") && is_point_before_a_number(signs, end);
+        let end_of_all = end + usize::from(has_a_point);
+        all.push(Bare {
+            start,
+            end,
+            end_of_all,
+            typed,
+            key,
+            sort,
+        });
+        start = end_of_all;
+    }
+    all
+}
+
+fn tokens(text: &str) -> Vec<Token> {
+    let Plain { signs, places } = Plain::of(text);
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut end_of_the_last_mark = None;
+    for bare in split(&signs) {
+        let Bare {
+            start,
+            end_of_all: end,
+            typed,
+            key,
+            sort,
+            ..
+        } = bare;
         let parts_for_each = match sort {
             Sort::Word => after_tig(&key).and_then(|number| number_words(number.trim_start_matches('-'))),
             Sort::Digits | Sort::Mark(_) => None,
         };
         let is_plain_word = sort == Sort::Word && parts_for_each.is_none();
-        // The point in "Php. 500" is a part of the money mark, and the one in "Feb.18" is no point of the number.
+        // The one in "Php. 500" is a part of the money mark, and the one in "Feb.18" is no point of the number.
         let comes_after_a_point = end_of_the_last_mark == Some(start)
             || (signs[..start].ends_with(&['.']) && tokens.len() > 1 && is_point_of_a_month(&tokens, tokens.len() - 1));
-        let has_a_point = matches!(key.as_str(), "php" | "p") && is_point_before_a_number(&signs, end);
-        let end = end + usize::from(has_a_point);
-        end_of_the_last_mark = has_a_point.then_some(end);
+        end_of_the_last_mark = (bare.end < end).then_some(end);
         tokens.push(Token {
             at: places[start].start..places[end - 1].end,
             has_its_point: is_short_form(&key) && signs.get(end) == Some(&'.'),
@@ -1015,7 +1112,6 @@ fn tokens(text: &str) -> Vec<Token> {
             sort,
             has_a_sign_before: !comes_after_a_point && has_a_sign_before(&signs[..start]),
         });
-        start = end;
     }
     tokens
 }
@@ -1030,12 +1126,19 @@ fn find_the_marks(tokens: &mut [Token]) {
     }
 }
 
-/// A number and a word for money are never a name: an amount must not vanish. No name goes over the end of a sentence.
-fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
-    let mut end_of_a_listed_name = 0;
+/// A number and a word for money are never a name: an amount must not vanish. No name goes over the end of a sentence, and
+/// the point in a listed name ends none.
+fn find_the_names(text: &str, tokens: &mut [Token], ends: &mut [End], known: &Known) {
+    let whole_names = known.whole_names(text);
     for position in 0..tokens.len() {
-        let here = tokens[position..].iter().map(Token::said);
-        end_of_a_listed_name = end_of_a_listed_name.max(position + known.length_of_a_name(here));
+        let at = tokens[position].at.clone();
+        let name = whole_names
+            .iter()
+            .find(|name| name.start <= at.start && at.end <= name.end);
+        let is_whole = name.is_some();
+        if name.is_some_and(|name| at.end < name.end) {
+            ends[position] = End::No;
+        }
         let token = &tokens[position];
         let can_be_one = token.sort == Sort::Word
             && !token.is_number()
@@ -1048,9 +1151,9 @@ fn find_the_names(tokens: &mut [Token], ends: &[End], known: &Known) {
             .take_while(|at| ends[*at] != End::Sentence);
         let before = before.filter(|at| tokens[*at].sort != Sort::Mark('.'));
         let before = before.map(|at| tokens[at].said());
-        let is_whole = position < end_of_a_listed_name;
         let is_a_name = can_be_one && known.is_a_name_here(before, (&token.key, &token.typed), is_whole);
-        tokens[position].is_in_a_name = is_whole && tokens[position].is_number();
+        tokens[position].is_in_a_name =
+            is_whole && (tokens[position].is_number() || tokens[position].sort == Sort::Mark('.'));
         if is_a_name {
             tokens[position].name = Some(std::mem::take(&mut tokens[position].key));
         }
@@ -1120,13 +1223,23 @@ fn end_of_token(signs: &[char], start: usize) -> usize {
         }
         let is_inside = signs
             .get(end + 1)
-            .is_some_and(|after| joins(&signs[start..end], *next, *after));
+            .is_some_and(|after| joins(&signs[start..end], *next, *after))
+            && !is_mark_of_a_number(signs, end + 1);
         if !is_inside {
             break;
         }
         end += 2;
     }
     end
+}
+
+/// "Php 500" and "P500" in "Dodong-Php 500" and "Dodong-P500".
+fn is_mark_of_a_number(signs: &[char], start: usize) -> bool {
+    let word: String = signs[start..].iter().take_while(|sign| sign.is_alphabetic()).collect();
+    let after = &signs[start + word.chars().count()..];
+    let mut number = after.iter().skip_while(|sign| matches!(sign, '.' | ' '));
+    let key = word.to_lowercase();
+    (is_money_word(&key) || key == "p") && number.next().is_some_and(char::is_ascii_digit)
 }
 
 fn joins(token: &[char], sign: char, after: char) -> bool {

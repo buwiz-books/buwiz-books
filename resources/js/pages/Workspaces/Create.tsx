@@ -2,12 +2,12 @@ import { useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { ArrowLeft, Building2, Globe, Sparkles } from 'lucide-react';
+import { SignOut } from '@/components/SignOut';
 import { Combobox } from '@/components/ui/Combobox';
 import { AppLayout } from '@/layouts/AppLayout';
 import { COMMON_TIMEZONES, SUPPORTED_CURRENCIES } from '@/lib/constants';
 import { countryOptions, startValuesForCountry } from '@/lib/country';
 import { formatMoney, getCurrencyMeta } from '@/lib/money';
-import { signOut } from '@/lib/signOut';
 import { workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -60,7 +60,7 @@ export default function WorkspaceCreate({
     defaultCurrency = 'PHP',
     defaultTimezone = 'Asia/Manila',
 }: WorkspaceCreateProps) {
-    const { auth, workspace, workspaces, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
+    const { workspace, workspaces, can_create_workspace: canCreateWorkspace } = usePage<SharedProps>().props;
     const [slugTouched, setSlugTouched] = useState(false);
     const [currencyTouched, setCurrencyTouched] = useState(false);
     const [timezoneTouched, setTimezoneTouched] = useState(false);
@@ -144,13 +144,12 @@ export default function WorkspaceCreate({
                             Back to {workspaces[0].name}
                         </Link>
                     )}
-                    <button
-                        type="button"
-                        onClick={() => signOut(auth.user?.id)}
+                    <SignOut
+                        askedClassName="mt-3"
                         className="mt-3 h-11 w-full rounded-xl text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                         Sign out
-                    </button>
+                    </SignOut>
                 </main>
             </div>
         );

@@ -80,6 +80,13 @@ describe('Microphone ownership', () => {
     });
 });
 
+it('listens in the language that it is given, and else in the one of the browser', () => {
+    const { Speech, sessions } = createMockSpeechClass();
+    for (const language of ['fil-PH', 'en-PH', undefined] as const) listen(Speech, false, vi.fn(), vi.fn(), language);
+    startConversation(Speech, { onTranscript: vi.fn(), onSend: vi.fn(), onEnd: vi.fn() });
+    expect(sessions.map(({ lang }) => lang)).toEqual(['fil-PH', 'en-PH', undefined, undefined]);
+});
+
 describe('F12.1 speech support fallback', () => {
     it('reports HTTPS requirement when insecure and browser fallback when unsupported', () => {
         const insecure = speechSupport({ isSecureContext: false } as unknown as Window);

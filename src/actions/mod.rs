@@ -5,7 +5,7 @@ pub(crate) mod books;
 #[cfg(test)]
 mod books_tests;
 mod cost_save;
-mod cost_words;
+pub(crate) mod cost_words;
 mod day_close;
 mod day_fix;
 mod day_rest;

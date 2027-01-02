@@ -65,6 +65,13 @@ impl AiLimits {
 }
 
 #[derive(Debug, Clone, Section)]
+pub struct EveningWords {
+    /// A model with made-up answers for tests and pictures. A live server does not read it.
+    #[env("BOOKS_EVENING_WORDS_TEST_MODEL")]
+    pub test_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Section)]
 pub struct SignUp {
     #[env("BOOKS_SIGN_UP")]
     pub mode: Option<String>,

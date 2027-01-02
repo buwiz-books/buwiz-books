@@ -1,4 +1,4 @@
-//! The 40 sentences of exam/evening/sentences.json with their right answers, and with broken ones. No AI is called.
+//! The 44 sentences of exam/evening/sentences.json with their right answers, and with broken ones. No AI is called.
 
 use std::collections::BTreeMap;
 
@@ -180,7 +180,7 @@ fn code(why: Question) -> String {
 }
 
 #[test]
-fn all_40_right_answers_give_the_right_blanks() {
+fn all_44_right_answers_give_the_right_blanks() {
     let exam = exam();
     let (mut may_be_saved, mut wait) = (0, 0);
     for (position, sentence) in exam.sentences.iter().enumerate() {
@@ -220,15 +220,15 @@ fn all_40_right_answers_give_the_right_blanks() {
             .collect();
         assert_eq!(total(sentence, all), sentence.total, "sentence {no}");
     }
-    assert_eq!((may_be_saved, wait), (32, 8));
+    assert_eq!((may_be_saved, wait), (34, 10));
 }
 
 #[test]
-fn the_40_sentences_are_mixed_as_planned() {
+fn the_44_sentences_are_mixed_as_planned() {
     let exam = exam();
     let count = |is_one: &dyn Fn(&Sentence) -> bool| exam.sentences.iter().filter(|sentence| is_one(sentence)).count();
-    assert_eq!(exam.sentences.len(), 40);
-    for (language, expected) in [("tagalog", 14), ("english", 10), ("mixed", 16)] {
+    assert_eq!(exam.sentences.len(), 44);
+    for (language, expected) in [("tagalog", 15), ("english", 12), ("mixed", 17)] {
         assert_eq!(count(&|sentence| sentence.language == language), expected, "{language}");
     }
     for (kind, expected) in [
@@ -240,10 +240,11 @@ fn the_40_sentences_are_mixed_as_planned() {
         ("correction", 4),
         ("new_name", 3),
         ("trick", 2),
+        ("other_place", 4),
     ] {
         assert_eq!(count(&|sentence| sentence.kind == kind), expected, "{kind}");
     }
-    assert_eq!(count(&|sentence| sentence.answer.action == SlipAction::DayClose), 34);
+    assert_eq!(count(&|sentence| sentence.answer.action == SlipAction::DayClose), 38);
     assert_eq!(count(&|sentence| sentence.answer.action == SlipAction::CostSave), 6);
 }
 
@@ -319,5 +320,5 @@ fn broken_answers_are_never_ready_to_save() {
             }
         }
     }
-    assert_eq!((broken, ready), (120, 0));
+    assert_eq!((broken, ready), (132, 0));
 }

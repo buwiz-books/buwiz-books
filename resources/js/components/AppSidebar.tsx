@@ -30,6 +30,7 @@ import {
     X,
 } from 'lucide-react';
 import { OrganizationSwitcher } from '@/components/OrganizationSwitcher';
+import { SignOut } from '@/components/SignOut';
 import { AssistantNavSlot } from '@/components/assistant/api';
 import { useStagedCommitPermitted } from '@/components/review/stagedCommit';
 import { useSidebar } from '@/components/SidebarContext';
@@ -37,7 +38,6 @@ import { useTheme } from '@/components/ThemeContext';
 import { useIsCompactNav } from '@/hooks/useBreakpoint';
 import { hasAllBusinesses } from '@/lib/atHand';
 import { isPhilippineWorkspace } from '@/lib/country';
-import { signOut } from '@/lib/signOut';
 import { canDraftJournals, workspacePath } from '@/types/books';
 import type { SharedProps } from '@/types/books';
 
@@ -180,10 +180,6 @@ export function AppSidebar() {
             return cleanUrl === item.matchPrefix || cleanUrl.startsWith(`${item.matchPrefix}/`);
         }
         return cleanUrl === item.href;
-    };
-
-    const handleLogout = () => {
-        signOut(auth.user?.id);
     };
 
     const ThemeIcon = mode === 'dark' ? Moon : mode === 'system' ? Monitor : Sun;
@@ -366,7 +362,7 @@ export function AppSidebar() {
 
                 {auth.user && (
                     <div
-                        className={`flex items-center gap-2.5 rounded-xl bg-slate-50 p-2 dark:bg-slate-900 ${
+                        className={`relative flex items-center gap-2.5 rounded-xl bg-slate-50 p-2 dark:bg-slate-900 ${
                             effectiveCollapsed ? 'justify-center' : ''
                         }`}
                     >
@@ -401,15 +397,14 @@ export function AppSidebar() {
                                 >
                                     <ShieldCheck className="h-3.5 w-3.5" />
                                 </Link>
-                                <button
-                                    type="button"
-                                    onClick={handleLogout}
+                                <SignOut
                                     title="Sign out"
                                     aria-label="Sign out"
+                                    askedClassName="absolute inset-x-0 bottom-0 z-10"
                                     className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
                                 >
                                     <LogOut className="h-3.5 w-3.5" />
-                                </button>
+                                </SignOut>
                             </div>
                         )}
                     </div>

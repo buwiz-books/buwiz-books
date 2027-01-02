@@ -1,0 +1,22 @@
+{
+  "output_dir": "exam/evening/results",
+  "max_cost_usd": "5",
+  "models": [
+    {
+      "kind": "anthropic",
+      "model_id": "claude-haiku-4-5",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "supports_json_schema": true,
+      "input_cost_per_mtok_usd": "1.00",
+      "output_cost_per_mtok_usd": "5.00"
+    },
+    {
+      "kind": "openai",
+      "model_id": "gpt-4.1-mini",
+      "api_key_env": "OPENAI_API_KEY",
+      "supports_json_schema": true,
+      "input_cost_per_mtok_usd": "0.40",
+      "output_cost_per_mtok_usd": "1.60"
+    }
+  ]
+}

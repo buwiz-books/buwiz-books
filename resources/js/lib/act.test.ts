@@ -1,8 +1,10 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActView, Answer, Blanks, Receipt } from '@/types/act';
 import { storageOf } from './testStorage';
 import { Act, LOOK_AFTER_MS, type ActOptions, type Filling } from './act';
 import { WAIT_MS } from './askPage';
+import { markSignOut } from './mayKeep';
 
 const KEEP_AS = 'books.act.1:1:carinderia:cost.save';
 const TYPED: Blanks = { what: 'Ice', amount: '90' };
@@ -264,7 +266,7 @@ describe('the table of the answers', () => {
     const actions: Array<[string, Partial<ActOptions>]> = [
         ...['cost.save', 'shop.save', 'day.close', 'day.rest'].map((action): [string, Partial<ActOptions>] => [
             action,
-            { action, keepAs: `books.act.1:1:carinderia:${action}` },
+            { action, keepAs: `books.act.1:1:carinderia:${action}`, isEmpty: () => true },
         ]),
         // Its key is the receipt, so nothing is kept for it.
         ['undo', { action: 'undo', keepAs: undefined, ownKey: 'receipt-1' }],
@@ -1087,4 +1089,60 @@ describe('a phone that lacks something', () => {
         expect(act.view.says).toMatchObject({ kind: 'saved', how: 'done' });
         expect(new Set(sent.map((request) => request.repeat_key)).size).toBe(1);
     });
+});
+
+/** The card of a cost whose words name a second one, with its save on its way. */
+async function saveTheFirstOfTwo(come: Promise<Reply>): Promise<{ act: Act; pressed: Promise<void> }> {
+    const act = open({ userId: '1' });
+    replies.push(READY);
+    const read = { is_read: true, new_people: [], open: [], not_money: [], taken_back: [], weak: [] };
+    const waiting = [{ what: 'Soap', amount: '250' }];
+    const words = { turn_id: 'turn-1', text: 'Ice 90 and soap 250', read: { ...read, waiting } };
+    act.load({ blanks: TYPED, filledFrom: '', words });
+    await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
+    replies.push(come);
+    const pressed = act.press();
+    await vi.advanceTimersByTimeAsync(0);
+    return { act, pressed };
+}
+
+it.each([
+    ['the tab has no other card', false],
+    ['the tab has a card of its own', true],
+])('a Sign out in another tab before the answer leaves nothing of the person: %s', async (_name, hasOther) => {
+    for (const isSignedOut of [false, true]) {
+        phone.clear();
+        tab.clear();
+        let come: (reply: Reply) => void = () => {};
+        const { act, pressed } = await saveTheFirstOfTwo(new Promise((resolve) => (come = resolve)));
+        if (hasOther) tab.set(KEEP_AS, JSON.stringify({ key: 'card-other', blanks: EMPTY }));
+        if (isSignedOut) {
+            phone.clear();
+            markSignOut('1');
+        }
+        come(DONE);
+        await pressed;
+        const everything = JSON.stringify([[...phone], [...tab]]);
+        expect(everything.includes('Soap')).toBe(!isSignedOut);
+        if (isSignedOut) expect([...phone.keys()]).toEqual(['books.signed_out.1:1']);
+        act.close();
+    }
+});
+
+it('only one place writes to the phone for a person', () => {
+    const root = 'resources/js';
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) =>
+        /(?<!\.test|testStorage)\.tsx?$/.test(name),
+    );
+    const filesWith = (words: RegExp) =>
+        files.filter((name) => words.test(readFileSync(`${root}/${name}`, 'utf8'))).sort();
+    expect(filesWith(/phoneStorage\s*(\.set\b|\[)/)).toEqual(['lib/mayKeep.ts']);
+    // The look of the page, the voice and the columns of a list are no card.
+    expect(filesWith(/\blocalStorage\b/)).toEqual([
+        'components/ThemeContext.tsx',
+        'components/assistant/speech.ts',
+        'components/evening/testEvening.tsx',
+        'components/ledger/ledgerColumns.ts',
+        'lib/phoneStorage.ts',
+    ]);
 });

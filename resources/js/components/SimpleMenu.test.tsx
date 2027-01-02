@@ -26,6 +26,11 @@ vi.mock('@/lib/signOut', () => ({ signOut }));
 
 const device = vi.hoisted(() => ({ isTouch: true }));
 
+vi.mock('react', async (original) => {
+    const react = await original<object>();
+    const { testHooks } = await import('@/components/reconciliations/testMount');
+    return { ...react, ...testHooks };
+});
 vi.mock('@inertiajs/react', () => ({ Link: 'a', router: {}, usePage: () => page }));
 vi.mock('@/hooks/useBreakpoint', () => ({ useIsTouch: () => device.isTouch }));
 
