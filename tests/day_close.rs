@@ -1094,6 +1094,16 @@ async fn a_wrong_amount_leaves_nothing_behind(app: Application) -> laravel::Resu
         said(&answer),
         "Line 1, amount: Write an amount, such as 1,500 or 90.50. Line 2, person: Fill this in."
     );
+    assert_eq!(
+        answer["blanks"][0]["lines"],
+        json!([
+            { "line": 1, "blank": "amount", "why": "Write an amount, such as 1,500 or 90.50." },
+            { "line": 2, "blank": "person", "why": "Fill this in." },
+        ])
+    );
+    let no_sale = json!({ "money_in_no_sale": [{ "why": "deposit", "amount": "9" }] });
+    let answer = close(&jen, "day-key-1", with(evening.clone(), no_sale), json!({})).await?;
+    assert_eq!(answer["blanks"][0].get("lines"), None, "{answer}");
     // A save that is only asked has made the row of the day on its way, and it is not there afterwards.
     let asked = with(
         evening.clone(),

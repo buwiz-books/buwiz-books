@@ -3,6 +3,7 @@ import type { ComponentType } from 'react';
 import { Link, usePage } from '@inertiajs/react';
 import {
     BookOpen,
+    CalendarDays,
     ClipboardCheck,
     ChevronLeft,
     ChevronRight,
@@ -57,11 +58,15 @@ export function AppSidebar() {
     const [mobileOpen, setMobileOpen] = useState(false);
 
     const slug = workspace?.slug ?? '';
+    const hasShop = workspaces.some((business) => business.slug === slug && business.has_shop);
     const canCreateEntry = workspace ? canDraftJournals(workspace.role) : false;
     const stagedCommitPermitted = useStagedCommitPermitted(slug);
 
     const accountingItems: NavItem[] = slug
         ? [
+              ...(hasShop
+                  ? [{ key: 'today', label: 'Today', href: workspacePath(slug, '/today'), icon: CalendarDays }]
+                  : []),
               {
                   key: 'dashboard',
                   label: 'Overview',

@@ -29,6 +29,8 @@ export interface WorkspaceSummary {
     is_practice?: boolean;
     closed_through: string | null;
     has_accounts: boolean;
+    /** Whether it has an open shop. Only `workspaces` has it. */
+    has_shop?: boolean;
 }
 
 export type RealtimeEventName =

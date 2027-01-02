@@ -377,7 +377,7 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
     let user_id = user.id as i64;
     let user_email = user.email.to_lowercase();
 
-    let outcome: Result<(String, String), (StatusCode, &'static str)> = with_admin_context(async move || {
+    let outcome: Result<(String, String, bool), (StatusCode, &'static str)> = with_admin_context(async move || {
         let row: Option<InvitationDetailsRow> = db::query!(
             "SELECT wi.id, wi.workspace_id, w.name AS workspace_name, w.slug AS workspace_slug,
                     w.functional_currency, wi.email, wi.role, u.name AS invited_by_name,
@@ -457,11 +457,15 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
         .dispatch()
         .await?;
 
-        Ok(Ok((row.workspace_slug, row.role)))
+        let has_shop: Option<bool> =
+            db::query!("SELECT EXISTS(SELECT 1 FROM shops WHERE workspace_id = {ws_id} AND closed_on IS NULL)")
+                .scalar()
+                .await?;
+        Ok(Ok((row.workspace_slug, row.role, has_shop == Some(true))))
     })
     .await?;
 
-    let (workspace_slug, role) = match outcome {
+    let (workspace_slug, role, has_shop) = match outcome {
         Ok(res) => res,
         // The invitation page says why the link doesn't work any more.
         Err((StatusCode::NOT_FOUND | StatusCode::GONE, _)) if is_inertia(&request) => {
@@ -474,9 +478,10 @@ pub async fn accept(auth: Auth<User>, Params(token): Params<String>, request: Re
         Err((_, msg)) => laravel::abort!(400, "{msg}"),
     };
 
+    let page = if has_shop { "today" } else { "transactions" };
     Ok(saved(
         is_inertia(&request),
-        Redirect::to(format!("/w/{workspace_slug}/transactions")),
+        Redirect::to(format!("/w/{workspace_slug}/{page}")),
         Json(json!({
             "accepted": true,
             "workspace_slug": workspace_slug,

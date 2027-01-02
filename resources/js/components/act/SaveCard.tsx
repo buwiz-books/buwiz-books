@@ -6,9 +6,11 @@ import {
     QuestionCard,
     BIG_BUTTON,
     QUIET_BUTTON,
-    useFocusBack,
+    moveFocus,
+    useFocusAfterPress,
 } from '@/components/act/QuestionCard';
 import type { Card, Filling } from '@/lib/act';
+import { dayInWords } from '@/lib/dayInWords';
 import { formatMoney } from '@/lib/money';
 import { useTexts } from '@/lib/texts';
 import type { Shown } from '@/types/act';
@@ -34,6 +36,8 @@ export function SaveCard({
     title,
     empty,
     onLoadAgain = async () => 'loaded',
+    drawShown = (shown) => <ShownLines shown={shown} />,
+    isRefused = false,
     children,
 }: {
     card: Card;
@@ -41,50 +45,59 @@ export function SaveCard({
     empty: Filling;
     /** Fills the card with what is there now, and says whether it did. Only a card that changes something needs it. */
     onLoadAgain?: () => Promise<Loaded>;
+    /** How the card shows what the door worked out. */
+    drawShown?: (shown: Shown) => ReactNode;
+    /** The page knows that the door refuses this card now. So it has no Save, and no sentence that asks for a press. */
+    isRefused?: boolean;
     children: ReactNode;
 }) {
     const { view, act } = card;
     const { t } = useTexts();
     const { isLoading, failure, start, forget } = useLoad(onLoadAgain);
     const form = useRef<HTMLFormElement>(null);
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
 
     useEffect(forget, [view.says]);
 
+    // A card that comes back with its sentence, because the day is open again, was not pressed.
+    const told = useRef(view.says);
     useEffect(() => {
+        if (told.current === view.says) return;
+        told.current = view.says;
         if (view.says?.kind !== 'needs_blank') return;
         const why = form.current?.querySelector('[role="alert"]');
-        why?.parentElement?.querySelector<HTMLElement>('input, select')?.focus();
+        moveFocus(why?.parentElement?.querySelector<HTMLElement>('input, select'));
     }, [view.says]);
 
     return (
         <form
             ref={form}
+            tabIndex={-1}
             noValidate
             aria-label={title}
             onSubmit={(event) => {
                 event.preventDefault();
-                void act.press();
+                if (!isRefused) void act.press();
             }}
-            className={CARD}
+            className={`${CARD} focus:outline-none`}
         >
             {/* While a press is on its way the blanks are only read-only, so the focus and the keyboard of the phone stay. */}
             <fieldset disabled={view.isLocked || isLoading} aria-disabled={view.busy} className="min-w-0 space-y-5">
                 {children}
             </fieldset>
-            {view.shown && <ShownLines shown={view.shown} />}
+            {view.shown && drawShown(view.shown)}
             {failure ? (
                 <NotLoaded failure={failure} isKept={act.isKept} />
-            ) : (
+            ) : isRefused ? null : (
                 <Note says={view.says} isLocked={view.isLocked} isKept={act.isKept} />
             )}
-            {view.says?.kind === 'question' ? (
+            {isRefused ? null : view.says?.kind === 'question' ? (
                 <QuestionCard
                     card={card}
                     question={view.says.question}
                     again={t('Save')}
                     onNo={() => {
-                        focusBack.close();
+                        focus.pressed();
                         act.no(empty);
                     }}
                 />
@@ -93,11 +106,18 @@ export function SaveCard({
                     {t('Load again')}
                 </button>
             ) : (
-                <button ref={focusBack.button} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
+                <button ref={focus.here} type="submit" aria-disabled={view.busy} className={BIG_BUTTON}>
                     {view.busy ? t('One moment…') : view.isLocked ? t('Save again') : t('Save')}
                 </button>
             )}
-            {view.canLeave && !view.busy && <LeaveCard onLeave={() => act.leave(empty)} />}
+            {view.canLeave && !view.busy && (
+                <LeaveCard
+                    onLeave={() => {
+                        act.leave(empty);
+                        form.current?.focus();
+                    }}
+                />
+            )}
         </form>
     );
 }
@@ -105,12 +125,12 @@ export function SaveCard({
 function LeaveCard({ onLeave }: { onLeave: () => void }) {
     const { t } = useTexts();
     const [isAsking, setIsAsking] = useState(false);
-    const focusBack = useFocusBack();
+    const focus = useFocusAfterPress();
 
     if (!isAsking) {
         return (
             <button
-                ref={focusBack.button}
+                ref={focus.here}
                 type="button"
                 onClick={() => setIsAsking(true)}
                 className="mx-auto flex min-h-11 items-center px-3 text-base font-semibold text-slate-700 underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-[var(--color-app-action-primary)] dark:text-slate-300"
@@ -127,7 +147,7 @@ function LeaveCard({ onLeave }: { onLeave: () => void }) {
             <button
                 type="button"
                 onClick={() => {
-                    focusBack.close();
+                    focus.pressed();
                     setIsAsking(false);
                 }}
                 className={QUIET_BUTTON}
@@ -140,14 +160,18 @@ function LeaveCard({ onLeave }: { onLeave: () => void }) {
 
 /** What the door worked out. No number here comes from the blanks. */
 export function ShownLines({ shown }: { shown: Shown }) {
-    const { t } = useTexts();
+    const { t, locale } = useTexts();
     const places = shown.places ?? [];
     if (shown.lines.length === 0 && places.length === 0) return null;
     return (
         <ul className="divide-y divide-slate-200 rounded-xl bg-slate-50 px-4 text-sm text-slate-700 dark:divide-slate-800 dark:bg-slate-950 dark:text-slate-300">
-            {shown.lines.map((line) => (
-                <li key={`${line.account_id}:${line.side}`} className="flex justify-between gap-3 py-2.5">
-                    <span className="min-w-0 wrap-anywhere">{line.account}</span>
+            {shown.lines.map((line, position) => (
+                <li key={`${position}:${line.account_id}`} className="flex justify-between gap-3 py-2.5">
+                    <span className="min-w-0 wrap-anywhere">
+                        {[line.account, line.person?.name, line.day && dayInWords(line.day, locale, 'long')]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </span>
                     <span className="tabular-figures shrink-0 font-semibold">
                         {line.side === 'credit' && '−'}
                         {formatMoney(line.amount, shown.currency, { everyDigit: true })}

@@ -1,14 +1,21 @@
+/** One line of a list, by the names of its blanks. */
+export type Line = Record<string, string>;
+
 /** What a person filled in, by the names of the blanks. Everything is text, and only yes or no is a boolean. */
-export type Blanks = Record<string, string | boolean>;
+export type Blanks = Record<string, string | boolean | Line[]>;
 
 export interface Answers {
     another_one?: true;
     write_today?: true;
+    gap?: string;
+    owed_before?: Record<string, boolean>;
 }
 
 export interface NeedsBlank {
     name: string;
     why: string;
+    /** Everything that `why` says, when it is about lines of a list: the position from 1 on, and the blank of the line. */
+    lines?: Array<{ line: number; blank: string; why: string }>;
 }
 
 export interface ShownLine {
@@ -16,16 +23,43 @@ export interface ShownLine {
     account: string;
     side: 'debit' | 'credit';
     amount: string;
+    /** The part of an evening that it belongs to. */
+    part?: string;
+    person?: { name: string } | null;
+    /** Only when the line is on another day than the card. */
+    day?: string;
+}
+
+/** What only the closing of a day shows. */
+export interface EveningShown {
+    sold: string;
+    /** Whether the total that the person typed is the sum. Nothing without such a total. */
+    it_fits: boolean | null;
+    gap: string | null;
+    open_days_before: string[];
+    /** Costs that the drawer paid before the closing. */
+    saved_earlier: Array<{ what: string; amount: string }>;
 }
 
 /** What the door shows before a save. A shop has places and no lines. */
-export interface Shown {
+export interface Shown extends Partial<EveningShown> {
     currency?: string;
     lines: ShownLine[];
     places?: Array<{ place: string; name: string; is_new: boolean }>;
     /** The shop as it is, for a card of a shop that is there already. */
     shop_now?: { updated_at: string } | null;
     seen_hash: string;
+}
+
+/** One day of a shop, as `day.show` gives it. */
+export interface DayShown {
+    day: string;
+    currency: string;
+    state: 'open' | 'saved' | 'rest';
+    numbers: { sold: string; stays_for_tomorrow: string | null; to_box: string | null } | null;
+    /** Only of a saved day. */
+    saved_at?: string;
+    receipt_id?: string;
 }
 
 export interface Receipt {
@@ -39,17 +73,21 @@ export interface Receipt {
 export type Question =
     | { question: 'another_one'; words: string }
     | { question: 'closed_month'; words: string }
-    | ({ question: 'look_again'; words: string } & Shown);
+    | ({ question: 'look_again'; words: string } & Shown)
+    | { question: 'gap'; words: string }
+    | { question: 'owed_before'; words: string; person: string }
+    | { question: 'check_numbers'; words: string };
 
 /** The answers of the door, as `Answer` in `src/actions/door.rs`. */
 export type Answer =
     | ({ answer: 'ready' } & Shown)
+    | ({ answer: 'shown' } & DayShown)
     | { answer: 'done'; receipt: Receipt }
     | { answer: 'already_done'; receipt: Receipt }
     | { answer: 'already_taken_back'; receipt: Receipt }
     | { answer: 'needs_blank'; blanks: NeedsBlank[] }
     | ({ answer: 'question' } & Question)
-    | { answer: 'refused'; why: string; receipt?: Receipt };
+    | { answer: 'refused'; why: string; receipt?: Receipt; fix_day?: { shop: string; day: string } };
 
 export type Outcome =
     | Answer
@@ -63,6 +101,10 @@ export interface Saved {
     kind: 'saved';
     how: 'done' | 'already_done' | 'already_taken_back' | 'other_values';
     receipt: Receipt;
+    /** The person pressed for this answer, so the focus goes to it. */
+    isPressed?: boolean;
+    /** What the door says when something else is saved already. */
+    why?: string;
 }
 
 export type Says =
@@ -86,5 +128,17 @@ export interface ActView {
     canLeave: boolean;
     /** What the door showed for exactly these blanks. */
     shown: Shown | null;
+    /** The day that a card of `day.show` asked for. */
+    day?: DayShown;
     says: Says | null;
+    /** What is saved for the day of the card, by the last answer of the door that says so, and its turn. */
+    heard?: Heard;
+}
+
+/** What the door said of a day, and in which turn it was asked. `state` is there when the door was asked for the day itself. */
+export interface Heard {
+    day: unknown;
+    state?: DayShown['state'];
+    receipt: Pick<Receipt, 'id' | 'action'> | null;
+    turn: number;
 }

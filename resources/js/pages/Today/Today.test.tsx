@@ -139,10 +139,19 @@ async function save(mounted: Mounted, ...next: typeof replies) {
 
 const TODAY: TodayShowProps = {
     canSave: true,
+    canClose: true,
     canSetUpShops: true,
+    evening: null,
     today: '2027-01-18',
     shops: [
-        { id: 'shop-1', name: 'The Carinderia', drawer_id: 'drawer', places: [{ id: 'drawer', name: 'Cash on Hand' }] },
+        {
+            id: 'shop-1',
+            name: 'The Carinderia',
+            drawer_id: 'drawer',
+            has_drawer: true,
+            has_box: false,
+            places: [{ id: 'drawer', name: 'Cash on Hand', takes_money: false, is_wallet: false }],
+        },
     ],
     people: [
         { id: 'dodong', name: 'Dodong' },
@@ -172,7 +181,7 @@ const isReadOnly = (mounted: Mounted) => mounted.find((props) => 'disabled' in p
 const dayIs =
     (today: string, shops = TODAY.shops, day_ends_in = DAY) =>
     () =>
-        new Response(JSON.stringify({ today, day_ends_in, shops, people: TODAY.people }));
+        new Response(JSON.stringify({ today, day_ends_in, shops, people: TODAY.people, evening: null }));
 
 it('the day is the one of the business when the page is seen again, and on the next card', async () => {
     const mounted = mount(<TodayShow {...TODAY} />);
@@ -355,8 +364,11 @@ it('a page from the history of the browser shows the shop that was set up after 
 });
 
 describe('a cost card when the shops are others now', () => {
-    const places = [{ id: 'drawer-2', name: 'Drawer The Carwash' }];
-    const two = [...TODAY.shops, { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', places }];
+    const places = [{ id: 'drawer-2', name: 'Drawer The Carwash', takes_money: false, is_wallet: false }];
+    const two = [
+        ...TODAY.shops,
+        { id: 'shop-2', name: 'The Carwash', drawer_id: 'drawer-2', has_drawer: true, has_box: false, places },
+    ];
 
     async function seenAgain(shops: typeof two) {
         await vi.advanceTimersByTimeAsync(0);
@@ -548,33 +560,20 @@ it('a save on its way holds back the blanks and the chips', async () => {
     expect(valueOf(mounted, 'amount')).toBe('90');
 });
 
-/** Whether the button with this label takes the focus when it comes back. */
-function focusesOnItsReturn(mounted: Mounted, label: string, close: () => void): boolean {
-    close();
-    const focus = vi.fn();
-    const draw = mounted.find((props) => props.children === label && 'ref' in props).ref as (element: object) => void;
-    draw({ focus });
-    draw({ focus });
-    return focus.mock.calls.length === 1;
-}
-
 it('the focus goes to the first missing blank, or to the question', async () => {
-    const mounted = mount(<TodayShow {...TODAY} />);
-    const focus = vi.fn();
-    const blank = { querySelector: (names: string) => (names === 'input, select' ? { focus } : null) };
-    const form = mounted.find((props) => 'onSubmit' in props).ref as { current: object };
-    form.current = { querySelector: (name: string) => (name === '[role="alert"]' ? { parentElement: blank } : null) };
+    const focused: Array<Record<string, unknown>> = [];
+    const mounted = mount(<TodayShow {...TODAY} />, (element) => void focused.push(element));
     await save(mounted, { answer: 'needs_blank', blanks: [{ name: 'amount', why: 'Fill this in.' }] });
     mounted.text();
-    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focused.map(({ id }) => id)).toEqual(['amount']);
 
     await save(mounted, { answer: 'question', question: 'another_one', words: 'Is this another one?' });
-    const question = mounted.find((props) => props.role === 'alertdialog');
-    expect(question.tabIndex).toBe(-1);
-    (question.ref as (element: object) => void)({ focus });
-    expect(focus).toHaveBeenCalledTimes(2);
+    mounted.text();
+    expect(focused.slice(1)).toMatchObject([{ role: 'alertdialog', tabIndex: -1 }]);
 
-    expect(focusesOnItsReturn(mounted, 'Save', () => mounted.click('No'))).toBe(true);
+    mounted.click('No');
+    mounted.text();
+    expect(focused.slice(2)).toMatchObject([{ type: 'submit', children: 'Save' }]);
 });
 
 it('a cost of Monday comes back on Tuesday with its day, unless the person said that it is there already', async () => {
@@ -597,7 +596,8 @@ it('a cost of Monday comes back on Tuesday with its day, unless the person said 
 });
 
 it('a locked card asks before it is left', async () => {
-    const mounted = mount(<TodayShow {...TODAY} />);
+    const focused: unknown[] = [];
+    const mounted = mount(<TodayShow {...TODAY} />, ({ children }) => void focused.push(children));
     mounted.change('amount', '90');
     await look(READY);
     await save(mounted, 'lost');
@@ -607,7 +607,8 @@ it('a locked card asks before it is left', async () => {
     const question = 'It may be saved. Look at the entries first. Leave it?';
     mounted.click('Leave this one');
     expect(mounted.text()).toContain(question);
-    expect(focusesOnItsReturn(mounted, 'Leave this one', () => mounted.click('Keep'))).toBe(true);
+    mounted.click('Keep');
+    expect(focused.at(-1)).toBe('Leave this one');
     expect(mounted.text()).not.toContain(question);
     expect(valueOf(mounted, 'amount')).toBe('90');
 
@@ -645,6 +646,21 @@ it('an Undo that asks to look again is repeated with its own word', async () => 
     await load(mounted, 'Undo');
     expect(sent.at(-1)).toMatchObject({ save: true, seen_hash: 'hash-2' });
     expect(mounted.text()).toContain('Taken back');
+});
+
+it('"with other values" goes with the Undo of that save', async () => {
+    const mounted = mount(<TodayShow {...TODAY} />);
+    mounted.change('amount', '95');
+    await look(READY);
+    const why = 'This was saved before, with other values. Nothing was changed.';
+    await save(mounted, { answer: 'refused', why, receipt: ICE.receipt }, READY);
+    mounted.text();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mounted.text()).toContain('with other values');
+    replies.push({ answer: 'done', receipt: RECEIPT });
+    await load(mounted, 'Undo');
+    expect(mounted.text()).toContain('Taken back');
+    expect(mounted.text()).not.toContain('with other values');
 });
 
 it.each(['done', 'already_taken_back'])('an Undo says itself that it is taken back: %s', async (answer) => {
@@ -899,15 +915,24 @@ it('a person who is not offered any more stands on the kept card, and can be cle
     await vi.advanceTimersByTimeAsync(0);
     expect(again.text()).toContain('Who got it?—');
     again.change('who_got_it', '');
-    expect(again.text()).not.toContain('Who got it?');
+    expect(again.text()).toContain('Who got it?');
+    expect(again.text()).not.toContain('—');
     await look(READY);
+    replies.push(READY);
+    const third = mount(<TodayShow {...TODAY} people={[]} />);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(valueOf(third, 'who_got_it')).toBe('');
     await save(again, { answer: 'done', receipt: { ...RECEIPT, blanks: { amount: '90', day: '2027-01-18' } } });
     expect(sent.at(-1)).toMatchObject({ save: true, blanks: { amount: '90', who_got_it: '' } });
     expect(again.text()).toContain('Saved');
 });
 
 it.each([
-    ['the place', { shops: [{ ...TODAY.shops[0], drawer_id: null, places: [] }] }, 'Paid from—'],
+    [
+        'the place',
+        { shops: [{ ...TODAY.shops[0], drawer_id: null, has_drawer: false, has_box: false, places: [] }] },
+        'Paid from—',
+    ],
     ['the shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }, 'Which shop?—The CarinderiaPaid from—'],
 ])('a blank of a kept cost that holds a value has its field: %s', async (_name, now, words) => {
     const first = mount(<TodayShow {...TODAY} />);
@@ -932,9 +957,13 @@ it('a blank of a kept shop that holds a value has its field', async () => {
 
 it.each([
     ['a person', 'who_got_it', { people: [] }],
-    ['a place', 'paid_from', { shops: [{ ...TODAY.shops[0], drawer_id: null, places: [] }] }],
+    [
+        'a place',
+        'paid_from',
+        { shops: [{ ...TODAY.shops[0], drawer_id: null, has_drawer: false, has_box: false, places: [] }] },
+    ],
     ['a shop', 'shop', { shops: [{ ...TODAY.shops[0], id: 'shop-2' }] }],
-])('a kept choice that is gone is empty after the next change: %s', async (_name, blank, now) => {
+])('a choice that is not offered any more stays on a cost, and the door refuses it: %s', async (_name, blank, now) => {
     const first = mount(<TodayShow {...TODAY} />);
     first.change('who_got_it', 'dodong');
     await save(first, 'lost');
@@ -942,27 +971,36 @@ it.each([
 
     const again = mount(<TodayShow {...TODAY} {...now} />);
     await vi.advanceTimersByTimeAsync(0);
-    expect(sent.at(-1)?.blanks[blank]).not.toBe('');
+    const kept = sent[0].blanks[blank];
+    expect(kept).not.toBe('');
+    await save(again, { answer: 'refused', why: 'It is not in this business.' });
     again.change('amount', '90');
-    await look(READY);
-    expect(sent.at(-1)?.blanks[blank]).toBe('');
-    expect(again.text()).not.toMatch(/not in this business|No answer/);
-    expect(again.text()).toContain('Save');
-    if (blank === 'shop') expect(again.text()).toContain('Which shop?');
+    await look({ answer: 'refused', why: 'It is not in this business.' });
+    expect(sent.at(-1)?.blanks[blank]).toBe(kept);
+    expect(again.text()).toContain('—');
+    await save(again, { answer: 'refused', why: 'It is not in this business.' });
+    expect(again.text()).toContain('It is not in this business.');
 });
 
-it('a kept person who does not close the shop any more is empty after the next change', async () => {
+it('a person who does not close the shop any more stays on its card, and the door refuses them', async () => {
     const first = mount(shopPage({ ...CARWASH, who_closes: '1' }));
     await save(first, 'lost');
     replies.push({ answer: 'refused', why: 'The person who closes is not in this business.' });
     const again = mount(<TodayShop canSave shops={[CARWASH]} people={[]} />);
     await vi.advanceTimersByTimeAsync(0);
-    const names = () => JSON.stringify(again.find((props) => props.id === 'who_closes').children);
-    expect(names()).toContain('"—"');
+    const has = () => again.text().includes('Who closes?—');
+    expect(has()).toBe(true);
+    const why = 'The person who closes is not in this business.';
+    await save(again, { answer: 'refused', why });
     again.change('name', 'Carwash');
-    expect(names()).not.toContain('"—"');
+    expect(has()).toBe(true);
+    await look({ answer: 'refused', why });
+    expect(sent.at(-1)?.blanks.who_closes).toBe('1');
+    await save(again, { answer: 'refused', why });
+    expect(again.text()).toContain(why);
+    again.change('who_closes', '');
+    expect(has()).toBe(false);
     await look({ ...READY, shop_now: { updated_at: SAVED_AT } });
-    expect(sent.at(-1)?.blanks.who_closes).toBe('');
 });
 
 it('a new shop whose answer was lost locks the card, and the next one is another shop', async () => {

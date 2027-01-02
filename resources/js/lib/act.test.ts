@@ -149,15 +149,25 @@ describe('the table of the answers', () => {
     };
     const NEEDS_BLANK: Answer = { answer: 'needs_blank', blanks: [{ name: 'what', why: 'Fill this in.' }] };
     it.each<[string, Reply, object, 'shown' | 'hidden', 'locked'?]>([
-        ['done', DONE, { kind: 'saved', how: 'done', receipt: RECEIPT }, 'hidden'],
-        ['already done', ALREADY_DONE, { kind: 'saved', how: 'already_done', receipt: RECEIPT }, 'hidden'],
+        ['done', DONE, { kind: 'saved', how: 'done', receipt: RECEIPT, isPressed: true }, 'hidden'],
+        [
+            'already done',
+            ALREADY_DONE,
+            { kind: 'saved', how: 'already_done', receipt: RECEIPT, isPressed: true },
+            'hidden',
+        ],
         [
             'already taken back',
             { answer: 'already_taken_back', receipt: RECEIPT },
-            { kind: 'saved', how: 'already_taken_back', receipt: RECEIPT },
+            { kind: 'saved', how: 'already_taken_back', receipt: RECEIPT, isPressed: true },
             'hidden',
         ],
-        ['saved with other values', OTHER_VALUES, { kind: 'saved', how: 'other_values', receipt: RECEIPT }, 'hidden'],
+        [
+            'saved with other values',
+            OTHER_VALUES,
+            { kind: 'saved', how: 'other_values', receipt: RECEIPT, why: OTHER_VALUES.why, isPressed: true },
+            'hidden',
+        ],
         [
             'needs a blank',
             NEEDS_BLANK,
@@ -221,12 +231,10 @@ describe('the table of the answers', () => {
             const requests = sent.length;
             card.change({ amount: '95' });
             card.load({ blanks: EMPTY, filledFrom: '' });
-            card.follow({ choices: () => ({ what: [] }) });
             card.renew(NEXT);
             await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
             expect(sent).toHaveLength(requests);
             expect(card.view).toMatchObject({ blanks: TYPED, isLocked: true, says: { kind: 'no_answer' } });
-            card.follow({});
             assertOneCard(card);
         }
         const card = await reload(again, 'lost');
@@ -252,6 +260,60 @@ describe('the table of the answers', () => {
         expect(again.view.says?.kind).toBe(lock === 'locked' ? 'no_answer' : 'saved');
         assertOneCard(again);
     });
+
+    const actions: Array<[string, Partial<ActOptions>]> = [
+        ...['cost.save', 'shop.save', 'day.close', 'day.rest'].map((action): [string, Partial<ActOptions>] => [
+            action,
+            { action, keepAs: `books.act.1:1:carinderia:${action}` },
+        ]),
+        // Its key is the receipt, so nothing is kept for it.
+        ['undo', { action: 'undo', keepAs: undefined, ownKey: 'receipt-1' }],
+    ];
+    const receipts: Array<[string, Answer]> = [
+        ['done', DONE],
+        ['already done', ALREADY_DONE],
+        ['refused, because it is saved', OTHER_VALUES],
+    ];
+    const rows = actions.flatMap(([action, options]) =>
+        receipts.flatMap(([name, answer]) =>
+            (['look', 'save'] as const).map((how) => ({ action, options, name, answer, how })),
+        ),
+    );
+    it.each(rows)(
+        'the receipt opens a locked card of $action, by its $how: $name',
+        async ({ options, answer, how }) => {
+            const opens = async (...next: Reply[]) => {
+                replies.push(...next);
+                const act = open({ blanks: TYPED, ...options });
+                await vi.advanceTimersByTimeAsync(0);
+                return act;
+            };
+            const isUndo = options.ownKey !== undefined;
+            const first = await opens(...(isUndo ? [READY] : []));
+            if (!isUndo) await press(first, READY);
+            await press(first, 'lost');
+            expect(first.view).toMatchObject({ isLocked: true, says: { kind: 'no_answer' } });
+            expect(phone.size).toBe(isUndo ? 0 : 1);
+
+            let act = first;
+            if (how === 'save') {
+                await press(act, answer);
+            } else {
+                act.close();
+                act = await opens(answer);
+            }
+            expect(act.view).toMatchObject({ isLocked: false, busy: false, says: { kind: 'saved' } });
+            if (answer === OTHER_VALUES) expect(act.view.says).toMatchObject({ why: OTHER_VALUES.why });
+            expect(act.view.heard?.receipt).toEqual(RECEIPT);
+            expect(tab.size + phone.size).toBe(0);
+
+            act.close();
+            const later = await opens(...(isUndo ? [ALREADY_DONE] : []));
+            expect(later.view.isLocked).toBe(false);
+            expect(later.view.says?.kind).toBe(isUndo ? 'saved' : undefined);
+            if (!isUndo) expect(later.isUntouched).toBe(true);
+        },
+    );
 
     it.each<[string, Answer, object, string]>([
         ['another one', ANOTHER_ONE, { another_one: true }, 'hash-1'],
@@ -369,7 +431,7 @@ it('a locked card can be left after a second try without an answer', async () =>
     assertOneCard(act);
 
     act.leave(NEXT);
-    expect(act.view).toEqual({
+    expect(act.view).toMatchObject({
         blanks: EMPTY,
         busy: false,
         isLocked: false,
@@ -418,7 +480,14 @@ it('a new key comes only after done', async () => {
     assertOneCard(act);
 
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: EMPTY, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
+    expect(act.view).toMatchObject({
+        blanks: EMPTY,
+        busy: false,
+        isLocked: false,
+        canLeave: false,
+        shown: null,
+        says: null,
+    });
     replies.push(READY);
     act.change(TYPED);
     await vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
@@ -429,7 +498,14 @@ it('numbers that are not saved stay for the next card', async () => {
     const act = await openWithIce();
     await press(act, OTHER_VALUES);
     act.next(NEXT);
-    expect(act.view).toEqual({ blanks: TYPED, busy: false, isLocked: false, canLeave: false, shown: null, says: null });
+    expect(act.view).toMatchObject({
+        blanks: TYPED,
+        busy: false,
+        isLocked: false,
+        canLeave: false,
+        shown: null,
+        says: null,
+    });
 });
 
 it('a double tap sends one request', async () => {
@@ -461,6 +537,64 @@ it('a look says nothing about a number that is half typed', async () => {
         expect(act.view).toMatchObject({ shown: null, says: null });
     }
     expect(phone.size).toBe(0);
+});
+
+describe('an answer replaces what the card said', () => {
+    const NEEDS_BLANK: Answer = { answer: 'needs_blank', blanks: [{ name: 'what', why: 'Fill this in.' }] };
+    const WHY = { kind: 'refused', why: 'This day is after today.' };
+    const OTHER: Answer = { answer: 'refused', why: 'A cost is saved for this day.' };
+    const BEFORE: Array<[string, Reply]> = [
+        ['refused', REFUSED],
+        ['needs_blank', NEEDS_BLANK],
+        ['question', ANOTHER_ONE],
+        ['no_answer', 'lost'],
+        ['signed_out', { status: 401, body: {} }],
+        ['stopped', { status: 403, body: { message: 'Not you.' } }],
+    ];
+    /** A press that looks gets the first answer, and then a look without a press the second one. */
+    const looksAfter = async (first: Reply, second: Reply, options: Partial<ActOptions> = {}) => {
+        const act = open(options);
+        act.change(TYPED);
+        await press(act, first);
+        replies.push(second);
+        act.look();
+        await vi.advanceTimersByTimeAsync(0);
+        return act;
+    };
+
+    it.each(BEFORE)('ready takes the sentence away: %s', async (kind, first) => {
+        const act = await looksAfter(first, READY);
+        expect(views.some(({ says }) => says?.kind === kind)).toBe(true);
+        expect(act.view).toMatchObject({ busy: false, says: null, shown: { seen_hash: 'hash-1' } });
+    });
+
+    it.each(BEFORE)('another refusal takes its place: %s', async (_kind, first) => {
+        const act = await looksAfter(first, OTHER);
+        expect(act.view).toMatchObject({
+            shown: null,
+            says: { kind: 'refused', why: 'A cost is saved for this day.' },
+        });
+    });
+
+    it.each<[string, Reply, Reply, object | null]>([
+        ['the same refusal', REFUSED, REFUSED, WHY],
+        ['the same blank', NEEDS_BLANK, NEEDS_BLANK, { kind: 'needs_blank' }],
+        ['the same question', ANOTHER_ONE, ANOTHER_ONE, { kind: 'question' }],
+        ['a blank after a refusal', REFUSED, NEEDS_BLANK, null],
+        ['a question after a refusal', REFUSED, ANOTHER_ONE, null],
+        ['a question after a blank', NEEDS_BLANK, CLOSED_MONTH, null],
+        ['no answer, so the one before is the newest', REFUSED, 'lost', WHY],
+    ])('a look that is not ready: %s', async (_name, first, second, says) => {
+        const { view } = await looksAfter(first, second);
+        expect(view.shown).toBeNull();
+        if (says) expect(view.says).toMatchObject(says);
+        else expect(view.says).toBeNull();
+    });
+
+    it('the receipt of another card takes it away on an evening', async () => {
+        const act = await looksAfter(REFUSED, OTHER_VALUES, { action: 'day.close' });
+        expect(act.view).toMatchObject({ blanks: TYPED, shown: null, says: null });
+    });
 });
 
 it('an answer about older numbers does not count', async () => {
@@ -496,7 +630,6 @@ describe('what the page has now', () => {
     const MONDAY = '2027-01-18';
     const TUESDAY = '2027-01-19';
     const typed = { ...TYPED, day: MONDAY, who_got_it: 'dodong' };
-    const people = (...ids: string[]) => ({ choices: () => ({ who_got_it: ids }) });
     const look = () => vi.advanceTimersByTimeAsync(LOOK_AFTER_MS);
 
     it('only an untouched card follows the day, and the next one is untouched again', async () => {
@@ -529,7 +662,6 @@ describe('what the page has now', () => {
         expect(act.view.says).toEqual({ kind: 'signed_out' });
 
         const again = await reload(act, READY);
-        again.follow(people());
         again.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
         expect(again.view.blanks).toEqual({ ...TYPED, day: MONDAY });
         replies.push(READY);
@@ -546,7 +678,6 @@ describe('what the page has now', () => {
         act.change(TYPED);
         await look();
         await press(act, 'lost');
-        act.follow(people());
         expect(act.view.blanks).toEqual(typed);
         await press(act, ALREADY_DONE);
         expect(sent.at(-1)).toEqual(sent[1]);
@@ -569,16 +700,12 @@ describe('what the page has now', () => {
             ['needs a blank', NEEDS_BLANK, which === 'Save again' ? 'no_answer' : 'needs_blank'],
         ])('%s', async (_name, answer, says) => {
             const act = open({ blanks: { ...typed, ...EMPTY } });
-            act.follow(people('dodong'));
             replies.push(READY);
             act.change(TYPED);
             await look();
             if (which === 'Save again') await press(act, 'lost');
-            // The day is over, and the person is not in the business any more.
-            const arrives = () => {
-                act.follow(people('nena'));
-                act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
-            };
+            // The day is over.
+            const arrives = () => act.renew({ blanks: { ...EMPTY, day: TUESDAY }, filledFrom: '' });
             arrives();
             await press(act, answer);
             arrives();
@@ -591,24 +718,26 @@ describe('what the page has now', () => {
             if (says !== 'question' && says !== 'refused') return;
             replies.push(READY);
             act.change({ amount: '95' });
-            expect(act.view.blanks).toEqual({ ...typed, amount: '95', who_got_it: '' });
+            expect(act.view.blanks).toEqual({ ...typed, amount: '95' });
             await look();
         });
     });
 
-    it('a kept choice that is gone stays until the person changes a blank', async () => {
+    it('a choice that the door refuses stays until the person takes another one', async () => {
         const gone: Answer = { answer: 'refused', why: 'The person who got it is not in this business.' };
         const act = open({ blanks: typed });
         await press(act, 'lost');
         const again = await reload(act, gone);
-        again.follow(people('nena'));
         expect(again.view.blanks).toEqual(typed);
         await press(again, gone);
         expect(again.view.says).toMatchObject({ kind: 'refused' });
         replies.push(READY);
         again.change(TYPED);
         await look();
-        expect(again.view.blanks).toEqual({ ...typed, who_got_it: '' });
+        expect(again.view.blanks).toEqual(typed);
+        replies.push(READY);
+        again.change({ who_got_it: '' });
+        await look();
         await press(again, DONE);
         assertOneCard(again);
     });

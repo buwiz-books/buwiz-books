@@ -13,6 +13,7 @@ pub mod day_sum;
 pub(crate) mod door;
 pub(crate) mod evening;
 pub mod kinds;
+pub mod paper_rules;
 pub mod receipts;
 mod shop_save;
 mod start_numbers;

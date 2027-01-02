@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Act, Filling, Offered } from '@/lib/act';
+import type { Act, Filling } from '@/lib/act';
 import type { Blanks, Receipt } from '@/types/act';
 import TodayShop, { type TodayShopProps } from '@/pages/Today/Shop';
 import TodayShow, { type TodayShowProps } from '@/pages/Today/Show';
@@ -24,9 +24,8 @@ vi.mock('@/layouts/SimpleLayout', () => ({ SimpleLayout: ({ children }: { childr
 // The page is drawn once for each answer, so the card stays the same between two drawings.
 vi.mock('@/lib/act', async (load) => {
     const real = await load<typeof import('@/lib/act')>();
-    const useCard = (action: string, filling: Filling, offered: Offered) => {
+    const useCard = (action: string, filling: Filling) => {
         page.act ??= new real.Act({ url: '/w/carinderia/act', action, ...filling });
-        page.act.follow(offered);
         return { view: page.act.view, act: page.act };
     };
     return { ...real, useCard };
@@ -34,16 +33,20 @@ vi.mock('@/lib/act', async (load) => {
 
 const TODAY: TodayShowProps = {
     canSave: true,
+    canClose: true,
     canSetUpShops: true,
+    evening: null,
     today: '2027-01-18',
     shops: [
         {
             id: 'shop-1',
             name: 'The Carinderia',
             drawer_id: 'drawer-1',
+            has_drawer: true,
+            has_box: false,
             places: [
-                { id: 'drawer-1', name: 'Cash on Hand' },
-                { id: 'gcash', name: 'GCash' },
+                { id: 'drawer-1', name: 'Cash on Hand', takes_money: false, is_wallet: false },
+                { id: 'gcash', name: 'GCash', takes_money: true, is_wallet: true },
             ],
         },
     ],
@@ -134,7 +137,14 @@ it('the only shop and its drawer are picked, and of two shops the person picks',
     expect(page.act!.view.blanks).toMatchObject({ shop: 'shop-1', paid_from: 'drawer-1', day: '2027-01-18' });
 
     page.act = undefined;
-    const carwash = { id: 'shop-2', name: 'The Carwash', drawer_id: null, places: [{ id: 'bank', name: 'Bank' }] };
+    const carwash = {
+        id: 'shop-2',
+        name: 'The Carwash',
+        drawer_id: null,
+        has_drawer: false,
+        has_box: false,
+        places: [{ id: 'bank', name: 'Bank', takes_money: true, is_wallet: false }],
+    };
     const two = { ...TODAY, shops: [...TODAY.shops, carwash] };
     expect(draw(two)).toContain('Which shop?');
     expect(draw(two)).not.toContain('Paid from');

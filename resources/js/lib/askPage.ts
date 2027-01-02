@@ -5,6 +5,9 @@ import { workspacePath, type SharedProps } from '@/types/books';
 
 /** How long a person waits who can not go on without the answer. A later answer counts as none. */
 export const WAIT_MS = 30_000;
+/** The order in which the page and its cards asked, because the answer to the newest question knows the newest. */
+let turns = 0;
+export const nextTurn = () => ++turns;
 /** How long the page waits when it can go on with what it has. */
 export const PAGE_WAIT_MS = 5_000;
 
@@ -55,6 +58,8 @@ export function isSignedOut({ status, headers }: Response): boolean {
  *
  * Decided: the server says in how many seconds the day ends, because the clock and the zone of a phone can be others.
  * The price is one timer for each page that is open, which asks each minute while no answer has the day.
+ *
+ * `path` names what the page shows now. The page asks again as soon as it is another one.
  */
 export function useNewest<Values extends object>(
     path: string,
@@ -64,6 +69,13 @@ export function useNewest<Values extends object>(
     const { auth, workspace } = usePage<SharedProps>().props;
     const [userId] = useState(auth.user?.id);
     const [newest, setNewest] = useState(given);
+    /** The turn of the request that brought `newest`. */
+    const [turn, setTurn] = useState(0);
+    /** The path of that request. */
+    const [answered, setAnswered] = useState('');
+    const pathNow = useRef(path);
+    pathNow.current = path;
+    const lastAsked = useRef<string>(undefined);
     const asked = useRef(0);
     const shown = useRef(0);
     /** The newest request has no answer yet. */
@@ -71,10 +83,12 @@ export function useNewest<Values extends object>(
     const isOpen = useRef(false);
     const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
-    const ask = async (waitMs: number): Promise<PageAnswer<Values>> => {
+    const ask = async (waitMs: number, askedPath = pathNow.current): Promise<PageAnswer<Values>> => {
         const mine = ++asked.current;
+        const turnOfThis = nextTurn();
+        lastAsked.current = askedPath;
         isAsking.current = true;
-        const answer = await askPage(workspacePath(workspace?.slug ?? '', path), userId, waitMs);
+        const answer = await askPage(workspacePath(workspace?.slug ?? '', askedPath), userId, waitMs);
         if (mine === asked.current) isAsking.current = false;
         const { day_ends_in: dayEndsIn, ...rest } = answer.kind === 'values' ? answer.values : {};
         const hasDay = typeof dayEndsIn === 'number' && isWhole(rest as Partial<Values>);
@@ -86,6 +100,8 @@ export function useNewest<Values extends object>(
             if (hasDay) {
                 shown.current = mine;
                 setNewest(rest as Values);
+                setTurn(turnOfThis);
+                setAnswered(askedPath);
             }
         }
         if (hasDay) return { kind: 'values', values: rest as Values };
@@ -99,7 +115,6 @@ export function useNewest<Values extends object>(
 
     useEffect(() => {
         isOpen.current = true;
-        void ask(PAGE_WAIT_MS);
         const askWhenSeen = () => {
             if (document.visibilityState === 'visible') askByItself();
         };
@@ -113,5 +128,9 @@ export function useNewest<Values extends object>(
         };
     }, []);
 
-    return { newest, ask };
+    useEffect(() => {
+        if (lastAsked.current !== path && answered !== path) void ask(PAGE_WAIT_MS);
+    }, [path]);
+
+    return { newest, turn, answered, ask };
 }

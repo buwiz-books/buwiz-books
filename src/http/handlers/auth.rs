@@ -245,7 +245,8 @@ pub async fn home(Authenticated(user): Authenticated<User>) -> laravel::Result<R
 
 async fn start_page(user_id: i64) -> laravel::Result<String> {
     Ok(match workspace_to_open(user_id).await? {
-        Some(slug) => format!("/w/{slug}"),
+        Some((slug, true)) => format!("/w/{slug}/today"),
+        Some((slug, false)) => format!("/w/{slug}"),
         None => "/workspaces/create".to_string(),
     })
 }
@@ -254,11 +255,12 @@ pub(crate) fn see_other(location: impl Into<String>) -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, location.into())]).into_response()
 }
 
-/// The business that the person opened last, or the oldest one when there is none or the person left it.
-async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
+/// The business that the person opened last, or the oldest one when there is none or the person left it, and whether it has
+/// an open shop.
+async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<(String, bool)>> {
     with_admin_context(async move || {
         db::query!(
-            "SELECT w.slug
+            "SELECT w.slug, EXISTS(SELECT 1 FROM shops s WHERE s.workspace_id = w.id AND s.closed_on IS NULL)
              FROM workspaces w
              INNER JOIN workspace_members wm ON wm.workspace_id = w.id
              INNER JOIN users u ON u.id = wm.user_id
@@ -266,7 +268,7 @@ async fn workspace_to_open(user_id: i64) -> laravel::Result<Option<String>> {
              ORDER BY w.id IS NOT DISTINCT FROM u.last_workspace_id DESC, w.created_at ASC, wm.created_at ASC, wm.id ASC
              LIMIT 1"
         )
-        .scalar()
+        .select_one_as()
         .await
     })
     .await

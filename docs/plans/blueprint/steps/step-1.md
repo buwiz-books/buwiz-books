@@ -445,10 +445,10 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 |---|---|---|
 | ready (the press was only a look) | The lines, and "Is this right? Press again." | kept |
 | done, already_done | The saved card, with the values of the receipt | dropped. The next card is empty and has a new key. |
-| already_taken_back | The saved card, "Taken back" | dropped. The numbers stay in the boxes, with a new key. |
+| already_taken_back | The saved card, "Taken back" | dropped. The numbers stay in the boxes, with a new key. Those of an evening are kept under it at once. |
 | refused with a receipt (saved before, with other values) | The saved card with what was saved, and the sentence of the door | the same |
-| needs_blank | The sentence at each blank | kept |
-| question another_one | The question. Yes looks again with the answer. No ends the card, because the person says that this cost is there already. | kept, with the answer. After No dropped, and an empty card has a new key. |
+| needs_blank | The sentence at each blank. For the lines of a list the answer has `lines` too: the position from 1 on, the blank of the line, and its sentence. The card shows that sentence at exactly that box, without the number of the line | kept |
+| question another_one | The question. Yes looks again with the answer. No ends the card, because the person says that this cost is there already. In an evening No goes back to the boxes, because the cost is one line of it. | kept, with the answer. After No dropped, and an empty card has a new key. An evening is kept. |
 | question closed_month | The question. Yes looks again with the answer, No goes back. | kept, with the answer |
 | question look_again | The question and the new lines. Its Save saves these. | kept |
 | refused | The sentence of the door | kept |
@@ -460,7 +460,7 @@ This list is planned on nine defaults that the owner has not confirmed: D-01 to 
 
 | Where | What it holds | Until |
 |---|---|---|
-| The tab (sessionStorage: one tab, survives a reload) | The card that this tab shows, once it was typed on or pressed: key, blanks, answers, and whether it is locked | a receipt, "Leave it", "No" to "another one?", another shop, Sign out in this tab, or the tab is closed |
+| The tab (sessionStorage: one tab, survives a reload) | The card that this tab shows, once it was typed on or pressed: key, blanks, answers, and whether it is locked. A card of the evening with nothing on it only for the boxes that stay on it | a receipt, "Leave it", "No" to "another one?", another shop, Sign out in this tab, or the tab is closed |
 | The phone (localStorage: every tab) | Only a card whose save was sent and has no opening answer (a locked card): its key and exactly what was sent. It is written before the request leaves, and is read-only for everybody. | its opening answer, "Leave it", Sign out |
 
 Decided: a typed card belongs to one tab, because two tabs that share it change it under each other. Price: the typed numbers of a tab that is closed are gone; only a save without an answer outlives its tab.
@@ -485,18 +485,20 @@ What a card does when something around it changes. Each row has its test in `act
 | The person takes another shop, or "New shop" | Is another card: the blanks of that shop, or empty ones. Nothing of the card before stays. | dropped, with a new key |
 | The page opens, also from the history of the browser, is seen again, its window gets the focus, or the day of the business ends | A page of cards does not trust what the history gives back: it asks its own address with a plain request for JSON for everything that it shows. Today: the day, the shops, their places and the people, also before the next card. Shops: the shops and the people. A failure, also without a session, keeps what is there. A card that is locked or has something typed on it is not replaced. An untouched card is always the card that a fresh page would show, and is made again from what arrives. A cost: with two shops "Which shop?" has nothing picked, and the only shop is picked with its drawer. A shop: the newest of its shop, or the first shop when there was none. | kept |
 | It is after midnight, and the day of a shop has not ended | The day a card fills in is a day the door accepts: the shop day. Today takes the earliest "today" of the open shops, from the same `shop_today` as the door, and asks again when the day of any shop changes. A business without a shop has the day of its time zone. | as they were |
-| The business has a new day | The page knows when its day ends: each answer carries the seconds until then. On Today it is the day of the shops, as above, and on Shops the day of the time zone of the business (`seconds_until_next_date`). The page sets one timer from the newest answer and asks again just after that moment, so a page on a screen that is always on has the new day. Every request for the newest values goes the same way, whatever started it: when it brings no day, the page asks again every 60 seconds until an answer sets the timer of the day. A page that asks by itself (seen again, focus, the timer) does nothing while its newest request has no answer yet; a button always sends its own. The page waits 5 seconds when it asks by itself or for the next cost ("Add a cost"), and then goes on with what it has. "Load again" and "Shops" wait 30 seconds, as for a save. Only an untouched card follows it: nobody typed or pressed on it, and it was not kept. Every other card stays on its own day, also after a reload or on a later day, and the door says what is wrong with that day. | kept |
-| The card catches up with the business | An untouched card always. On every other card a change of a blank empties the choices that are not offered any more, and nothing else. Never right after an answer: the answer to a press is shown on exactly the card that was sent. | as on the card |
+| The business has a new day | The page knows when its day ends: each answer carries the seconds until then. On Today it is the day of the shops, as above, and on Shops the day of the time zone of the business (`seconds_until_next_date`). The page sets one timer from the newest answer and asks again just after that moment, so a page on a screen that is always on has the new day. Every request for the newest values goes the same way, whatever started it: when it brings no day, the page asks again every 60 seconds until an answer sets the timer of the day. A page that asks by itself (seen again, focus, the timer) does nothing while its newest request has no answer yet; a button always sends its own. The page waits 5 seconds when it asks by itself or for the next cost ("Add a cost"), and then goes on with what it has. A press that needs the answer waits 30 seconds, as for a save: "Load again", "Shops", "Go on", and what Save, Undo and "Close the day" ask of the page. Each request says which of the two it is. `SavedDay.test: a press waits for an answer of the page that takes 8 seconds` Only an untouched card follows it: nobody typed or pressed on it, and it was not kept. Every other card stays on its own day, also after a reload or on a later day, and the door says what is wrong with that day. | kept |
+| The card catches up with the business | An untouched card always. Every other card stays as it is, also its choices. Never right after an answer: the answer to a press is shown on exactly the card that was sent. | as on the card |
 | The door shows a shop with another `updated_at` than the card was filled from | "This shop was changed. Load it again." and one button, no Save. | dropped when it is loaded again, with a new key |
 | The card asks for the shops again ("Load again", "Shops") | Gets them with a plain request for JSON, which never leaves the page. Every failure, a redirect and an answer without a list say "No answer yet. Try again." A 401, or a 403 with `X-CSRF-Error: token-mismatch`, says "You are signed out." with Sign in, and "Your numbers are kept." only when the tab or the phone holds this card. The button is there again. | as they were |
 | The blanks are replaced as a whole: a card brought back, the next card, another shop, load again | Ignores every answer that is still on its way, because it belongs to the card before. | of the new card |
-| A person, a place or a shop is not offered any more | That choice is empty after the next change of a blank. Until then a kept card holds what was sent, a blank that holds a value always has its field, also when nothing else is offered (who got it, paid from, which shop, stays in the drawer), a list and the chips show the value as "—", and the door says what is wrong. | kept, without the choice after that change |
+| A person, a place or a shop is not offered any more | The choice stays on every card, also in a line of an evening and after a change of another blank, until the person takes another one or empties it. A blank that holds a value always has its field, also when nothing else is offered (who got it, paid from, which shop, stays in the drawer), the card shows the mark "—" (`GoneMark`: in a list, among chips, or over an empty text field, for a screen reader "Not offered any more"), and the door refuses it with its sentence. A field that was there because of its value stays for the life of the card when it is emptied (who got it). A mark is never the value of a field: a text field holds only what the person types, so the first letter takes the place of the choice, and Backspace empties it. `Boxes.test: the mark of a person who is not offered any more` | kept, with the choice |
 | A blank changes | The tab holds what is on the card now, so a reload brings back the newest numbers. | written again, under the same key |
 | The answer to a save is missing | Is locked: every blank, chip and choice is read-only, also after a reload. The same request again is offered: "No answer yet. Save again." | kept, with the lock, in the tab and on the phone |
 | "Save again" got no answer that opens the card | Has one way out, "Leave this one". It asks "It may be saved. Look at the entries first. Leave it?" with "Leave it" and "Keep". "Leave it" starts an empty card. A card that was saved and is typed again meets the question "another one?" (a cost), or is refused for its name (a shop). | dropped when it is left, with a new key |
-| A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |
+| A locked card gets an answer | Opens only after an answer that the door gives after it looked for the receipt. To the save: done, already_done, already_taken_back, refused, question. To the look after a reload: only the receipt, because a look does not wait for a save that is still on its way. It is the receipt of what stands, also when somebody else saved it, and the card then says what the door said. This holds for every action. `act.test: the receipt opens a locked card` Nothing else opens it: needs_blank, 401, 403, 409, 422, 5xx, no answer. | as in the table above |
 | A request that the person started is on its way: a save, an Undo, the next card, a shop that is loaded again | Offers nothing else: the blanks, the chips and the other buttons are held back. During a save the blanks are read-only and not disabled, so the focus and the keyboard of the phone stay. The answer of an Undo always shows: "Taken back", or the sentence of the door on the saved card. An Undo without an answer holds the next card back until it has one. A clear no (401, 403, 409, 422) is an answer, also after a try without one: the next card is free, and the sentence stays. | as in the table above |
 | The door asks for a blank, or asks a question | The focus goes to the first blank that is missing, or to the question. After "No" it goes to the button that comes back, such as Save, and after "Keep" to "Leave this one". | as in the table above |
+| The page or a card reads something by itself: a load, a focus of the window, the timer, a kept card that looks | The focus stays where it is, and so do the keyboard and the place on the page. Only a press moves the focus (Save, Undo, Load again, Go on, Keep, Leave), to the result of that press, once, with the drawing of that result. When the numbers of the saved day come later, the focus is on its day already, and the numbers are said as a status. `SavedDay.test: only a press moves the focus` | as they were |
+| The answer to a press comes while the person types in another card | The focus and what was typed stay in that field. `DayCard.test: a card that the person types on while another one gets its answer` | as they were |
 | An Undo gets no answer, or the person is signed out | Says "No answer yet. Press Undo again.", or only "You are signed out." with Sign in. | nothing is kept for an Undo |
 | An Undo is done, or was done before | "Taken back" stands in place of the button, also when the page does not load again after it. | nothing is kept for an Undo |
 | The person signs out | Pressing Sign out takes this person's cards off the phone and the card of this tab, at once, and they are never put back. A second tap while a sign-out is running does nothing. Decided: the press itself takes the cards, whether or not the server then signs the person out. Reason: on a shared phone nothing may bring them back. Price: after a sign-out that fails, the person is still signed in without the kept cards; a locked one too; a cost that is typed again meets the door's "another one?" question. A session that ends by itself keeps both. | dropped. The cards of other people stay. |
@@ -798,10 +800,12 @@ An empty drawer_start takes the number that is known. An empty place is the draw
 | src/actions/cost_save.rs, src/actions/undo.rs | made in 4b and 5 | The two sentences about a saved day now have the button "Fix the day". |
 | src/http/handlers/auth.rs, src/http/handlers/invitations.rs | exists | /home and an accepted invitation open Today when the business has a shop. Without a shop it is as today. |
 | resources/js/pages/Today/Show.tsx, resources/js/pages/Today/Shop.tsx | made in 6 | The evening. The second half of the shop page: the amounts of the first day. |
-| resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day. |
+| resources/js/components/evening/Boxes.tsx, DayCard.tsx, SavedDay.tsx, RestCard.tsx | new | All in resources/js/components/evening. Boxes, the card with the sum, the saved day, "We were closed". |
+| resources/js/lib/act.ts, resources/js/types/act.ts, resources/js/components/act/QuestionCard.tsx, SaveCard.tsx | made in 6 | Lists of lines, the questions of a closing, and an action that only shows. |
+| src/http/middleware/handle_inertia_requests.rs, resources/js/types/books.ts | exists | has_shop for each business, for the sidebar. |
 | resources/js/components/evening/Boxes.test.tsx, DayCard.test.tsx, SavedDay.test.tsx | new | Tests. |
 | resources/js/components/AppSidebar.tsx | exists | One line Today, only when there is a shop. |
-| src/actions/paper_rules.rs | new | A small list: country, rule, first day, source. The page shows a line only when the country of the business has one. The country is a value in the list, never an if in the code. The first line is the amount from which a sale in the Philippines needs its own invoice. |
+| src/actions/paper_rules.rs | new | A small list: country, rule, the currency of its amount, first day, source. The page shows a line only when the country of the business has one and its books are in that currency. Step 1 converts nothing. The country is a value in the list, never an if in the code. The first line is the amount from which a sale in the Philippines needs its own invoice. |
 | lang/fil.json | made in 2 | The new texts. |
 | tests/today_page.rs, tests/day_fix_and_rest.rs | new | The tests below. |
 
@@ -926,6 +930,195 @@ All of them take the row of the shop day first, and then the row of the shop, as
 
 **What the page says after Save.** "Saved at 8:41 pm." Sold 3,850. Undo. "Leave 2,700 in the drawer. Put 570 in the box at home." "One invoice for all small sales of today: 3,850."
 
+**What the page Today gets.** GET /today takes `shop` and `day`. It gives `canClose`, for each shop whether it has a drawer and a box, for each place whether a closing takes a number for it and whether it is a wallet, and the evening:
+
+| What is there | The evening of the page |
+|---|---|
+| One open shop | that shop, and the day it has now by the clock of the door |
+| More shops | none until the address names the shop: the page shows the names of the shops |
+| `day` in the address | that day |
+| A shop that is closed or of another business | none |
+| A shop or a day in the address that the door would not take: not a shop or not a day, after the day of the shop, before the year 2000, before the first day of the shop | none, as for an unknown shop, with status 200 and the rest of the page. Nothing is asked of the door. `an_address_that_the_door_does_not_take_has_no_evening` |
+| state | what `day.show` says: open, saved or rest. No number of the drawer. When `day.show` refuses, for example "Someone is changing this day. Load it again.", the state is unknown, without a receipt and an amount. `a_day_that_the_door_does_not_show_is_unknown` |
+| why | the sentence of the door, only with the state unknown |
+| one_invoice | the total of a saved day, when the rule of the country of the business asks for one invoice. Else nothing |
+| receipt_id | the save that the state and the amount belong to. Only of a saved day |
+| shop_today | the day the shop has now by the clock of the door, also when the address names another day |
+| people | each active person. Two whose names are the same for the door also have what tells them apart: the type and the contact of the list of people, and the day on which each was added |
+
+Every request of an open page for its newest values names the shop and the day on the card, and the answer is about exactly that day. What the page knows of a day is only what the handler or `day.show` said about that day.
+
+**What the evening card shows.** The closing is a card like the others, so every row of the tables in 6 holds. These rows are its own. `DayCard.test: the table of the evening` walks the answers, `SavedDay.test` the saved day.
+
+| When | The page shows | Key and numbers |
+|---|---|---|
+| The day is open | The boxes of this shop: the drawer and what was taken only with a drawer, what stays only with a box too, one box for each wallet. What is rare opens with a tap | none |
+| The day is saved, and the boxes are empty | The saved day, as `day.show` gives it now | none |
+| It is a rest day, and the boxes are empty | "Closed", and "We were open" for the boxes | none |
+| The person may not close | The saved day without Undo, "Closed", or "Not closed yet" | none |
+| ready | Sold, what it was paid with, the costs that were saved before, and the earlier days that are not closed, each with a link. "Every line" opens the lines | kept |
+| done, already_done | The saved day | dropped |
+| already_taken_back | "Not closed yet" and "Close the day" | kept, with a new key, because nobody saved them. The numbers stay in the boxes |
+| refused with a receipt: the day is saved already | The sentence of the door and the saved day | the same. After a reload the boxes are there with the note "is saved already" |
+| refused, also with a day to fix | The sentence of the door | kept |
+| needs_blank | The sentence at its box, and the focus in it. The box of a wallet is the box of its line of `wallet_in`. A sentence about a list as a whole stands whole at the list. `DayCard.test: the sentence of the door stands at the box that it is about`. "In the drawer this morning" is there only after the door asked for it | kept |
+| A box that is not always there was asked for by the door, or held something | It stays for the life of the card, also when it is empty again and after a reload. The same for "Who?" and the place of a line | kept, with the names of these boxes |
+| question gap | The question with a box for a few words. "Go on" looks again with them, "Back to the numbers" goes back | kept, with the answer |
+| question owed_before | The question. Yes and No are both answers, and both look again | kept, with the answer |
+| question check_numbers | The sentence and "Back to the numbers", because no answer helps | kept |
+| An Undo is done | "One moment…" while the door gives the day again and the page asks for its newest values. Nothing of the day is shown before the door gave it | none |
+| One of the two has no answer after an Undo, or is refused | "No answer yet. Try again." and "Load again", which asks both again. Never "Taken back", and no boxes. A day that is still saved shows its numbers, when the door gave them | none |
+| The Undo is done, and the day is open | "Taken back" and "Close the day". The typed numbers are in the boxes again, when this page has them | kept, with a new key, from the Undo on |
+| The Undo of a fix is done | The day before the fix, with its own Undo | none |
+| The page has the amount of the invoice line | The line, only when the `receipt_id` of the page is the one of the day on the card. It says "today" only for the day that the shop has now, else "of January 18, 2027" | none |
+| The day can not be read now | The sentence, and "Load again" | none |
+| The person takes another shop, or another day by its address | The evening of that shop and that day. Each has a card of its own, in the tab and on the phone, and a locked one shows on its own address | the other one stays |
+| The boxes are empty: no box and no line holds anything | "We were closed" under them, also after a press on Save, after a number that was cleared, and after a reload | as on the card |
+| The closing or "We were closed" is locked, or its request is out | That card, before every word about the day, whatever the page learns meanwhile: "Save again", and "Leave this one" as in 6 | kept, with the lock |
+| The closing or "We were closed" is saved | The page asks for the newest values of its day, so that the next press is over the version after the save | dropped |
+| "We were closed" | One card of `day.rest` for this day. "Every Monday" only for who may change the open days. After Save "Closed" | as every card |
+| An evening with nothing on it | Has no sum, and no look is sent for it: not when it opens, after "Go on", after "Load again", or when the last number is cleared. Only a press on Save looks. In a shop without a drawer that shows "Sold ₱0", and the second press saves. `DayCard.test: an evening with nothing on it has no sum` | as on the card |
+| A cost is saved, or its Undo is done | The page asks for the shown day, because a cost opens a rest day: "Closed" gives way to the boxes. So after every save and Undo of any card on the page | the evening as it was |
+| A cost | Is one button under the evening. It is open while its card is in work: the person pressed the button or ended the cost before, it was typed on, pressed, kept or locked, or it shows a result. So after "Add a cost" on a saved cost and after "Leave it" an empty card is there. It is open too when the page has no evening. `DayCard.test: "Add a cost" is open while its card is in work`. An untouched one begins with the shop day, as in 6, also while the evening of another day is shown | as in 6 |
+
+**What a line needs.** The door asks for these fields, so each is on the card without "More". `isRequired` in Boxes.tsx has the same rows, and `Boxes.test` walks them. The amount is always needed.
+
+| Lines | Field | When the door asks for it |
+|---|---|---|
+| Paid out | What for? | always |
+| Paid out | Paid from | the shop has no drawer |
+| Paid into another place | Which place? | always |
+| Not paid yet | Who? | always |
+| Old debt paid | Who? | always |
+| Old debt paid | Paid into | the shop has no drawer |
+| Money in, no sale | Why? | always |
+| Money in, no sale | Who? | the why is a deposit or borrowed money. For money of the owner the door wants nobody |
+| Money in, no sale | Paid into | the shop has no drawer |
+| every line with Who? | Which one? | two active people or more have the typed name, by the rule in 4b. It is a choice of these people, each with the type and the contact, or the day on which they were added when there is no contact, and the line sends the ID. "Who got it?" of a cost has the same words |
+
+**What the card does when the day changed on another phone.** The card shows the version of the day that the page knows. Nothing is said of the day until the door gave it, and an Undo is for the save on the card. `SavedDay.test: the table of a day that changes on another phone` walks each row.
+
+| The card shows | The page now says | The card |
+|---|---|---|
+| a saved day, or "Taken back" | the same state and the same save | stays |
+| a saved day | saved, with another save | reads the day again: its numbers, its invoice line, its Undo |
+| a saved day | open | the boxes of that day, with the numbers that were saved on this page |
+| a saved day | a rest day. The same when `day.show` says it first | "Closed". Numbers that this page did not save stay on the boxes |
+| a saved day | the same, and an answer of the door to a card is newer and names another save, or none | reads the day again |
+| any day that the door gave | another version, and the page was asked before the door | what the door said, because it was asked later |
+| a saved day, and it can not be read | any other version | "No answer yet. Try again." and "Load again" |
+| a saved day whose Undo is on its way | any other version | waits for the answer of the Undo, then reads |
+| "Taken back" | saved | the saved day |
+| the boxes, empty, or "Closed", also with "We were open" pressed | saved | the saved day |
+| the boxes, empty | a rest day | "Closed" |
+| the boxes with typed numbers | saved. The same when a look of the door finds it | The numbers stay, without a sum and without Save, because the door refuses it now. Enter sends nothing either. "January 18, 2027 is saved already. Nothing was changed." and "Load again", which asks as "Go on" does before it leaves the numbers, and then shows that saved day, also of an earlier day |
+| the boxes with typed numbers and that note | open again. The same when the door answers ready or with a question | No note, and Save is there again. The card looks again before it shows a sum |
+| a saved day, "Closed", or the boxes, empty or with typed numbers | that the state of the day is unknown | stays as it is, with its numbers, its sum and its Save, and without the note. The answer counts as none, so the page asks again with the next press, focus or timer, and after a minute by itself. A press that waited for it says "No answer yet. Try again." |
+| a page that is loaded, with nothing typed | that the state of the day is unknown | asks the door for the day and shows what it says: the saved day, "Closed" or the boxes. When the door refuses again, its sentence and "Load again". A kept card with numbers is there with its Save |
+| "We were closed" with "every week", refused for a cost | a rest day, because the cost was taken back | looks again, and the sentence goes when the look is ready |
+| a saved day with "is saved already" from a press | its save was taken back | that sentence goes |
+| "We were closed", only this day | saved, or a rest day | the saved day, or "Closed". It holds nothing that the person would miss, as empty boxes |
+| "We were closed" with "every week" chosen | saved. The same when a look of the door finds it | As the boxes with typed numbers: it stays with the note and without Save, and "Load again" asks "Your choice for January 18, 2027 is not saved. Leave it?" |
+| that card and that note | open again | No note, and the card looks again |
+| the boxes with typed numbers, or "We were closed" with "every week" chosen | a rest day | stays, and looks again |
+| either card, locked or with its request out | anything | stays as it is |
+| "Closed", saved on this page | saved, or open | the saved day, or the boxes |
+| the boxes after "We were open", also right after "We were closed" was saved here | the same rest day | the boxes |
+| a day that was saved after the shop had a new day | that day, saved | its invoice line, with the date |
+
+Decided: the note is there while the newest answer about the day says that it is saved, whether the page or the door gave it, and the one that was asked later is the newer. Reason: nothing has to remember it, so nothing can forget to clear it. Price: one more look when the page brings another version of the day.
+
+Decided: an answer replaces what the card said. What a card says is always from the newest answer of the door for what is on it, also after a look without a press. Reason: a sum or a Save never stands beside a sentence that does not apply any more. Price: a sentence can go without a press. `act.test: an answer replaces what the card said`
+
+| The card says | A look without a press gets | The card then |
+|---|---|---|
+| any sentence: refused, a missing blank, a question, no answer, signed out | ready | has the sum and no sentence |
+| any sentence | another refusal | has that sentence, and no sum |
+| any sentence | a missing blank or a question, another one than it says | has no sentence and no sum. The next press says it, because it moves the focus |
+| a missing blank or a question | the same one | stays |
+| any sentence, on an evening | the save of another card | has the note "is saved already" instead |
+| any sentence | no answer | stays, because the answer before is the newest |
+| nothing | a refusal, a missing blank or a question | says nothing until the press |
+| "is saved already" or "with other values" beside a saved day or a saved cost | the Undo of that save | has "Taken back" without it |
+
+Decided: the page says saved only when the day is saved. A state that is unknown changes nothing of what the page knows. Reason: a guess would take the Save away from numbers that nobody saved. Price: the page asks once more.
+
+Decided: the closing and "We were closed" are one thing for the page, the card in work for the shown day, with the same questions: is its request out or without an answer, is there something on it, over which version of the day was it opened. Reason: a rule for one of them is then a rule for both. Price: an empty "We were closed" gives way like empty boxes. `SavedDay.test: the card in work` walks both cards through the same rows.
+
+Decided: "We were closed" on empty boxes acts on the newest answer about the day: on an open day it opens the card of `day.rest`, and on a rest day it goes back to "Closed". Reason: a button never leads to a Save that the door refuses. Price: the open days of the shop are not changed from a rest day.
+
+Decided: only a card that holds something keeps a day: a closing with a box or a line that holds anything, or "We were closed" with "every week". One function, `isEmptyEvening`, says it for both cards, wherever the page asks: what a reload begins with, which card is in work, what follows the day of the shop, what "Go on" and "Load again" ask about, and whether "We were closed" is offered. Reason: a press leaves nothing that the person would miss. Price: "We were closed" for only this day is pressed again after a reload. An empty closing is kept only for the boxes that stay on it, and never for its day.
+
+**What the page does when the day changes.** The card shows one day, and every button is about that day. An open evening without a number is an untouched card as in 6 and follows the day of the shop. Every other state stays on its day until "Go on to January 19, 2027", which drops all that belonged to the old day and shows the evening of the new one. `DayCard.test: the table of the day that changes` walks each row.
+
+| The shown day | Its buttons, all for the shown day | When the shop has a new day |
+|---|---|---|
+| open, boxes empty, and nothing was saved or taken back here, also after a press on Save or a number that was cleared | Save. "We were closed" | The card is the evening of the new day, as soon as the page has that day. Only this state follows by itself, and not on an address that names the day |
+| open, something typed, also a kept card after a reload | Save | and "Go on", above the boxes. It asks first |
+| open, and the number is cleared after the new day came | Save. "We were closed" | stays until the page asks again for its newest values, so that the day does not change while a number is typed again. "Go on" does not ask |
+| a rest day whose boxes "We were open" has opened, empty, also after a press on Save | Save. "We were closed" only takes that press back: "Closed" again, and nothing is sent, because the door refuses a second rest day. `DayCard.test: on a rest day it takes "We were open" back` | and "Go on" |
+| "Go on" after a save that the door answered with "done", also when the day can not be read after it | Undo, or "Load again" | "Go on" does not ask. `SavedDay.test: "not saved" is said only of what the door did not save` |
+| "Go on" with numbers that are not saved, also after an Undo | "Your numbers for January 18, 2027 are not saved. Leave them?" with "Leave them" and "Keep" | "Leave them" goes on. "Keep" stays, and the focus goes back to "Go on" |
+| locked, or a request is on its way | "Save again", and "Leave this one" as in 6 | no "Go on" until there is an answer |
+| the card of "We were closed" for only this day, also after a press on Save or a refusal | Save. "We were open" opens the boxes | the boxes of the new day, as for empty boxes |
+| the card of "We were closed" with "every week" chosen | the same | and "Go on". It asks first |
+| a rest day | "We were open" opens the boxes | and "Go on" |
+| saved, also after the Undo of a fix | Undo | and "Go on" |
+| taken back | "Close the day" opens the boxes | and "Go on" |
+| after an Undo, not read | "Load again" | and "Go on" |
+| saved or a rest day, seen by a person who may not close | none | "Go on" |
+| any day that the door does not take any more: the page answers without an evening | The card stays with the numbers and the sentence of the door, also after a reload and on the address of that day. A locked one has "Save again" and "Leave this one" | "Go on", as above. An evening without a number follows. `DayCard.test: the door does not take the day of the card any more` |
+
+- "Go on" asks about both cards of the evening, also the one behind, because it empties both. "Load again" under "is saved already" asks about the card in front, the only one that it empties. Numbers come before the choice of a rest day.
+- An Undo that is pressed while "Go on" waits for its answer keeps the page on its day, because it brings numbers back. So does the answer that another phone took the save back.
+- A page that is loaded again begins on the day of the shop with its boxes, or on the day and with the card that is locked or holds something. "We were closed" for only this day holds nothing, so after a refusal Monday shows its boxes again, and Tuesday the boxes of Tuesday. `DayCard.test: a refused "We were closed" for only this day is not there after a reload`
+- An address whose day the door does not take shows no evening when nothing is kept for it.
+- The box for what stays is empty and names no number of the shop, because that number is often what the drawer began with.
+- A line that is empty again is no line, so there is no button to take one out.
+- "Go on" asks for the evening of the day that the shop has now. On an address that names a day it goes to the address of the shop.
+- A person is typed by name. The names of the business are offered, and the door finds the person or makes a new one.
+
+Decided: numbers are "not saved" when the card holds something and the last answer of the door for exactly this content was not "done". After an Undo that was done they are not saved again. Reason: a reading that fails later does not change what was saved. Price: a save that was taken back on another phone counts as saved until the page has read the day. "Go on" and "Load again" ask only by this rule.
+
+Decided: a sum is shown only for what the person put in. Reason: a sum of nothing would make the first press on Save a save. Price: an empty evening in a shop without a drawer needs two presses.
+
+Decided: a card is emptied only when what replaces it is there. Reason: without a network the person would lose both. Price: they wait for the answer. `DayCard.test: a card is emptied only when what replaces it is there` walks each way.
+
+| The person leaves the card by | It arrives | It does not arrive |
+|---|---|---|
+| "Go on", by a request | the evening of the new day, and the old card is not kept | the numbers stay, also after a reload, with "No answer yet. Try again." |
+| "Go on", by a visit to the address of the shop | the same | the same, also when the visit leads to the sign-in page. Signed out it says so |
+| "Load again" under "January 18, 2027 is saved already." | the saved day, and the card is not kept | the same |
+| "Go on", and the shop has another day again by then | | the numbers stay, and "Go on" names that day |
+| "Load again", and the day is open again or a rest day by then | | the numbers stay, the note goes, and the card looks again |
+| another shop, or an open day of the sum | that evening. The numbers stay kept for their own address | the card stays as it is |
+
+Decided: only what the press leads to has arrived: the saved day, or the day that the shop has now. Reason: another answer replaces nothing that was typed. Price: one more press.
+
+What is typed while the answer is on its way stays on the card too.
+
+**What makes the page ask.** Only a press, the focus of the window, the timer, and a page or a card that is loaded begin a request. An answer can lead to what belongs to it: the evening of the day that the shop has now, the look at a version that the card did not know, and the newest values after a save. It never leads to the same request again. An answer that comes after the answer to a later request counts as none. One thing is asked a second time: the saved day, when an answer that was asked for later names another version.
+
+Decided: an answer never begins a circle. Reason: a day that the door does not take would else be asked for without end. Price: what nobody asked for comes with the next press, focus or timer.
+
+**The page walked at random.** `walk.test` takes one person with two tabs through seeded steps, in a shop with a drawer, without one, or closed on that weekday: they type and press on the evening and on a cost, load again, and answers arrive late, out of order or never, while another phone changes the day, the shop has a new day, and its first day moves. After each step it checks these rules. A seed that once broke one stays as a row with a name.
+
+| Rule | What holds after every step |
+|---|---|
+| 1 | Numbers that were typed and not saved are on a card or in its kept copy, until the person left them and what replaces them arrived |
+| 2 | A locked card is drawn with "Save again", and with "Leave this one" after a second try |
+| 3 | What the card says of the day is the newest answer about that day, and the page asks for the day after every cost and its Undo |
+| 4 | Every request names the shop and the day of the card, and one key has one save on its way |
+| 5 | "Not saved" is asked exactly when the press would empty something that the door did not save |
+| 6 | The focus moves only by a press, or by its answer |
+| 7 | No request comes from an answer, except what "What makes the page ask" names, and a step has a bounded number of them |
+| 8 | A save is sent only for exactly what the door showed, and for an evening with nothing on it only after a press that looked |
+| 9 | What is typed in a field is in it, with the focus, until the next press |
+| 10 | No Save is offered that the door must refuse for the state of the day that the page knows: none on a saved day, and no second rest day on a rest day |
+| 11 | After a reload the page shows the day of the shop with its boxes, unless a kept card is locked or holds something. Then it shows that card and its day |
+| 12 | The sentence on a card is the one of the newest answer for that card |
+| 13 | The page calls a day saved only when an answer said so, and typed numbers have a Save until then. In the walk the answer about a day is now and then that its state is unknown |
+
 **Tests**
 
 - `jen_closes_with_boxes`: the card shows 3,850. After Save: 1 receipt, 5 entries. Without a number for tomorrow there are 4.
@@ -933,7 +1126,8 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `the_carwash_closes_with_boxes`: 4,200: 3,050 cash, 950 GCash, 200 not paid yet. `software_has_no_drawer_boxes`: 5,000. The old bill of 29,400 is not in the sum.
 - `the_page_does_not_show_what_should_be_in_the_drawer`: before the count there is no such number in the page data.
 - `a_viewer_can_look_and_has_no_save`: and the door answers 403.
-- `home_stays_as_it_is_without_a_shop`.
+- `home_stays_as_it_is_without_a_shop`. `the_address_names_the_shop_and_the_day`. `the_evening_has_the_day_of_its_shop`.
+- `a_closing_takes_a_number_for_exactly_the_places_that_the_page_offers`.
 - `the_market_was_1400`: sold goes from 3,850 to 3,750. The entries of 3,850 sold and 2,090 paid out are taken back. New ones of 3,750 and 1,990 are posted. The card shows both changes before Save.
 - `a_sale_after_the_total`: a plate for 120. Already inside: nothing. Not inside: drawer 3,390, stays 2,820, sold 3,970. The entry of 3,850 sold is taken back and one of 3,970 is posted.
 - `the_morning_ice_was_100`: the ice of the morning has its own receipt. The fix of the day makes a new version of it: cost 100, sold 3,860. Undo of the old ice is then refused, because something newer changed it.
@@ -954,7 +1148,8 @@ All of them take the row of the shop day first, and then the row of the shop, as
 - `a_shop_without_a_drawer_is_fixed_too`: 5,000 becomes 5,500.
 - `only_the_owner_closes_a_weekday`: an admin and an accountant get 403 for every week, and done for once. `a_rest_day_and_a_cost_at_the_same_moment`.
 - `we_were_closed_today`: 0 entries. `a_closed_sunday_is_never_missing`: January 17, 2027. `a_day_with_money_can_not_be_a_rest_day`: the answer names the ice.
-- `a_business_in_another_country_has_no_invoice_line`.
+- `the_invoice_line_is_for_the_country_and_the_currency_of_its_rule`. `a_day_saved_after_midnight_keeps_its_invoice_line`.
+- `a_line_names_one_of_two_people_with_one_name`.
 - `one_day_never_says_profit`.
 
 **Done when**
